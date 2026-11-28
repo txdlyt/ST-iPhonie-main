@@ -101,18 +101,31 @@ test('默认分镜预设: the default entries make the request; a copy stands in
   assert.ok(l[0].x < l[1].x && r[0].x > r[1].x); assert.ok(Math.abs(l[0].x - (100 - r[0].x - r[0].w)) < 1e-9);
 });
 
-test('默认分镜预设 switches: grouped, one pacing style at a time, kept in comic.defaultOn, copies keep the switches', async () => {
+test('默认分镜预设: the original four entries, switches kept in comic.defaultOn, copies keep the switches', async () => {
   const m = await import('../core/comic-settings.js'), k = await import('../core/comic.js');
-  assert.ok(m.DEFAULT_COMIC_ENTRIES.every(e => m.COMIC_GROUPS.some(g => g[0] === e.group) && e.desc));
-  assert.equal(m.defaultEntries({}).filter(e => e.group === 'pacing' && e.enabled).length, 0);
-  let list = m.setEntryOn(m.defaultEntries({}), 'p-daily', true); list = m.setEntryOn(list, 'p-action', true);
-  assert.deepEqual(list.filter(e => e.group === 'pacing' && e.enabled).map(e => e.id), ['p-action']);
-  assert.equal(list.find(e => e.id === 'grammar').enabled, true);   // other groups are left as they are
+  assert.deepEqual(m.DEFAULT_COMIC_ENTRIES.map(e => e.title), ['页面版式', '画面（scene）怎么写', '台词（lines）怎么写', '镜头变化']);
+  const list = m.setEntryOn(m.defaultEntries({}), 'variety', false);
   const c = m.normalizeComic({defaultOn: Object.fromEntries(list.map(e => [e.id, e.enabled]).concat([['nope', true]]))});
   assert.ok(!('nope' in c.defaultOn));
-  assert.match(k.comicRequest({story: 'x', comic: c})[0].content, /少年热血/); assert.doesNotMatch(k.comicRequest({story: 'x', comic: c})[0].content, /轻松日常/);
-  assert.equal(m.newPreset('x', c).entries.find(e => e.id.length && e.title === '少年热血').enabled, true);
-  const off = m.normalizeComic({defaultOn: {s_x: 1, grammar: false}}); assert.doesNotMatch(k.comicRequest({story: 'x', comic: off})[0].content, /主格/);
+  assert.doesNotMatch(k.comicRequest({story: 'x', comic: c})[0].content, /远景、近景、特写交替/); assert.match(k.comicRequest({story: 'x', comic: {}})[0].content, /远景、近景、特写交替/);
+  assert.equal(m.newPreset('x', c).entries.find(e => e.title === '镜头变化').enabled, false);
+});
+
+test('import: 酒馆预设 (prompts + prompt_order) and 世界书 (entries) become entries for the storyboard AI', async () => {
+  const m = await import('../core/comic-settings.js');
+  const st = {prompts: [{identifier: 'a', name: '甲', content: '写分镜甲', marker: false}, {identifier: 'chatHistory', name: 'Chat History', marker: true}, {identifier: 'b', name: '乙', content: '写分镜乙'}, {identifier: 'c', name: '空', content: ' '}],
+    prompt_order: [{character_id: 100000, order: []}, {character_id: 100001, order: [{identifier: 'b', enabled: true}, {identifier: 'a', enabled: false}]}]};
+  const p = m.readPresetFile(JSON.stringify(st), 'my-preset.json');
+  assert.equal(p.name, 'my-preset'); assert.equal(p.replace, true);
+  assert.deepEqual(p.entries.map(e => [e.title, e.enabled, e.to]), [['乙', true, 'story'], ['甲', false, 'story']]);
+  const wb = {entries: {1: {uid: 1, comment: '总控', content: '规则一', disable: false, displayIndex: 2}, 0: {uid: 0, comment: '', key: ['ab', 'cd'], content: '规则二', disable: true, displayIndex: 1}}};
+  const w = m.readPresetFile(JSON.stringify(wb), '书.json');
+  assert.deepEqual(w.entries.map(e => [e.title, e.enabled]), [['ab、cd', false], ['总控', true]]);
+  assert.throws(() => m.readPresetFile('{"prompts":[]}', 'x.json'), /没有可用的条目/);
+  const own = m.readPresetFile(m.presetFile({id: 'q', name: 'n', entries: [{id: 'e1', title: 't', enabled: true, to: 'tags', text: 'x'}]}));
+  assert.equal(own.entries[0].to, 'tags');
+  const big = m.readPresetFile(JSON.stringify({prompts: Array.from({length: 108}, (_, i) => ({identifier: 'i' + i, name: 'n' + i, content: 'c'}))}), 'b.json');
+  assert.equal(big.entries.length, 108);
 });
 
 test('per-page ranges, comic-only strip of negative words that undo the layout', async () => {

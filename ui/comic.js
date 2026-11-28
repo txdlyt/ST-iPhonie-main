@@ -3,7 +3,7 @@
 // writes the storyboard first, so the pages exist at once as placeholders (the panels' layout and words); then each page
 // is drawn by the 绘图 App (automatically one after another with the progress shown, or one by one by hand); the words
 // are laid on by the plugin. A finished comic goes onto the 书架 as a .cbz, where it is read.
-import {createView, esc, heading, btn, help, field, select} from './common.js';
+import {createView, esc, heading, btn, help, field, select, groupTitle} from './common.js';
 import {icon, glyph} from './icons.js';
 import {APPS} from './apps.js';
 import {writeZip} from '../core/model-files.js';
@@ -15,7 +15,7 @@ import {mountReader} from './comic-reader.js';
 import {openAlbum} from './album-viewer.js';
 import {normalizeDrawParams} from '../core/novelai.js';
 import {saveFile} from '../download.js';
-import {COMIC_COLORS, COMIC_STYLES, COMIC_LANGS, COMIC_TEXT_SIZES, COMIC_BUBBLES, COMIC_GUTTERS, COMIC_NOTE_MAX, normalizeComic, comicTags, canvasOptions, activePreset, newPreset, savePreset, removePreset, presetFile, readPresetFile, COMIC_ENTRY_TO, COMIC_SIZES, COMIC_PAGES_EACH, COMIC_PER_PAGE, COMIC_VARIETY, COMIC_DIRECTIONS, COMIC_READING, comicDrawParams, comicSizeWord, COMIC_GROUPS, defaultEntries, setEntryOn} from '../core/comic-settings.js';
+import {COMIC_COLORS, COMIC_STYLES, COMIC_LANGS, COMIC_TEXT_SIZES, COMIC_BUBBLES, COMIC_GUTTERS, COMIC_NOTE_MAX, normalizeComic, comicTags, canvasOptions, activePreset, newPreset, savePreset, removePreset, presetFile, readPresetFile, COMIC_ENTRY_TO, COMIC_SIZES, COMIC_PAGES_EACH, COMIC_PER_PAGE, COMIC_VARIETY, COMIC_DIRECTIONS, COMIC_READING, comicDrawParams, comicSizeWord, DEFAULT_COMIC_ENTRIES, defaultEntries, setEntryOn} from '../core/comic-settings.js';
 import {normalizeText} from '../core/llm.js';
 import {NAI_MODELS, NAI_MODEL_NAMES, NAI_SAMPLERS, NAI_SAMPLER_NAMES, NAI_SCHEDULES} from '../core/novelai.js';
 import {bookRange, rangeMarkup, pickBookRange, readBookSource, bookForm, BOOK_SOURCES, BOOK_TEXT_LIMIT} from './book-setup.js';
@@ -36,7 +36,20 @@ export function comicApp(ctx) {
   const roleNames = () => [...new Set([...routes().map(r => r.name), ...(infoOf()?.roles || [])])].filter(Boolean);
   const drawn = d => d.pages.filter(p => p.photo).length;
   const safe = d => (d.title || '漫画').replace(/[\\/:*?"<>|]/g, '').trim().slice(0, 30) || '漫画';
-  function newForm() { form = {...bookForm(infoOf()), pages: cfg().pagesEach, how: 'auto', title: ''}; if (form.kind === 'theater') form.kind = infoOf()?.length ? 'chat' : 'paste'; }
+  const FORM_KEY = 'stiphonie.comic.form', KEPT = ['kind', 'chat', 'range', 'from', 'to', 'pages', 'how', 'text'];
+  /** The making form's choices are kept (this device) so leaving and coming back finds the last ones. */
+  const saveForm = () => { try { if (form) ctx.win.localStorage.setItem(FORM_KEY, JSON.stringify(Object.fromEntries(KEPT.map(k => [k, form[k]])))); } catch {} };
+  function newForm() {
+    let kept = {}; try { kept = JSON.parse(ctx.win.localStorage.getItem(FORM_KEY) || '{}') || {}; } catch {}
+    form = {...bookForm(infoOf()), pages: cfg().pagesEach, how: 'auto', title: ''};
+    if (kept.how === 'auto' || kept.how === 'hand') form.how = kept.how;
+    if (typeof kept.pages === 'string') form.pages = kept.pages;
+    if (typeof kept.text === 'string') form.text = kept.text.slice(0, BOOK_TEXT_LIMIT);
+    // the chosen part of the chat only counts for the same chat
+    if (kept.chat === form.chat && ['all', '20', 'pick'].includes(kept.range)) Object.assign(form, {range: kept.range, from: Number(kept.from) || 0, to: Number(kept.to) || 0});
+    if (kept.kind === 'paste' || (kept.kind === 'chat' && infoOf()?.length)) form.kind = kept.kind;
+    if (form.kind === 'theater') form.kind = infoOf()?.length ? 'chat' : 'paste';
+  }
 
   // ---------- pictures ----------
   /** The page as it is read: the drawn picture with the words laid on (kept per page until it is drawn again). */
@@ -62,7 +75,7 @@ export function comicApp(ctx) {
 
   // ---------- the shelf ----------
   function shelf() {
-    view = 'shelf'; draft = null; form = null;
+    view = 'shelf'; draft = null;
     const card = d => {
       const n = d.pages.length, m = drawn(d);
       return `<button type="button" class="bk-card cm-card" data-cm-open="${esc(d.id)}" aria-label="${esc(d.title)}"><span class="bk-mini cm-cover"><b>${esc(d.title)}</b><i>${m}/${n} 页</i></span><span class="bk-badge">${d.shelved ? '已放进书架 · ' : ''}${n} 页${m < n ? ` · 差 ${n - m} 页没画` : ''}</span></button>`;
@@ -80,48 +93,67 @@ export function comicApp(ctx) {
   const textChoice = () => { const c = cfg().textModel; return textChoices().some(([k]) => k === c) ? c : ''; };
   const presetChoices = c => [['', '默认分镜预设（内置）'], ...c.presets.map(p => [p.id, p.name])];
   const store = next => { try { api.saveComic(next); } catch (e) { ctx.notify(e.message, {error: true}); } };
-  // ---------- 漫画预设: like the 绘图预设, a list of entries, each switched on or off and edited as text ----------
-  let editing = null;
-  const opened = new Set();
-  function editPreset(preset) { editing = structuredClone(preset); presetEditor(); }
+  // ---------- 漫画预设: the 预设 App's page: the entries as rows (name, note, switch), a tap opens one, 保存预设 at the bottom ----------
+  let editing = null, dirty = false, detailId = '';
+  const toLabel = to => (COMIC_ENTRY_TO.find(([k]) => k === to) || [])[1] || '';
+  const noteOf = e => { const t = String(e.text || '').replace(/\s+/g, ' ').trim(); return (e.desc || toLabel(e.to)) + (t ? ' · ' + t.slice(0, 22) + (t.length > 22 ? '…' : '') : ''); };
+  const entryRow = (e, i, on) => `<div class="setting-row entry-row${e.enabled ? '' : ' off'}"><button type="button" class="entry-open" data-action="cm-entry-open" data-index="${i}"><span class="row-text"><strong>${esc(e.title || '未命名条目')}</strong><small>${esc(noteOf(e))}</small></span></button><input class="switch" type="checkbox" ${on}="${i}" aria-label="启用「${esc(e.title || '未命名条目')}」"${e.enabled ? ' checked' : ''}></div>`;
+  function editPreset(preset) { const {imported, ...rest} = preset; editing = structuredClone(rest); dirty = !cfg().presets.some(p => p.id === preset.id); presetEditor(); }
   function presetEditor() {
-    view = 'preset'; draft = null; form = null;
-    const p = editing, last = p.entries.length - 1;
-    const entry = (e, i) => `<div class="group pad cm-entry">
-        <div class="setting-row"><span class="switch-label"><strong>${esc(e.title || '（没有标题）')}</strong>${e.desc ? `<small>${esc(e.desc)}</small>` : ''}</span><input class="switch" aria-label="启用：${esc(e.title)}" type="checkbox" data-cm-entry="enabled" data-i="${i}"${e.enabled ? ' checked' : ''}></div>
-        <div class="actions">${btn('cm-open', opened.has(e.id) ? '收起' : '展开看内容、改', 'secondary', `data-id="${esc(e.id)}"`)}</div>
-        ${opened.has(e.id) ? `<div class="field"><span>标题</span><input data-cm-entry="title" data-i="${i}" value="${esc(e.title)}" maxlength="80" placeholder="这一条是什么"></div>
-        <div class="field"><span>一句话说明</span><input data-cm-entry="desc" data-i="${i}" value="${esc(e.desc || '')}" maxlength="120" placeholder="给自己看的，可以不写"></div>
-        <div class="field"><span>放在哪一组${help('只是分类，方便找。「分镜风格」那一组一次只能开一个。')}</span>${select('cm-entry-group', e.group || 'other', COMIC_GROUPS.map(g => [g[0], g[1]]), `data-cm-entry="group" data-i="${i}"`)}</div>
-        <div class="field"><span>作用${help('「告诉写分镜的 AI」：写分镜时一起发给文字模型，比如镜头、节奏、台词怎么写。「加到每页画图提示词前」：画每一页时放在提示词最前面。「加到每页的负面词」：画每一页时加进负面提示词。')}</span>${select('cm-entry-to', e.to, COMIC_ENTRY_TO, `data-cm-entry="to" data-i="${i}"`)}</div>
-        <div class="field"><span>内容</span><textarea rows="7" data-cm-entry="text" data-i="${i}" placeholder="写在这里">${esc(e.text)}</textarea></div>
-        <div class="actions">${i > 0 ? btn('cm-entry-up', '上移', 'secondary', `data-i="${i}"`) : ''}${i < last ? btn('cm-entry-down', '下移', 'secondary', `data-i="${i}"`) : ''}${btn('cm-entry-del', '删除这一条', 'secondary', `data-i="${i}"`)}</div>` : ''}</div>`;
-    const grouped = COMIC_GROUPS.map(([id, name, one]) => {
-      const rows = p.entries.map((e, i) => [e, i]).filter(([e]) => (e.group || 'other') === id);
-      return rows.length ? `<h3 class="cm-group">${esc(name)}</h3>` + rows.map(([e, i]) => entry(e, i)).join('') : '';
-    }).join('');
-    v.draw(heading('编辑漫画预设', help('一条一条写分镜和出图的要求，分成几组，每条可以单独开关（「分镜风格」那一组一次只开一个）；使用中的预设里打开的条目，会在每次写分镜、每次出图时加进去。可以导出成文件，也可以把文件交给 AI 改好再导入。'), 'Comic Preset')
-      + `<div class="group pad bk-setup"><div class="field"><span>预设名</span><input data-cm-pname value="${esc(p.name)}" maxlength="60"></div></div>`
-      + grouped
-      + `<div class="actions">${btn('cm-entry-add', icon('add') + '加一条', 'secondary')}</div>
-      <div class="actions"><button type="button" class="secondary" data-action="cm-preset-cancel">取消</button><button type="button" class="primary" data-action="cm-preset-save">保存并使用</button></div>`);
+    view = 'preset'; draft = null;
+    const p = editing, saved = cfg().presets.some(x => x.id === p.id), using = cfg().preset === p.id;
+    v.draw(heading(saved ? '编辑预设' : '新预设', btn('cm-preset-more', icon('more'), 'round-button', 'aria-label="更多"'), 'Comic Preset')
+      + `<div class="group pad"><div class="field"><span>名称</span><input data-cm-pname value="${esc(p.name)}" maxlength="60"></div></div>`
+      + groupTitle('分镜规则', btn('cm-entry-add', icon('add') + '条目', 'chip-button'))
+      + `<div class="group entry-list">${p.entries.map((e, i) => entryRow(e, i, 'data-cm-on')).join('') || '<p class="hint">还没有规则，点右上角「条目」加一条。</p>'}</div>`
+      + `<div class="savebar"><span class="save-state" data-save-state>${dirty ? '未保存' : saved ? '已保存' : '草稿'}</span>${saved && !using ? btn('cm-preset-use', '使用', 'secondary', `data-id="${esc(p.id)}"`) : ''}${btn('cm-preset-save', '保存预设', 'primary')}</div>`);
+  }
+  const markDirty = () => { dirty = true; const el = v.root.querySelector('[data-save-state]'); if (el) el.textContent = '未保存'; };
+  /** One entry in a sheet: name, where it goes, the text; moving and deleting at the bottom. */
+  function openEntry(i) {
+    const e = editing?.entries[i]; if (!e) return;
+    const d = ctx.dialog(e.title || '未命名条目', `<div>
+      <div class="field"><span>名称</span><input data-cm-e="title" value="${esc(e.title)}" maxlength="80" placeholder="这一条是什么"></div>
+      <div class="field"><span>作用${help('「告诉写分镜的 AI」：写分镜时一起发给文字模型。「加到每页画图提示词前」：画每一页时放在提示词最前面。「加到每页的负面词」：画每一页时加进负面提示词。')}</span><span class="select"><select data-cm-e="to">${COMIC_ENTRY_TO.map(([k, l]) => `<option value="${k}"${e.to === k ? ' selected' : ''}>${l}</option>`).join('')}</select></span></div>
+      <div class="field"><span>规则</span><textarea class="code" rows="10" data-cm-e="text" placeholder="写在这里">${esc(e.text)}</textarea></div>
+      <div class="entry-tools"><button type="button" class="text-button" data-cm-t="up"${i === 0 ? ' disabled' : ''}>${icon('up')}上移</button><button type="button" class="text-button" data-cm-t="down"${i === editing.entries.length - 1 ? ' disabled' : ''}>${icon('down')}下移</button><button type="button" class="text-button danger-text" data-cm-t="del">${icon('trash')}删除</button></div></div>`);
+    d.onClose(() => { if (view === 'preset') presetEditor(); });
+    const on = ev => { const k = ev.target.dataset?.cmE; if (k) { e[k] = ev.target.value; markDirty(); } };
+    d.body.addEventListener('input', on); d.body.addEventListener('change', on);
+    d.body.addEventListener('click', ev => {
+      const t = ev.target.closest('[data-cm-t]')?.dataset.cmT; if (!t) return;
+      const list = editing.entries;
+      if (t === 'del') list.splice(i, 1); else { const j = t === 'up' ? i - 1 : i + 1; if (!list[j]) return; [list[i], list[j]] = [list[j], list[i]]; }
+      markDirty(); d.close();
+    });
+  }
+  /** The built-in entries are read only: the sheet shows the words. */
+  const showEntry = e => ctx.dialog(e.title, `<p class="hint">${esc(toLabel(e.to))} · 原话不能改；要改点「复制来改」。</p><pre class="cm-pre">${esc(e.text)}</pre>`);
+  function savePresetNow(use = false) {
+    try {
+      editing.name = editing.name.trim() || '我的分镜预设';
+      store(savePreset(cfg(), editing, use)); dirty = false; ctx.notify(use ? '预设已保存，正在使用' : '预设已保存'); presetEditor();
+    } catch (e) { ctx.notify(e.message, {error: true}); }
   }
   async function importPreset(file) {
-    try { editPreset(readPresetFile(await file.text())); ctx.notify('读进来了，看一下再点「保存并使用」'); } catch (e) { ctx.notify(e.message, {error: true}); }
+    try {
+      const got = readPresetFile(await file.text(), file.name); editPreset(got);
+      ctx.notify(got.imported ? `读进来了：${got.imported.what}，${got.imported.kept} 条（打开的 ${got.entries.filter(e => e.enabled).length} 条），点「保存预设」` : '读进来了，点「保存预设」');
+    } catch (e) { ctx.notify(e.message, {error: true}); }
   }
-  async function exportPreset(id) {
-    const now = cfg().presets.find(p => p.id === id); if (!now) return;
-    try { ctx.notify('已导出 ' + await saveFile(ctx.doc, new Blob([presetFile(now)], {type: 'application/json'}), '漫画预设 ' + now.name)); } catch (e) { ctx.notify(e.message, {error: true}); }
+  async function exportPreset(preset) {
+    try { ctx.notify('已导出 ' + await saveFile(ctx.doc, new Blob([presetFile(preset)], {type: 'application/json'}), '漫画预设 ' + preset.name)); } catch (e) { ctx.notify(e.message, {error: true}); }
   }
   async function deletePreset(id) {
     const now = cfg().presets.find(p => p.id === id); if (!now || !await ctx.confirm('删除预设「' + now.name + '」？', '这个预设和它的条目会删掉。')) return;
-    store(removePreset(cfg(), now.id)); presets();
+    editing = null; dirty = false; store(removePreset(cfg(), now.id)); presets();
   }
+  const importButton = () => `<label class="list-row file-button">${icon('import')}<span><strong>从文件导入</strong><small>本插件导出的预设、酒馆预设（.json）、世界书（.json）</small></span><input type="file" accept=".json,application/json"></label>`;
+  const bindImport = d => d.body.querySelector('input[type=file]').addEventListener('change', e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) { d.close(); importPreset(f); } });
   // ---------- 漫画预设: a list of cards like the 预设 App; a card opens the preset ----------
-  let detailId = '';
   const tile = () => { const [t1, t2, tac] = APPS.comic.colors; return `<span class="mini-tile" style="--t1:${t1};--t2:${t2};--tac:${tac}">${glyph('comic')}</span>`; };
   function presets() {
-    view = 'presets'; draft = null; form = null; editing = null;
+    view = 'presets'; draft = null; editing = null;
     const c = cfg(), n = list => list.filter(e => e.enabled && e.to === 'story').length;
     const card = (id, name, sub) => `<button type="button" class="preset-card" data-action="cm-preset-open" data-id="${esc(id)}"${c.preset === id ? ' data-active' : ''}>${tile()}<span><strong>${esc(name)}</strong><small>${esc(sub)}</small></span></button>`;
     v.draw(heading('漫画预设', btn('cm-preset-add', icon('add'), 'round-button', 'aria-label="新增漫画预设"'), 'Comic Preset')
@@ -129,21 +161,16 @@ export function comicApp(ctx) {
       + c.presets.map(p => card(p.id, p.name, `${p.entries.filter(e => e.enabled).length}/${p.entries.length} 条打开${p.replace ? ' · 代替内置条目' : ' · 加在内置条目之上'}`)).join('')
       + `<p class="hint">带粗框的是使用中的。点一份进去看、使用、改。用自己的预设时，它代替内置的那些条目。</p>`);
   }
-  function presetDetail(id = detailId) {
-    view = 'preset-detail'; detailId = id; editing = null;
-    const c = cfg(), custom = c.presets.find(p => p.id === id);
-    if (id && !custom) { presets(); return; }
-    const using = c.preset === id;
-    const list = custom ? custom.entries : defaultEntries(c);
-    const rows = COMIC_GROUPS.map(([gid, name]) => {
-      const es = list.filter(e => (e.group || 'other') === gid);
-      return es.length ? `<h3 class="cm-group">${esc(name)}</h3><div class="group pad">${es.map(e => custom ? `<div class="setting-row"><span class="switch-label"><strong>${esc(e.title || '（没有标题）')}</strong>${e.desc ? `<small>${esc(e.desc)}</small>` : ''}</span><span class="cm-state">${e.enabled ? '开' : '关'}</span></div>` : defaultRow(e)).join('')}</div>` : '';
-    }).join('');
-    v.draw(heading(custom ? custom.name : '默认分镜预设', '', 'Comic Preset')
-      + `<div class="actions">${using ? '<span class="chip-button cm-using">使用中</span>' : btn('cm-preset-use', '使用这个', 'primary', `data-id="${esc(id)}"`)}${custom ? btn('cm-preset-edit', '编辑', 'secondary', `data-id="${esc(id)}"`) + btn('cm-preset-export', '导出', 'secondary', `data-id="${esc(id)}"`) + btn('cm-preset-delete', '删除', 'secondary', `data-id="${esc(id)}"`) : btn('cm-preset-new', '复制来改', 'secondary')}</div>`
-      + `<p class="hint">${custom ? '右边的开/关是这一条现在的状态；要改点「编辑」。' + (custom.replace ? '它代替内置条目。' : '它加在内置条目之上。') : '开关决定这一条要不要告诉写分镜的 AI；「看内容」能看到原话。原话想改，点「复制来改」。'}</p>` + rows);
+  /** The built-in preset: the rows with their switches, 使用 and 复制来改 at the bottom. */
+  function presetDetail() {
+    view = 'preset-detail'; detailId = ''; editing = null;
+    const c = cfg(), list = defaultEntries(c), using = !c.preset;
+    v.draw(heading('默认分镜预设', '', 'Comic Preset')
+      + groupTitle('分镜规则')
+      + `<div class="group entry-list">${list.map((e, i) => entryRow(e, i, 'data-cm-def')).join('')}</div>`
+      + `<p class="hint">开关决定这一条要不要告诉写分镜的 AI；点一行看原话。想改原话：点「复制来改」。</p>`
+      + `<div class="savebar"><span class="save-state">内置</span>${using ? '<span class="chip-button cm-using">使用中</span>' : btn('cm-preset-use', '使用', 'secondary', 'data-id=""')}${btn('cm-preset-new', '复制来改', 'primary')}</div>`);
   }
-  const defaultRow = e => `<div class="cm-entry"><div class="setting-row"><span class="switch-label"><strong>${esc(e.title)}</strong><small>${esc(e.desc)}</small></span><input class="switch" aria-label="启用：${esc(e.title)}" type="checkbox" data-cm-def="${esc(e.id)}"${e.enabled ? ' checked' : ''}></div><div class="actions">${btn('cm-open', opened.has(e.id) ? '收起' : '看内容', 'secondary', `data-id="${esc(e.id)}"`)}</div>${opened.has(e.id) ? `<pre class="cm-pre">${esc(e.text)}</pre>` : ''}</div>`;
   const naiFields = c => {
     const n = c.nai, opt = (list, now) => list.map(([k, l]) => `<option value="${esc(k)}"${String(now ?? '') === String(k) ? ' selected' : ''}>${esc(l)}</option>`).join('');
     const num = (k, label, attrs) => `<label class="cm-nai"><small>${label}</small><input type="number" data-cm-nai="${k}" value="${n[k] ?? ''}" placeholder="跟绘图" ${attrs}></label>`;
@@ -151,22 +178,32 @@ export function comicApp(ctx) {
     const engine = api.getState().draw?.engine;
     return `<div class="cm-nai-grid">${sel('model', '模型', NAI_MODELS.map(m => [m, NAI_MODEL_NAMES[m] || m]))}${num('steps', '步数', 'min="1" max="50" step="1"')}${num('scale', '提示词相关度 CFG', 'min="0" max="10" step="0.1"')}${num('cfgRescale', 'CFG Rescale', 'min="0" max="1" step="0.02"')}${sel('sampler', '采样器', NAI_SAMPLERS.map(m => [m, NAI_SAMPLER_NAMES[m] || m]))}${sel('schedule', '噪声调度', NAI_SCHEDULES.map(m => [m, m]))}</div>${engine && engine !== 'nai' ? '<small>绘图 App 现在用的不是 NovelAI，这几项暂时不生效。</small>' : ''}`;
   };
+  const leavePreset = async () => { if (dirty && !await ctx.confirm('这份预设还没保存', '退出的话改动会丢掉。')) return; editing = null; dirty = false; presets(); };
+  const again = () => view === 'make' ? make() : settings();
   function settings() {
-    view = 'settings'; draft = null; form = null;
-    const c = cfg(), st = api.getState(), engine = st.draw?.engine;
+    view = 'settings'; draft = null;
+    const c = cfg();
+    const pick = (key, label, list, now) => `<span class="select"><select data-cm-sel="${key}" aria-label="${esc(label)}">${list.map(([k, l]) => `<option value="${esc(k)}"${String(now) === String(k) ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></span>`;
+    const row = (label, hint, control) => `<div class="setting-row cm-set"><span>${label}${hint ? help(hint) : ''}</span>${control}</div>`;
+    const card = (title, body) => `<h3 class="cm-group">${title}</h3><div class="group pad">${body}</div>`;
+    const using = activePreset(c)?.name || '默认分镜预设（内置）';
+    v.draw(heading('漫画设置', '', 'Comic')
+      + `<div class="group pad"><button type="button" class="list-row" data-action="cm-presets">${icon('sliders')}<span><strong>漫画预设</strong><small>使用中：${esc(using)}</small></span>${icon('next')}</button></div>`
+      + card('阅读', row('阅读方式', '看漫画时怎么翻。顶栏、底栏都是书架那一套，这里只换页面怎么动。阅读界面的「设置」里也能改。', pick('reading', '阅读方式', COMIC_READING, c.reading))
+        + row('阅读方向', '从右往左：日漫的画法和读法。做新漫画时：分镜里格子从右上排到左下，画图标签写明从右往左，对白框按这个顺序摆；翻页（书架）时第 1 页在最右。已经做好的漫画保持它当时的方向。翻书、卡片堆、上下滑的翻页方向不变。', pick('direction', '阅读方向', COMIC_DIRECTIONS, c.direction)))
+      + `<p class="hint">每次画几页、每页几格、分镜风格、出图、对白这些，现在都在「做一本漫画」里，选了会记住。</p>`);
+  }
+  /** 分镜 / 出图 / 对白: shown in 做一本; each choice is kept in the comic settings, so it is the one last chosen. */
+  function optionCards(c) {
+    const st = api.getState(), engine = st.draw?.engine;
     const pick = (key, label, list, now) => `<span class="select"><select data-cm-sel="${key}" aria-label="${esc(label)}">${list.map(([k, l]) => `<option value="${esc(k)}"${String(now) === String(k) ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></span>`;
     const row = (label, hint, control, note = '') => `<div class="setting-row cm-set"><span>${label}${hint ? help(hint) : ''}</span>${control}</div>${note ? `<p class="hint cm-note">${esc(note)}</p>` : ''}`;
     const card = (title, body) => `<h3 class="cm-group">${title}</h3><div class="group pad">${body}</div>`;
     const styleNote = COMIC_STYLES.find(([k]) => k === c.style)?.[2] || '';
     const styles = (st.draw?.styles || []).map(x => [x.id, x.name]);
     const sizeNow = c.textHide ? 'hide' : c.textSize;
-    const using = activePreset(c)?.name || '默认分镜预设（内置）';
-    v.draw(heading('漫画设置', '', 'Comic')
-      + `<div class="group pad"><button type="button" class="list-row" data-action="cm-presets">${icon('sliders')}<span><strong>漫画预设</strong><small>使用中：${esc(using)}</small></span>${icon('next')}</button></div>`
-      + card('阅读', row('阅读方式', '看漫画时怎么翻。顶栏、底栏都是书架那一套，这里只换页面怎么动。阅读界面的「设置」里也能改。', pick('reading', '阅读方式', COMIC_READING, c.reading))
-        + row('阅读方向', '从右往左：日漫的画法和读法。做新漫画时：分镜里格子从右上排到左下，画图标签写明从右往左，对白框按这个顺序摆；翻页（书架）时第 1 页在最右。已经做好的漫画保持它当时的方向。翻书、卡片堆、上下滑的翻页方向不变。', pick('direction', '阅读方向', COMIC_DIRECTIONS, c.direction)))
-      + card('分镜', row('每次画几页', '做一本漫画时「页数」栏的默认值。自动：由文字模型按故事长短定。', pick('pagesEach', '每次画几页', COMIC_PAGES_EACH.map(k => [k, k ? k + ' 页' : '自动']), c.pagesEach))
-        + row('每页几格', '自动：由文字模型定。单图单格、上下两格这两个分镜风格会固定格数，这一项就不管用。', pick('perPage', '每页几格', COMIC_PER_PAGE.map(k => [k, k ? k.replace('-', '–') + ' 格' : '自动']), c.perPage))
+    return ''
+      + card('分镜', row('每页几格', '自动：由文字模型定。单图单格、上下两格这两个分镜风格会固定格数，这一项就不管用。', pick('perPage', '每页几格', COMIC_PER_PAGE.map(k => [k, k ? k.replace('-', '–') + ' 格' : '自动']), c.perPage))
         + row('分镜变化', '写进分镜要求里，决定各页的格数、景别是规整还是有起伏。', pick('variety', '分镜变化', COMIC_VARIETY.map(([k, l]) => [k, l]), c.variety))
         + row('分镜风格', '影响文字模型怎么写分镜。版式仍是插件固定的排法，斜切格、宽屏格画不出来。单图单格、上下两格会固定每页的格数。', pick('style', '分镜风格', COMIC_STYLES.map(([k, l]) => [k, l]), c.style), styleNote)
         + row('页面留白', '写进分镜要求和画图标签里，绘图模型会不会照做取决于模型。不指定：什么都不加。', pick('gutter', '页面留白', COMIC_GUTTERS, c.gutter))
@@ -179,7 +216,7 @@ export function comicApp(ctx) {
         + `<details class="cm-adv"><summary>画图参数（NovelAI）${help('漫画自己用的 NovelAI 参数，不改绘图 App 里的。留空：用绘图 App 的。只有绘图 App 用 NovelAI 引擎时才生效。')}</summary>${naiFields(c)}</details>`)
       + card('对白', row('对白语言', '文字模型写分镜时，台词用这个语言。', pick('lang', '对白语言', COMIC_LANGS, c.lang))
         + row('叠字大小', '挡图的话调小；不显示：只出画面，不在图上叠对白（已画好的页也不显示字）。', pick('textSize', '叠字大小', [...COMIC_TEXT_SIZES, ['hide', '不显示']], sizeNow))
-        + row('气泡形状', '', pick('bubble', '气泡形状', COMIC_BUBBLES, c.bubble))));
+        + row('气泡形状', '', pick('bubble', '气泡形状', COMIC_BUBBLES, c.bubble)));
   }
 
   // ---------- 做一本 ----------
@@ -203,13 +240,14 @@ export function comicApp(ctx) {
         <div class="field"><span>页数${help('不填：文字模型按故事长短定（' + COMIC_PAGES.min + '–' + COMIC_PAGES.max + ' 页）。填了：就画这么多页。高潮的地方会单独占一整页（一格大图），其余每页 2–6 格。')}</span><input data-cm-field="pages" type="number" inputmode="numeric" min="${COMIC_PAGES.min}" max="${COMIC_PAGES.max}" value="${esc(form.pages)}" placeholder="不填：按故事长短"></div>
         <div class="field"><span>出图${help('自动出图：分镜写好后，一页接一页地画，进度显示在页面上。手动出图：只排出页面，你想画哪一页就点那一页的「画」。两种都可以随时再画。')}</span>${seg('how', MODES)}</div>
         <div class="field"><span>漫画名（可以不填）</span><input data-cm-field="title" value="${esc(form.title)}" maxlength="40" placeholder="让文字模型起"></div></div>
+      ${optionCards(cfg())}
         <div class="actions"><button type="button" class="secondary" data-action="cm-shelf">取消</button><button type="button" class="primary" data-action="cm-start">${icon('paint')}写分镜</button></div>`);
   }
   async function pickRange() {
     const info = infoOf(), range = bookRange(info || {length: 0}, form), rows = rowsOf(info);
     const chosen = await pickBookRange(ctx, rows, range, true);
     if (!chosen || info?.chat !== infoOf()?.chat) return;
-    Object.assign(form, chosen);
+    Object.assign(form, chosen); saveForm();
     make();
   }
   function storyOf(source) {
@@ -331,43 +369,36 @@ export function comicApp(ctx) {
   v.on('click', '[data-action=cm-shelf]', () => shelf());
   v.on('click', '[data-action=cm-settings]', () => settings());
   v.on('click', '[data-action=cm-presets]', () => presets());
-  v.on('click', '[data-action=cm-preset-open]', el => presetDetail(el.dataset.id));
-  v.on('click', '[data-action=cm-preset-use]', el => { store({preset: el.dataset.id}); presetDetail(el.dataset.id); });
   v.on('click', '[data-action=cm-preset-add]', () => {
-    const d = ctx.dialog('新增漫画预设', `<div class="pick-list"><button type="button" class="list-row" data-pick="new">${icon('add')}<span><strong>新建</strong><small>从默认分镜预设复制一份来改</small></span></button><label class="list-row file-button">${icon('import')}<span><strong>从文件导入</strong><small>导出过的预设文件，或 AI 改好的</small></span><input type="file" accept=".json,application/json,text/plain" aria-label="选择漫画预设文件"></label></div>`);
+    const d = ctx.dialog('新增漫画预设', `<div class="pick-list"><button type="button" class="list-row" data-pick="new">${icon('add')}<span><strong>新建</strong><small>从默认分镜预设复制一份来改</small></span></button>${importButton()}</div>`);
     d.body.querySelector('[data-pick=new]').addEventListener('click', () => { d.close(); editPreset(newPreset('我的分镜预设', cfg())); });
-    d.body.querySelector('input[type=file]').addEventListener('change', e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) { d.close(); importPreset(f); } });
+    bindImport(d);
   });
-  v.on('change', '[data-cm-sel]', el => { const k = el.dataset.cmSel, val = el.value; store(k === 'textSize' ? (val === 'hide' ? {textHide: true} : {textHide: false, textSize: val}) : {[k]: val}); settings(); });
+  v.on('change', '[data-cm-sel]', el => { const k = el.dataset.cmSel, val = el.value; store(k === 'textSize' ? (val === 'hide' ? {textHide: true} : {textHide: false, textSize: val}) : {[k]: val}); if (view !== 'make' || k === 'style') again(); });
   v.on('change', '[data-cm-strip]', el => store({stripNeg: el.checked}));
+  v.on('click', '[data-action=cm-preset-open]', el => { const p = cfg().presets.find(x => x.id === el.dataset.id); p ? editPreset(p) : presetDetail(); });
+  v.on('click', '[data-action=cm-preset-use]', el => {
+    if (view === 'preset' && editing) { savePresetNow(true); return; }
+    store({preset: el.dataset.id}); presetDetail();
+  });
   v.on('click', '[data-action=cm-preset-new]', () => editPreset(newPreset('我的分镜预设', cfg())));
-  v.on('click', '[data-action=cm-open]', el => { const id = el.dataset.id; opened.has(id) ? opened.delete(id) : opened.add(id); if (view === 'preset') presetEditor(); else presetDetail(); });
-  v.on('change', '[data-cm-def]', el => { const list = setEntryOn(defaultEntries(cfg()), el.dataset.cmDef, el.checked); store({defaultOn: Object.fromEntries(list.map(e => [e.id, e.enabled]))}); presetDetail(); });
-  v.on('click', '[data-action=cm-preset-edit]', el => { const now = cfg().presets.find(p => p.id === el.dataset.id); if (now) editPreset(now); });
-  v.on('click', '[data-action=cm-preset-export]', el => exportPreset(el.dataset.id));
-  v.on('click', '[data-action=cm-preset-delete]', el => deletePreset(el.dataset.id));
-  v.on('click', '[data-action=cm-preset-cancel]', () => { const was = editing; editing = null; cfg().presets.some(p => p.id === was?.id) ? presetDetail(was.id) : presets(); });
-  v.on('click', '[data-action=cm-preset-save]', () => { try { const next = savePreset(cfg(), editing), id = next.preset; store(next); editing = null; presetDetail(id); } catch (e) { ctx.notify(e.message, {error: true}); } });
-  v.on('click', '[data-action=cm-entry-add]', () => { editing.entries.push({id: 'cp-' + Date.now().toString(36) + editing.entries.length, title: '', enabled: true, to: 'story', text: ''}); presetEditor(); });
-  v.on('click', '[data-action=cm-entry-del]', el => { editing.entries.splice(Number(el.dataset.i), 1); presetEditor(); });
-  v.on('click', '[data-action=cm-entry-up]', el => { const i = Number(el.dataset.i), e = editing.entries; [e[i - 1], e[i]] = [e[i], e[i - 1]]; presetEditor(); });
-  v.on('click', '[data-action=cm-entry-down]', el => { const i = Number(el.dataset.i), e = editing.entries; [e[i + 1], e[i]] = [e[i], e[i + 1]]; presetEditor(); });
-  v.on('change', '[data-cm-import]', el => { const f = el.files?.[0]; el.value = ''; if (f) importPreset(f); });
-  v.root.addEventListener('input', e => {
-    if (!editing || view !== 'preset') return;
-    const t = e.target;
-    if (t.dataset?.cmPname !== undefined) editing.name = t.value;
-    else if (t.dataset?.cmEntry && t.dataset.cmEntry !== 'enabled' && t.dataset.cmEntry !== 'group') editing.entries[Number(t.dataset.i)][t.dataset.cmEntry] = t.value;
+  v.on('click', '[data-action=cm-preset-save]', () => savePresetNow(false));
+  v.on('click', '[data-action=cm-entry-add]', () => { editing.entries.push({id: 'cp-' + Date.now().toString(36) + editing.entries.length, title: '', enabled: true, to: 'story', text: ''}); markDirty(); presetEditor(); openEntry(editing.entries.length - 1); });
+  v.on('click', '[data-action=cm-entry-open]', el => { const i = Number(el.dataset.index); if (view === 'preset') openEntry(i); else { const e = defaultEntries(cfg())[i]; if (e) showEntry(e); } });
+  v.on('change', '[data-cm-on]', el => { const e = editing?.entries[Number(el.dataset.cmOn)]; if (!e) return; e.enabled = el.checked; el.closest('.entry-row')?.classList.toggle('off', !el.checked); markDirty(); });
+  v.on('change', '[data-cm-def]', el => { const list = setEntryOn(defaultEntries(cfg()), DEFAULT_COMIC_ENTRIES[Number(el.dataset.cmDef)]?.id, el.checked); store({defaultOn: Object.fromEntries(list.map(e => [e.id, e.enabled]))}); el.closest('.entry-row')?.classList.toggle('off', !el.checked); });
+  v.on('click', '[data-action=cm-preset-more]', () => {
+    const saved = cfg().presets.some(p => p.id === editing?.id);
+    const d = ctx.dialog('预设', `<div class="pick-list"><button type="button" class="list-row" data-pick="export">${icon('download')}<span><strong>导出</strong><small>存成文件，可以交给 AI 改好再导入</small></span></button>${importButton()}${saved ? `<button type="button" class="list-row danger-text" data-pick="delete">${icon('trash')}<span><strong>删除这份预设</strong></span></button>` : ''}</div>`);
+    d.body.querySelector('[data-pick=export]').addEventListener('click', () => { d.close(); exportPreset({...editing, name: editing.name.trim() || '我的分镜预设'}); });
+    d.body.querySelector('[data-pick=delete]')?.addEventListener('click', () => { d.close(); deletePreset(editing.id); });
+    bindImport(d);
   });
-  v.root.addEventListener('change', e => {
-    const t = e.target; if (!editing || view !== 'preset' || !t.dataset?.cmEntry) return;
-    const i = Number(t.dataset.i), k = t.dataset.cmEntry;
-    if (k === 'enabled') { editing.entries = setEntryOn(editing.entries, editing.entries[i].id, t.checked); presetEditor(); } else { editing.entries[i][k] = t.value; if (k === 'group') presetEditor(); }
-  });
-  v.on('change', '[data-cm-note]', el => { store({...cfg(), note: el.value}); settings(); });
+  v.root.addEventListener('input', e => { if (view === 'preset' && editing && e.target.dataset?.cmPname !== undefined) { editing.name = e.target.value; markDirty(); } });
+  v.on('change', '[data-cm-note]', el => { store({note: el.value}); });
   v.on('change', '[data-field=cm-make-preset]', el => { store({...cfg(), preset: el.value}); make(); });
   v.on('change', '[data-field=cm-make-text]', el => { store({...cfg(), textModel: el.value}); make(); });
-  v.on('change', '[data-cm-nai]', el => { const k = el.dataset.cmNai, nai = {...cfg().nai}; if (el.value === '') delete nai[k]; else nai[k] = el.type === 'number' ? Number(el.value) : el.value; store({nai}); settings(); });
+  v.on('change', '[data-cm-nai]', el => { const k = el.dataset.cmNai, nai = {...cfg().nai}; if (el.value === '') delete nai[k]; else nai[k] = el.type === 'number' ? Number(el.value) : el.value; store({nai}); });
   v.on('change', '[data-cm-artist]', el => { store({artist: el.value}); });
   v.on('click', '[data-cm-cfg]', el => { try { api.saveComic({[el.dataset.cmCfg]: el.dataset.cmCfg === 'textHide' ? el.dataset.value === 'true' : el.dataset.value}); } catch (e) { ctx.notify(e.message, {error: true}); } settings(); });
   v.on('click', '[data-action=cm-range]', pickRange);
@@ -449,9 +480,9 @@ export function comicApp(ctx) {
     drafts = drafts.filter(x => x !== draft); save(); shelf();
   });
   v.on('click', '[data-cm-open]', el => { const d = drafts.find(x => x.id === el.dataset.cmOpen); if (d) work(d); });
-  v.on('click', '[data-cm-set]', el => { form[el.dataset.cmSet] = el.dataset.value; make(); });
-  v.root.addEventListener('input', e => { const f = e.target.dataset?.cmField; if (form && f) form[f] = e.target.value; });
-  v.back = () => { if (readingOpen()) { closeReading(); return true; } if (view === 'preset') { const was = editing; editing = null; cfg().presets.some(p => p.id === was?.id) ? presetDetail(was.id) : presets(); return true; } if (view === 'failed') { make(); return true; } if (view === 'preset-detail') { presets(); return true; } if (view === 'presets') { settings(); return true; } if (view === 'shelf') return false; if (view === 'board') { if (job) { job.stop = true; job = null; } make(); return true; } shelf(); return true; };
+  v.on('click', '[data-cm-set]', el => { form[el.dataset.cmSet] = el.dataset.value; saveForm(); make(); });
+  v.root.addEventListener('input', e => { const f = e.target.dataset?.cmField; if (form && f) { form[f] = e.target.value; saveForm(); } });
+  v.back = () => { if (readingOpen()) { closeReading(); return true; } if (view === 'preset') { leavePreset(); return true; } if (view === 'failed') { make(); return true; } if (view === 'preset-detail') { presets(); return true; } if (view === 'presets') { settings(); return true; } if (view === 'shelf') return false; if (view === 'board') { if (job) { job.stop = true; job = null; } make(); return true; } shelf(); return true; };
   v.refresh = () => { if (view === 'shelf') shelf(); };
   const dispose = v.dispose;
   v.dispose = () => { closeReading(); if (job) { job.stop = true; job.queue = []; } for (const u of urls.values()) ctx.win.URL.revokeObjectURL(u); dispose(); };
