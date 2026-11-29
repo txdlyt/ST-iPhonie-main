@@ -23,19 +23,13 @@ export function comicRequest({story, names = [], pages = 0, comic = null}) {
   const set = normalizeComic(comic), extra = comicRules(set);
   // pages 0 / empty: the model decides how many, by how much story there is.
   const count = Number(pages) > 0 ? clampPages(pages) : 0, big = count ? Math.max(1, Math.floor(count / 3)) : 0;
-  const fixed = fixedPanels(set), fill = t => t.replace('{splash}', count ? `整本最多 ${big} 页 splash` : 'splash 不超过总页数的三分之一').replace('{lang}', set.lang === 'ja' ? '日语' : '中文');
   const body = String(story || '').trim().slice(0, 24000), len = body.length, guess = Math.max(COMIC_PAGES.min, Math.min(COMIC_PAGES.max, Math.round(len / 400)));
-  const entries = storyEntries(set).filter(e => !(fixed && e.skipFixed)).map(e => fill(e.title.trim() ? '【' + e.title.trim() + '】\n' + e.text.trim() : e.text.trim()));
-  const system = [
-    '你是漫画分镜师。把用户给的一段故事改成漫画分镜，只输出一个 JSON，不要任何别的文字，不要代码块。',
-    count ? `共 ${count} 页。` : `页数由你按故事的长短定，大约每 400 字一页：这段故事约 ${len} 字，大约 ${guess} 页；最少 ${COMIC_PAGES.min} 页，最多 ${COMIC_PAGES.max} 页。不要把一大段故事压成几页。`,
-    ...extra,
-    ...entries,
-    '分镜要跟着故事走：按故事先后顺序，每一页每一格都画故事里真实发生的一件事，不要画故事里没有的情节，不要只画气氛或空镜。',
-    'scene 开头先写这一格画面里有几个什么性别的人（例如 1girl, 1boy），同一个人物的性别全篇不能变；who 里写了谁，画面里就必须有谁。',
-    '每格有 scene、who、lines；who 是这一格出现的人物名字数组，名字必须从下面「可用人物」里选；没有人就写空数组。',
-    '输出格式：{"title":"漫画标题","pages":[{"kind":"page","panels":[{"scene":"...","who":["名字"],"lines":[{"who":"名字","text":"...","kind":"say"}]}]}]}'
-  ].join('\n');
+  const fixed = fixedPanels(set);
+  const vars = {count, len, guess, perPage: set.perPage, note: set.note.trim(), lang: set.lang === 'ja' ? '日语' : '中文', splash: count ? `整本最多 ${big} 页 splash` : 'splash 不超过总页数的三分之一'};
+  const fill = t => t.replace(/\{(count|len|guess|perPage|note|lang|splash)\}/g, (_, k) => String(vars[k]));
+  // Everything the model is told is an entry (the 默认分镜预设), so it can all be read and changed in the 预设 page.
+  const entries = storyEntries(set, {count}).filter(e => !(fixed && e.skipFixed)).map(e => fill(!e.plain && e.title.trim() ? '【' + e.title.trim() + '】\n' + e.text.trim() : e.text.trim()));
+  const system = [...extra, ...entries].join('\n');
   const user = `可用人物：${names.length ? names.join('、') : '（没有登记，who 写空数组）'}\n\n故事：\n${body}`;
   return [{role: 'system', content: system}, {role: 'user', content: user}];
 }

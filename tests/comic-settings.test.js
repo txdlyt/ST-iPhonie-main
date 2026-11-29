@@ -6,9 +6,9 @@ import {comicRequest, parseComic, pageTags} from '../core/comic.js';
 const board = n => JSON.stringify({pages: [{kind: 'page', panels: Array.from({length: n}, (_, i) => ({scene: 's' + i, who: [], lines: []}))}, {kind: 'splash', panels: [{scene: 'big', who: [], lines: []}]}]});
 
 test('defaults change nothing: the request and tags are as before the settings existed', () => {
-  assert.deepEqual(defaultComic(), {color: 'full', style: 'general', lang: 'zh', textSize: 'auto', textHide: false, bubble: 'round', gutter: 'none', size: 'portrait', artist: '', nai: {}, pagesEach: '', perPage: '', variety: 'normal', direction: 'ltr', reading: 'page', defaultOn: {}, drawStyle: '', stripNeg: true, note: '', preset: '', presets: [], textModel: ''});
+  assert.deepEqual(defaultComic(), {color: 'full', style: 'general', lang: 'zh', textSize: 'auto', textHide: false, bubble: 'round', gutter: 'none', size: 'portrait', artist: '', nai: {}, pagesEach: '', perPage: '', variety: 'normal', direction: 'ltr', reading: 'page', defaultOn: {}, defaultText: {}, drawStyle: '', stripNeg: true, note: '', preset: '', presets: [], textModel: ''});
   assert.deepEqual(comicRules(null), []);
-  assert.deepEqual(comicTags(null), {tags: '', negative: ''});
+  assert.deepEqual(comicTags(null), {tags: '', negative: 'text, speech bubble, english text, chinese text, watermark'});
   assert.equal(comicRequest({story: 'x'})[0].content, comicRequest({story: 'x', comic: defaultComic()})[0].content);
   assert.match(comicRequest({story: 'x'})[0].content, /text 用中文/);
 });
@@ -22,7 +22,7 @@ test('mono, style, language and gutter reach the request and the tags', () => {
   assert.match(sys, /黑白漫画/); assert.match(sys, /少年热血/); assert.match(sys, /text 用日语/); assert.match(sys, /页面留白/);
   const page = parseComic(board(2)).pages[0];
   assert.match(pageTags(page, {color: 'mono', gutter: 'black'}), /^monochrome, greyscale, screentone, black border/);
-  assert.equal(comicTags({color: 'mono'}).negative, 'color, colorful');
+  assert.equal(comicTags({color: 'mono'}).negative, 'text, speech bubble, english text, chinese text, watermark, color, colorful');
 });
 test('单图单格 and 上下两格 fix the panels of every page', () => {
   assert.equal(fixedPanels({style: 'single'}), 1); assert.equal(fixedPanels({style: 'two'}), 2); assert.equal(fixedPanels({style: 'koma'}), 0);
@@ -51,7 +51,7 @@ test('presets are lists of entries: save, edit, switch off, remove', () => {
   assert.equal(c.preset, made.id); assert.equal(c.presets[0].entries.length, 4);
   const rules = comicRules(c).join('\n');
   assert.match(rules, /【分镜要求】\n多用特写/); assert.doesNotMatch(rules, /不会发/);
-  assert.equal(comicTags(c).tags, 'masterpiece'); assert.equal(comicTags(c).negative, 'text');
+  assert.equal(comicTags(c).tags, 'masterpiece'); assert.match(comicTags(c).negative, /, text$/);
   const again = structuredClone(c.presets[0]); again.entries[0].enabled = false;
   c = savePreset(c, again); assert.equal(c.presets.length, 1); assert.doesNotMatch(comicRules(c).join(''), /多用特写/);
   c = removePreset(c, made.id); assert.deepEqual([c.presets.length, c.preset], [0, '']);
@@ -80,14 +80,14 @@ test('new options: unknown values drop, comic-own NovelAI parameters keep only g
   assert.deepEqual(m.comicDrawParams(c, 'nai'), c.nai); assert.deepEqual(m.comicDrawParams(c, 'comfy'), {});
   assert.equal(m.comicSizeWord({size: 'follow'}), ''); assert.equal(m.comicSizeWord({size: 'landscape'}), '横');
   assert.match(m.comicTags({artist: 'artist:foo, '}).tags, /^artist:foo$/);
-  assert.ok(m.comicRules({perPage: '4', variety: 'bold'}).some(r => /每页 4 格/.test(r)) && m.comicRules({variety: 'bold'}).some(r => /大胆/.test(r)));
-  assert.ok(!m.comicRules({style: 'single', perPage: '4'}).some(r => /每页 4 格/.test(r)));
+  assert.match(comicRequest({story: 'x', comic: {perPage: '4', variety: 'bold'}})[0].content, /每页 4 格[\s\S]*大胆|大胆[\s\S]*每页 4 格/);
+  assert.doesNotMatch(comicRequest({story: 'x', comic: {style: 'single', perPage: '4'}})[0].content, /每页 4 格/);
 });
 
 test('默认分镜预设: the default entries make the request; a copy stands in for them; direction rtl reaches rules, tags, rects', async () => {
   const m = await import('../core/comic-settings.js'), k = await import('../core/comic.js');
   const base = k.comicRequest({story: 'x'})[0].content;
-  for (const e of m.DEFAULT_COMIC_ENTRIES.filter(e => e.enabled)) assert.ok(base.includes(e.text.split('{')[0].slice(0, 12)), e.id);
+  for (const e of m.DEFAULT_COMIC_ENTRIES.filter(e => e.enabled && e.to === 'story' && !e.when)) assert.ok(base.includes(e.text.split('{')[0].slice(0, 12)), e.id);
   const mine = m.newPreset('改'); mine.entries.find(e => e.title === '镜头变化').text = '全部用特写'; 
   const c = m.savePreset({}, mine);
   const req = k.comicRequest({story: 'x', comic: c})[0].content;
@@ -103,7 +103,7 @@ test('默认分镜预设: the default entries make the request; a copy stands in
 
 test('默认分镜预设: the original four entries, switches kept in comic.defaultOn, copies keep the switches', async () => {
   const m = await import('../core/comic-settings.js'), k = await import('../core/comic.js');
-  assert.deepEqual(m.DEFAULT_COMIC_ENTRIES.map(e => e.title), ['页面版式', '画面（scene）怎么写', '台词（lines）怎么写', '镜头变化']);
+  assert.deepEqual(m.DEFAULT_COMIC_ENTRIES.filter(e => e.at === 'core').map(e => e.title), ['页面版式', '画面（scene）怎么写', '台词（lines）怎么写', '镜头变化']);
   const list = m.setEntryOn(m.defaultEntries({}), 'variety', false);
   const c = m.normalizeComic({defaultOn: Object.fromEntries(list.map(e => [e.id, e.enabled]).concat([['nope', true]]))});
   assert.ok(!('nope' in c.defaultOn));
@@ -131,9 +131,26 @@ test('import: 酒馆预设 (prompts + prompt_order) and 世界书 (entries) beco
 test('per-page ranges, comic-only strip of negative words that undo the layout', async () => {
   const m = await import('../core/comic-settings.js'), k = await import('../core/comic.js');
   assert.equal(m.normalizeComic({perPage: '3-4'}).perPage, '3-4'); assert.equal(m.normalizeComic({perPage: '7-9'}).perPage, '');
-  assert.ok(m.comicRules({perPage: '3-4'}).some(r => /每页 3-4 格/.test(r)));
+  assert.match(comicRequest({story: 'x', comic: {perPage: '3-4'}})[0].content, /每页 3-4 格/);
   assert.equal(m.normalizeComic({stripNeg: false}).stripNeg, false); assert.equal(m.normalizeComic({}).stripNeg, true);
   assert.equal(k.stripComicNegative('lowres, 1.2::border::, Comic Panel, margins, bad hands'), 'lowres, bad hands');
   assert.equal(k.stripComicNegative('lowres, monochrome, screentone', {mono: true}), 'lowres'); assert.equal(k.stripComicNegative('lowres, monochrome'), 'lowres, monochrome');
   assert.equal(k.stripComicNegative('text, speech bubble'), 'text, speech bubble');
+});
+
+test('every built-in prompt is an entry: edits reach the request, imported presets keep the frame, options only fire when chosen', async () => {
+  const m = await import('../core/comic-settings.js'), k = await import('../core/comic.js');
+  const edited = m.normalizeComic({defaultText: {open: '你是 X。', nope: 'zz'}, defaultOn: {people: false}});
+  assert.ok(!('nope' in edited.defaultText));
+  const req = k.comicRequest({story: 'x', comic: edited})[0].content;
+  assert.ok(req.startsWith('你是 X。')); assert.doesNotMatch(req, /几个什么性别/);
+  assert.doesNotMatch(k.comicRequest({story: 'x'})[0].content, /少年热血|额外要求|日漫/);
+  assert.match(k.comicRequest({story: 'x', pages: 5})[0].content, /共 5 页。/); assert.doesNotMatch(k.comicRequest({story: 'x', pages: 5})[0].content, /每 400 字/);
+  const imp = m.readPresetFile(JSON.stringify({entries: {0: {comment: '我的规则', content: '规则甲', disable: false}}}), 'w.json');
+  const c = m.savePreset({}, imp), r2 = k.comicRequest({story: 'x', comic: c})[0].content;
+  assert.ok(r2.startsWith('你是漫画分镜师')); assert.match(r2, /规则甲/); assert.match(r2, /输出格式：/); assert.doesNotMatch(r2, /页面版式/);
+  assert.ok(r2.indexOf('你是漫画分镜师') < r2.indexOf('规则甲') && r2.indexOf('规则甲') < r2.indexOf('输出格式'));
+  const full = m.savePreset({}, m.newPreset('f')); full.presets[0].entries = full.presets[0].entries.filter(e => e.from !== 'format');
+  assert.doesNotMatch(k.comicRequest({story: 'x', comic: m.savePreset({}, full.presets[0])})[0].content, /输出格式：/);
+  assert.match(m.comicTags({gutter: 'white'}).tags, /white border/); assert.equal(m.comicTags({}).tags, '');
 });
