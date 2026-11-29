@@ -81,7 +81,7 @@ export function comicApp(ctx) {
       return `<button type="button" class="bk-card cm-card" data-cm-open="${esc(d.id)}" aria-label="${esc(d.title)}"><span class="bk-mini cm-cover"><b>${esc(d.title)}</b><i>${m}/${n} 页</i></span><span class="bk-badge">${d.shelved ? '已放进书架 · ' : ''}${n} 页${m < n ? ` · 差 ${n - m} 页没画` : ''}</span></button>`;
     };
     v.draw(heading('漫画', help('把酒馆里的故事做成漫画：文字模型先写分镜（每页几格、每格画什么、说什么），页面先在这里排出来；再用绘图 App 一页页画（自动画，或自己一页页点），对白由插件叠在图上。画完的漫画放进书架里读。\n做好的部分随时存着：中途停下，之后在漫画里接着画。草稿存在这台设备的浏览器里；图存在相册里。') + btn('cm-settings', icon('settings') + '设置', 'chip-button') + (drafts.length ? btn('cm-new', icon('add') + '做一本', 'chip-button') : ''), 'Comic')
-      + `<div class="bk-shelf">${drafts.length ? drafts.map(card).join('') : btn('cm-new', icon('add') + '<span>做一本漫画</span>', 'bk-new')}</div>`);
+      + `<div class="bk-shelf">${job?.board ? `<button type="button" class="bk-card cm-card" data-action="cm-board" aria-label="正在写分镜"><span class="bk-mini cm-cover"><b>${esc(job.title)}</b><i>分镜生成中…</i></span><span class="bk-badge">点开看进度</span></button>` : ''}${drafts.length ? drafts.map(card).join('') : (job?.board ? '' : btn('cm-new', icon('add') + '<span>做一本漫画</span>', 'bk-new'))}</div>`);
   }
 
   // ---------- 设置 ----------
@@ -253,26 +253,31 @@ export function comicApp(ctx) {
   function storyOf(source) {
     return source.messages.flatMap(m => m.steps.map(s => ((s.kind === 'say' && s.role) ? s.role + '：' : '') + (s.text || '')).filter(Boolean)).join('\n').trim();
   }
+  /** The page while the storyboard is being written (also reached again from the shelf's 生成中 card). */
+  function boardView() {
+    view = 'board'; draft = null;
+    v.draw(heading('正在写分镜', '', 'Storyboard') + `<div class="bk-progress"><b>文字模型在写分镜…</b><div class="bk-bar"><i style="width:35%"></i></div><small>写好后页面会先排出来，再画图。这一步没有进度条，要等文字模型写完。</small></div><div class="actions"><button type="button" class="secondary" data-action="cm-stop">取消</button></div>`);
+  }
   /** Stage 1: the storyboard → the pages as placeholders. */
   async function start() {
-    if (job) return;
+    if (job) { ctx.notify(job.board ? '分镜还在写，等它写完' : '先等正在画的这页'); return; }
     let story;
     try { story = storyOf(readBookSource(form, infoOf(), api, [], ctx.doc)); if (!story) throw Error('这一段没有可以画的文字'); } catch (e) { ctx.notify(e.message, {error: true}); return; }
     const count = Number(form.pages) > 0 ? clampPages(form.pages) : 0, how = form.how, title = form.title.trim();
-    job = {stop: false}; view = 'board';
-    v.draw(heading('正在写分镜', '', 'Storyboard') + `<div class="bk-progress"><b>文字模型在写分镜…</b><div class="bk-bar"><i style="width:35%"></i></div><small>写好后页面会先排出来，再画图。这一步没有进度条，要等文字模型写完。</small></div><div class="actions"><button type="button" class="secondary" data-action="cm-stop">取消</button></div>`);
+    job = {stop: false, board: true, title: title || '新漫画'};
+    boardView();
     let reply = '';
     try {
       const request = comicRequest({story, names: roleNames(), pages: count, comic: cfg()});
-      reply = await api.bookWrite(request[0].content, request[1].content, {length: 3500, connection: textChoice()});
+      reply = await api.bookWrite(request[0].content, request[1].content, {length: 8192, connection: textChoice()});
       if (!job || job.stop || v.disposed) return;
       const comic = parseComic(reply, {maxPages: count || undefined, comic: cfg()});
       draft = {id: 'c-' + Date.now().toString(36), direction: cfg().direction, title: title || comic.title || '漫画', at: Date.now(), how, pages: comic.pages};
       drafts.unshift(draft); save();
       job = null;
-      work(draft);
+      if (view === 'board') work(draft); else if (view === 'shelf') shelf();
       if (how === 'auto') drawAll();
-    } catch (e) { job = null; ctx.notify(e.message, {error: true, logged: true}); if (!v.disposed && view === 'board') storyboardFailed(e.message, reply); }
+    } catch (e) { job = null; ctx.notify(e.message, {error: true, logged: true}); if (!v.disposed) { if (view === 'board') storyboardFailed(e.message, reply); else if (view === 'shelf') shelf(); } }
   }
   /** The page when the storyboard did not come: what went wrong, what the model answered, and a way on. */
   function storyboardFailed(message, reply) {
@@ -404,6 +409,7 @@ export function comicApp(ctx) {
   v.on('click', '[data-action=cm-range]', pickRange);
   v.on('click', '[data-action=cm-start]', start);
   v.on('click', '[data-action=cm-make-back]', () => make());
+  v.on('click', '[data-action=cm-board]', () => { if (job?.board) boardView(); });
   v.on('click', '[data-action=cm-stop]', () => { if (job) { job.stop = true; job.queue = []; } if (view === 'board') { job = null; make(); } ctx.notify('画完这一页就停'); });
   v.on('click', '[data-action=cm-all]', drawAll);
   v.on('click', '[data-action=cm-redo-all]', redrawAll);
@@ -482,7 +488,7 @@ export function comicApp(ctx) {
   v.on('click', '[data-cm-open]', el => { const d = drafts.find(x => x.id === el.dataset.cmOpen); if (d) work(d); });
   v.on('click', '[data-cm-set]', el => { form[el.dataset.cmSet] = el.dataset.value; saveForm(); make(); });
   v.root.addEventListener('input', e => { const f = e.target.dataset?.cmField; if (form && f) { form[f] = e.target.value; saveForm(); } });
-  v.back = () => { if (readingOpen()) { closeReading(); return true; } if (view === 'preset') { leavePreset(); return true; } if (view === 'failed') { make(); return true; } if (view === 'preset-detail') { presets(); return true; } if (view === 'presets') { settings(); return true; } if (view === 'shelf') return false; if (view === 'board') { if (job) { job.stop = true; job = null; } make(); return true; } shelf(); return true; };
+  v.back = () => { if (readingOpen()) { closeReading(); return true; } if (view === 'preset') { leavePreset(); return true; } if (view === 'failed') { make(); return true; } if (view === 'preset-detail') { presets(); return true; } if (view === 'presets') { settings(); return true; } if (view === 'shelf') return false; if (view === 'board') { shelf(); return true; } shelf(); return true; };
   v.refresh = () => { if (view === 'shelf') shelf(); };
   const dispose = v.dispose;
   v.dispose = () => { closeReading(); if (job) { job.stop = true; job.queue = []; } for (const u of urls.values()) ctx.win.URL.revokeObjectURL(u); dispose(); };
