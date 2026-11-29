@@ -1,4 +1,4 @@
-import {storyDrawSource} from './core/draw.js';
+import {storyDrawSource, storyRefCandidates} from './core/draw.js';
 import {replacePicture,storyPickerContext} from './ui/replace-picture.js';
 import {makePreview} from './core/thumbnail.js';
 import {replyBody, replyRevision} from './core/reply-revision.js';
@@ -25,7 +25,7 @@ import {plainStory, activeChatPreset} from './core/chat.js';
 import {worldInfoFor, loreOptions} from './host-lore.js';
 import {voicePlanBody, emptyVoiceBody, voicePlanRequest, combinedRequest, voicedRows, insertVoiced} from './core/voice-plan.js';
 import {withPhone, phoneSection} from './core/chat.js';
-import {TIER_NAMES, NAI_MODEL_NAMES} from './core/novelai.js';
+import {TIER_NAMES, NAI_MODEL_NAMES, isV5, takesReference} from './core/novelai.js';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const versionsOf = record => !record ? [] : Array.isArray(record.versions) ? record.versions : record.url ? [{...record}] : [];
@@ -139,16 +139,17 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   }
 
   /** Asks before spending Anlas (or paying for a GPT picture). Returns 'free', 'paid' or false (declined, or no key). params: the picture's, when they are its own; who: the other plugin asking. */
-  async function allowed(interactive, params, who = '') {
+  async function allowed(interactive, params, who = '', refs = [], batchNote = '') {
     if (!backend.drawReady()) { if (interactive) notice(backend.drawMissing() + '，请在小手机的引擎卡包里填写'); return false; }
     const engine = settings().draw.engine;
     // Through a relay counted as Opus, a subscription it does not pass on is expected, not worth a notice.
     if (engine === 'nai') try { await backend.naiSubscription(); } catch (error) { const relay = settings().draw.relay; if (!relay.url&&interactive)notice(error.message);else backend.reportDiagnostic?.('绘图订阅查询',{message:error.message,drawStillAvailable:true},'warn'); }
-    const quote = backend.drawQuote(params);
+    const quote = backend.drawQuote(params, {refs});
     if (quote.free === true) return 'free';
     if (!interactive) return false;
     const why = (who ? `「${who}」想用小手机画一张图。\n` : '') + (engine === 'gpt' ? 'GPT 生图每张都要花钱（按 OpenAI 或中转的价格）。' : quote.free === null ? '暂时读不到 NovelAI 订阅信息，无法确认是否免费。' : '按当前参数和订阅，这张图会扣 Anlas。');
-    return globalThis.confirm(why + '\n确定要生成吗？') ? 'paid' : false;
+    const note = batchNote || (quote.referenceAnlas ? `参考图额外 +${quote.referenceAnlas} Anlas。` : '');
+    return globalThis.confirm([why, note, '确定要生成吗？'].filter(Boolean).join('\n')) ? 'paid' : false;
   }
 
   /**
@@ -176,34 +177,72 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     } finally { signal?.removeEventListener('abort', stop); }
   }
 
+  const referencePlans = new WeakMap(), preparingImages = new Set();
+  const noReferences = {refs: [], name: ''};
+  function storyReferences(message, tag, inputs) {
+    const model = inputs.params?.model;
+    const candidates = takesReference(model) ? storyRefCandidates(settings(), tag, inputs) : [];
+    let entries = referencePlans.get(message);
+    if (!candidates.length) { entries?.delete(tag.hash); return noReferences; }
+    if (!entries) referencePlans.set(message, entries = new Map());
+    const key = JSON.stringify([model, candidates]);
+    const previous = entries.get(tag.hash);
+    if (previous?.key === key && (!previous.retryAt || previous.retryAt > Date.now())) return previous;
+    const plan = {key, refs: [], name: '', pending: true};
+    entries.set(tag.hash, plan);
+    plan.ready = (async () => {
+      for (const candidate of candidates) {
+        const image = await backend.storyReferenceImage(candidate.path, model);
+        if (!image) continue;
+        plan.refs = [{image, label: candidate.name, kind: 'character', sameOutfit: false, fidelity: .5, strength: isV5(model) ? 1 : .6}];
+        plan.name = candidate.name;
+        break;
+      }
+      plan.pending = false;
+      if (!plan.name) plan.retryAt = Date.now() + 60000;
+      scheduleRender();
+    })();
+    return plan;
+  }
+
   /** Queues one picture. Redrawing adds a version; the earlier versions stay. */
-  async function generate(id, tag, {interactive = false, permission = null, valid = null} = {}) {
+  async function generate(id, tag, {interactive = false, permission = null, valid = null, prepared = null} = {}) {
     const ctx = context(), message = ctx.chat[id], key = jobKey(id, tag), swipe = message?.swipe_id;
-    if (!message || selectionJobs.has(message)) return;
+    if (!message || preparingImages.has(key) || selectionJobs.has(message)) return;
     if (jobs.get(key)?.state === 'generating') { if (interactive) notice('这张图已经在画了（或卡在队列里）。点「取消」后再重画'); return; }
-    permission ??= await allowed(interactive, pictureInputs(settings(), tag, message.mes).params);
-    if (!permission) {
+    const source = storyDrawSource(settings().draw);
+    const inputs = prepared?.inputs ?? pictureInputs(settings(), tag, message.mes), plan = prepared?.plan ?? storyReferences(message, tag, inputs);
+    const current = () => context().chat[id] === message && message.swipe_id === swipe && storyDrawSource(settings().draw) === source &&
+      (!plan.refs.length || settings().draw.storyNaiRef === true) && (!valid || valid()) &&
+      (permission !== 'free' || backend.drawQuote(inputs.params, {refs:plan.refs}).free === true);
+    preparingImages.add(key);
+    try {
+      await plan.ready;
+      if (!current()) return;
+      permission ??= await allowed(interactive, inputs.params, '', plan.refs);
+      if (!permission) {
       // Tapping 出图 / 重画 and getting nothing back is the worst answer: say why.
       if (interactive) notice(backend.drawReady() ? '没有出图：这张图要花钱，需要你确认（弹窗里点「确定」）' : (backend.drawMissing() || '没有出图：绘图引擎还没设好'));
       backend.reportDiagnostic?.('正文出图', {message: '点了出图但没有开始', ready: backend.drawReady(), engine: settings().draw.engine, interactive}, 'warn');
       return;
     }
-    if (selectionJobs.has(message) || jobs.get(key)?.state === 'generating' || context().chat[id] !== message || message.swipe_id !== swipe || (valid && !valid())) return;
+      if (!current() || selectionJobs.has(message)) return;
+    } finally { preparingImages.delete(key); }
     jobs.set(key, {state: 'generating', engine: settings().draw.engine});
     scheduleRender();
     try {
-      const inputs = pictureInputs(settings(), tag, message.mes);
-      const result = await backend.generateImage({...inputs, allowPaid: permission === 'paid', valid, name: 'chat', key, label: '正文图片 · ' + tag.prompt.slice(0, 24)});
+      const result = await backend.generateImage({...inputs, refs: plan.refs, allowPaid: permission === 'paid', valid: current, name: 'chat', key, label: '正文图片 · ' + tag.prompt.slice(0, 24)});
       const stamp = 'st-iphonie-' + Date.now(), url = await upload(result.blob, stamp), preview = await uploadPreview(result.blob, stamp);
       // Only store the picture when the same message is still there with this tag.
       const now = context().chat[id];
       if (now === message && now.swipe_id === swipe && parsePictures(now.mes).some(t => t.hash === tag.hash)) {
         const list = versionsOf(stored(now, tag.hash));
-        list.push({url, photoId: result.photoId, seed: result.seed, width: result.params.width, height: result.params.height, model: result.params.model, steps: result.params.steps, style: result.style, ...(preview ? {preview} : {}), prompt: tag.prompt, characters: inputs.names, at: Date.now()});
+        list.push({url, photoId: result.photoId, seed: result.seed, width: result.params.width, height: result.params.height, model: result.params.model, steps: result.params.steps, style: result.style, ...(preview ? {preview} : {}), prompt: tag.prompt, characters: inputs.names, referenceRole: plan.name, at: Date.now()});
         keep(now, tag.hash, list, list.length - 1);
         await context().saveChat();
         if (settings().general.hideStoryWaves) redrawMessage(id, now);
       }
+      referencePlans.get(message)?.delete(tag.hash);
       jobs.delete(key);
     } catch (error) {
       if (error.cancelled) jobs.delete(key); else { jobs.set(key, {state: 'error', message: error.message}); if (interactive || settings().general.hideStoryWaves) notice(error.message); backend.reportDiagnostic?.('正文出图', {message: error.message, engine: settings().draw.engine, interactive}, 'error'); }
@@ -297,12 +336,12 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
    */
   async function planPictures(id, {force = false} = {}) {
     const ctx = context(), message = ctx.chat[id];
-    if (!message || message.is_user || message.is_system || planning.has(id)) return false;
+    if (!storyReply(message) || planning.has(id)) return false;
     if (!force && parsePictures(message.mes).length) return false;
     planning.add(id);
     notice('正在给这条回复挑画面……');
     try {
-      const raw = message.mes, swipe = message.swipe_id;
+      const raw = message.mes, swipe = message.swipe_id, priorSwipe = message.swipes?.[swipe ?? 0];
       const source = force ? withoutPictures(raw) : raw;
       const {text, count} = await planOnce(id, source, {manual: force}, () => context().chat[id] === message && message.mes === raw && message.swipe_id === swipe);
       if (context().chat[id] !== message || message.mes !== raw || message.swipe_id !== swipe) return false;
@@ -310,7 +349,12 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       if (!count) throw Error('这次没有挑出画面（试了两次），可以点这层楼右边的小手机工具按钮「给这层楼生图」再试；模型具体回了什么可以在小手机的「日志」App 里看');
       message.mes = text;
       if (Array.isArray(message.swipes)) message.swipes[message.swipe_id ?? 0] = text;
-      await ctx.saveChat();
+      try { await ctx.saveChat(); }
+      catch (error) {
+        if (context().chat[id] === message && message.swipe_id === swipe && message.mes === text) message.mes = raw;
+        if (message.swipes?.[swipe ?? 0] === text) message.swipes[swipe ?? 0] = priorSwipe;
+        throw error;
+      }
       redrawMessage(id, message);
       scheduleRender();
       return true;
@@ -348,6 +392,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     let entry = reusable(id, wantVoice, wantPictures, revoice);
     const voiceSource = (source, scope) => revoice && voice?.has(source) ? mapStory(source, scope, text => voice.strip(text)) : source;
     const skip = () => { stage(id, '未写入：正文、聊天或分支已变化', {}, 'warn'); return {voiced: 0, pictured: 0, skipped: true}; };
+    const picturesAllowed = () => !phoned || settings().draw.mode !== 'manual';
     try {
       if (!entry) {
         const scope = structuredClone(s.narration), format = voice?.format(), key = scopeKey();
@@ -369,9 +414,13 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         }
         const preset = s.draw.presets.find(p => p.id === s.draw.activePreset) || s.draw.presets[0];
         const pictures = wantPictures ? await pictureRequest(id, source, {manual: force}) : null;
+        const phoneRule = phoned && phone?.wanted() ? await phone.rule() : '';
+        if (wantPictures && !picturesAllowed()) {
+          if (!wantVoice) return skip();
+          wantPictures = false;
+        }
         const asked = wantVoice && wantPictures ? combinedRequest({rules: voice.rules(), format, pictures})
           : wantVoice ? voicePlanRequest({rules: voice.rules(), format, body, before: before(id)}) : pictures;
-        const phoneRule = phoned && phone?.wanted() ? await phone.rule() : '';
         const prompt = withPhone(asked, phoneRule);
         const length = (wantVoice ? Math.min(3000, 400 + source.length * 2) : 0) + (wantPictures ? planLength(s, preset.count) : 0) + (phoneRule ? 500 : 0);
         if (!revision?.target()) return skip();
@@ -388,13 +437,13 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       if (wantPictures && !entry.outfitsKept) { entry.outfitsKept = true; keepOutfits(id, reply); }
       const assemble = source => {
         let text = voiceSource(force && wantPictures ? withoutPictures(source) : source, entry.scope), voiced = 0, pictured = 0;
-        if (wantPictures) ({text, count: pictured} = insertPlanned(text, reply, {...entry.scope, outfits: wantsOutfits(s.draw)}));
+        if (wantPictures && picturesAllowed()) ({text, count: pictured} = insertPlanned(text, reply, {...entry.scope, outfits: wantsOutfits(s.draw)}));
         if (wantVoice) ({text, count: voiced} = insertVoiced(text, reply, entry.format, entry.scope));
-        if (wantPictures && !pictured && entry.extraReply) ({text, count: pictured} = insertPlanned(text, entry.extraReply, {...entry.scope, outfits: wantsOutfits(s.draw)}));
+        if (wantPictures && picturesAllowed() && !pictured && entry.extraReply) ({text, count: pictured} = insertPlanned(text, entry.extraReply, {...entry.scope, outfits: wantsOutfits(s.draw)}));
         return {text, voiced, pictured};
       };
       let result = alreadyWritten ? {text: current.mes, ...entry.counts} : assemble(current.mes);
-      if (!alreadyWritten && wantPictures && !result.pictured && !entry.extraReply && !(noneOk(s.draw) && !force)) {
+      if (!alreadyWritten && wantPictures && picturesAllowed() && !result.pictured && !entry.extraReply && !(noneOk(s.draw) && !force)) {
         const extra = await planOnce(id, result.text, {manual: force}, valid);
         entry.extraReply = extra.reply;
         if (!valid()) return skip();
@@ -405,6 +454,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       const quoted=wantVoice ? (storyScope(current.mes,entry.scope).masked.match(/[“「『"][^”」』"\n]+[”」』"]/g) || []).length : 0;
       if (!result.voiced && !result.pictured && !sent) {
         pendingAnswers.delete(id);
+        if (wantPictures && !wantVoice && !picturesAllowed()) return {skipped: true};
         stage(id, wantVoice ? (candidates ? '未匹配到正文台词：配音行有效，但在选定正文范围内找不到原句' : '模型返回中没有符合当前预设的配音行') : '未匹配到正文画面', {quoted,candidates,voiced: 0, pictured: 0}, 'warn');
         throw Error(wantVoice ? '模型已返回，但这次没有匹配上正文台词，可用「给这层楼配音」重试；具体原因见日志' : '这次没有挑出画面，可以用「给这层楼生图」重试');
       }
@@ -435,7 +485,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         if (voiced) lined(id);
       }
       if (wantVoice && !voiced) notice('画面已写入，台词这次没配上，可用「给这层楼配音」重试');
-      if (wantPictures && !pictured && !(noneOk(s.draw) && !force)) notice('台词已写入，画面这次没挑出，可用「给这层楼生图」重试');
+      if (wantPictures && picturesAllowed() && !pictured && !(noneOk(s.draw) && !force)) notice('台词已写入，画面这次没挑出，可用「给这层楼生图」重试');
       return {voiced, pictured, written: true};
     } finally { planning.delete(id); }
   }
@@ -484,7 +534,8 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     task.promise = Promise.resolve().then(async () => {
       if (context().chat[id] !== message || message.mes !== task.raw || message.swipe_id !== task.swipe || (context().getCurrentChatId?.() ?? context().chatId) !== chat) return;
       const wantVoice = !!voice?.wanted() && !voice.has(storyScope(message.mes, s.narration).masked);
-      const wantPictures = canDraw() && s.draw.enabled && drawSeparate(s.draw) && !parsePictures(message.mes).length;
+      const draw = settings().draw;
+      const wantPictures = canDraw() && draw.enabled && drawSeparate(draw) && !parsePictures(message.mes).length;
       if (!wantVoice && !storyScope(message.mes, s.narration).masked.replace(/<[^>]+>/g, '').trim()) return;
       const result = wantVoice || wantPictures ? await planReply(id, {voiced: wantVoice, pictured: wantPictures, phoned: true}) : {written: true};
       task.state = result.written ? 'written' : 'skipped';
@@ -505,12 +556,12 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     if (!current()) return;
     if (!s.draw.enabled) return;
     registerAppearances(message);
-    if (!s.draw.auto) return;
+    if (!settings().draw.auto || settings().draw.mode === 'manual') return;
     const tags = parsePictures(message.mes).filter(tag => !stored(message, tag.hash));
     if (!tags.length) return;
     const source = storyDrawSource(s.draw);
     const authorized = () => !!source && settings().draw.storyPaidSource === source && storyDrawSource(settings().draw) === source;
-    const valid = () => current() && canDraw() && settings().draw.enabled && settings().draw.auto && storyDrawSource(settings().draw) === source;
+    const valid = () => current() && canDraw() && settings().draw.enabled && settings().draw.auto && settings().draw.mode !== 'manual' && storyDrawSource(settings().draw) === source;
     // Subscription lookup can be asynchronous. Recheck the exact branch and connection before queueing.
     if (!backend.drawReady()) return;
     if (!valid()) return;
@@ -518,15 +569,19 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     for (const tag of tags) {
       if (!valid()) break;
       if (s.draw.engine === 'nai') try { await backend.naiSubscription(); } catch { /* A relay may omit subscription details. */ }
-      if (!valid() || stored(message,tag.hash)) continue;
-      const params = pictureInputs(settings(),tag,message.mes).params;
-      let quote = backend.drawQuote(params);
+      if (!valid() || stored(message,tag.hash) || jobs.has(jobKey(id,tag))) continue;
+      const inputs = pictureInputs(settings(),tag,message.mes), params = inputs.params;
+      const plan = storyReferences(message, tag, inputs);
+      await plan.ready;
+      if (!valid()) break;
+      if (jobs.has(jobKey(id,tag)) || stored(message,tag.hash)) continue;
+      let quote = backend.drawQuote(params, {refs:plan.refs});
       // (fork) The subscription could not be read (a network hiccup, say): once more before giving up.
       if (quote.free === null) {
         await new Promise(resolve => setTimeout(resolve, 1500));
         if (s.draw.engine === 'nai') try { await backend.naiSubscription(); } catch { /* as above */ }
         if (!valid() || stored(message,tag.hash)) continue;
-        quote = backend.drawQuote(params);
+        quote = backend.drawQuote(params, {refs:plan.refs});
       }
       const isFree = quote.free === true && !quote.paid;
       if (!isFree && !authorized()) {
@@ -541,10 +596,10 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       const stillWanted = () => {
         if (!valid() || !parsePictures(message.mes).some(t => t.hash === tag.hash)) return false;
         if (!isFree) return authorized();
-        const currentQuote = backend.drawQuote(params);
+        const currentQuote = backend.drawQuote(params, {refs:plan.refs});
         return currentQuote.free === true && !currentQuote.paid;
       };
-      await generate(id,tag,{permission:isFree?'free':'paid', valid:stillWanted});
+      await generate(id,tag,{permission:isFree?'free':'paid', valid:stillWanted, prepared:{inputs, plan}});
     }
   }
 
@@ -578,11 +633,14 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const s = settings(), folded = folds.get(id + ':' + tag.hash) ?? s.draw.fold, bar = bars.has(id + ':' + tag.hash);
     const state = job?.state || (pic ? 'done' : record?.removed ? 'removed' : 'idle');
     const waiting = state === 'generating' ? queueText(key) : '';
-    const quote = state === 'idle' && s.draw.auto && backend.drawReady() ? backend.drawQuote?.(pictureInputs(s,tag,message.mes).params) : null;
-    const reason = state === 'idle' ? (!s.draw.enabled ? '正文出图没有开启' : !backend.drawReady() ? backend.drawMissing() : !s.draw.auto ? '自动出图已关闭' : s.draw.engine === 'gpt' ? 'GPT 生图每张都要花钱' : quote?.free === false || quote?.paid ? '这张图预计会扣点' : quote?.free === null ? '当前连接无法确认免费额度' : '这张图没有自动生成') : '';
-    const paidSource = state === 'idle' && s.draw.enabled && s.draw.auto && backend.drawReady() &&
+    const inputs = state === 'idle' && s.draw.enabled && backend.drawReady() ? pictureInputs(s,tag,message.mes) : null;
+    const plan = inputs ? storyReferences(message, tag, inputs) : noReferences;
+    const quote = inputs && !plan.pending ? backend.drawQuote?.(inputs.params, {refs:plan.refs}) : null;
+    const reason = state === 'idle' ? (!s.draw.enabled ? '正文出图没有开启' : !backend.drawReady() ? backend.drawMissing() : s.draw.mode === 'manual' ? '等待手动配图' : !s.draw.auto ? '自动出图已关闭' : s.draw.engine === 'gpt' ? 'GPT 生图每张都要花钱' : quote?.free === false || quote?.paid ? '这张图预计会扣点' : quote?.free === null ? '当前连接无法确认免费额度' : '这张图没有自动生成') : '';
+    const paidSource = state === 'idle' && s.draw.enabled && s.draw.mode !== 'manual' && s.draw.auto && backend.drawReady() &&
       (s.draw.engine === 'gpt' || quote?.free === false || quote?.free === null) ? storyDrawSource(s.draw) : '';
-    const signature = JSON.stringify([paidSource, state, pic?.url, pic?.count, folded, bar, waiting, job?.message, reason]);
+    const refNote = plan.pending ? '正在读取角色参考图' : quote?.referenceAnlas ? `${plan.name} · 参考图额外 +${quote.referenceAnlas} Anlas` : '';
+    const signature = JSON.stringify([refNote, paidSource, state, pic?.url, pic?.count, folded, bar, waiting, job?.message, reason]);
     if (el.dataset.stttsRendered === signature) return;
     el.dataset.stttsRendered = signature;
     el.dataset.state = state;
@@ -616,10 +674,9 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       const again = backend.pixaiRecoverable?.(key) && settings().draw.engine === 'pixai';
       el.innerHTML = frame(`<span class="sttts-pic-wait">${esc(job.message)}${again ? '<br>反代那边可能已经画好了，可以直接取回（不重画、不再扣积分）' : ''}<br><button type="button" data-sttts-pic-action="draw">${again ? '重新获取' : '重试'}</button></span>`);
     } else {
-      const reason = !s.draw.enabled ? '正文出图没有开启' : !backend.drawReady() ? backend.drawMissing() : !s.draw.auto ? '自动出图已关闭' : s.draw.engine === 'gpt' && s.draw.gpt.ask ? 'GPT 生图每张都要花钱，点了才画' : '这张图没有自动生成';
       const again = backend.pixaiRecoverable?.(key) && s.draw.engine === 'pixai';
-      el.innerHTML = frame(again ? `<span class="sttts-pic-wait">这张图刚才没有收到，PixAI 反代那边可能已经画好了<br><button type="button" data-sttts-pic-action="draw">重新获取</button></span>` : `<span class="sttts-pic-wait">${esc(reason)}<br><button type="button" data-sttts-pic-action="draw">${paidSource ? '同意可能扣点并生成' : '点击生成'}</button></span>`);
-      if (paidSource) paidButtons.set(el.querySelector('button'), paidSource);
+      el.innerHTML = frame(again ? `<span class="sttts-pic-wait">这张图刚才没有收到，PixAI 反代那边可能已经画好了<br><button type="button" data-sttts-pic-action="draw">重新获取</button></span>` : `<span class="sttts-pic-wait">${esc([reason, refNote].filter(Boolean).join(' · '))}<br><button type="button" data-sttts-pic-action="draw">${paidSource ? '同意可能扣点并生成' : '点击生成'}</button></span>`);
+      if (paidSource) paidButtons.set(el.querySelector('button'), {source: paidSource, plan});
     }
   }
 
@@ -669,11 +726,12 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const pic = shown(message, tag.hash);
     if (action === 'draw' || action === 'redo') {
       bars.delete(id + ':' + tag.hash);
-      const paidSource = paidButtons.get(source);
-      if (paidSource && paidSource === storyDrawSource(settings().draw)) {
+      const approval = paidButtons.get(source), paidSource = approval?.source;
+      if (settings().draw.mode !== 'manual' && paidSource && paidSource === storyDrawSource(settings().draw) &&
+          approval.plan === storyReferences(message, tag, pictureInputs(settings(), tag, message.mes))) {
         const swipe = message.swipe_id;
         const valid = () => context().chat[id] === message && message.swipe_id === swipe && backend.drawReady() &&
-          storyDrawSource(settings().draw) === paidSource && parsePictures(message.mes).some(t => t.hash === tag.hash);
+          settings().draw.mode !== 'manual' && storyDrawSource(settings().draw) === paidSource && parsePictures(message.mes).some(t => t.hash === tag.hash);
         generate(id, tag, {permission: 'paid', valid});
       } else generate(id, tag, {interactive: true});
     }
@@ -731,6 +789,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       ['画风', v.style || ''],
       ['模型', NAI_MODEL_NAMES?.[v.model] || v.model],
       ['尺寸', v.width && v.height ? `${v.width} × ${v.height}` : ''],
+      ...(v.referenceRole ? [['参考角色', v.referenceRole]] : []),
       ['步数', v.steps],
       ['种子', v.seed],
       ['角色', v.characters ? (v.characters.length ? v.characters.join('、') : '没有补角色外貌') : ''],
@@ -906,7 +965,10 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     if(afterReplies.get(message)?.running || planning.has(snap.id) || old.some(t=>jobs.get(jobKey(snap.id,t))?.state==='generating'))throw Error('这条回复正在处理，请稍后再试');
     selectionJobs.add(message);
     try {
-      const permission=await allowed(true);if(!permission)return;
+      const source = storyDrawSource(settings().draw);
+      const withStoryRef = settings().draw.engine === 'nai' && settings().draw.storyNaiRef;
+      let permission = withStoryRef ? null : await allowed(true);
+      if (!withStoryRef && !permission) return;
       if(!valid())throw Error('正文已经变化，请重新选择文字');
       notice('正在为选中文字构思画面……');
       const state=settings(), prompt=selectionRequest(state,{text,nearby,only:castNow()});
@@ -916,14 +978,20 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       const addition='\n\n'+block+'\n', raw=snap.raw.slice(0,end)+addition+snap.raw.slice(end), tags=parsePictures(raw), tag=tags.find(t=>t.start===end+2);
       if(!tag)throw Error('这次提示词无法作为正文图片保存');
       const inputs=pictureInputs(settings(),tag,raw);
-      const result=await backend.generateImage({...inputs,allowPaid:permission==='paid',name:'chat',key:'selection:'+snap.id+':'+end,label:'选段生图 · '+text.slice(0,24)});
+      const plan=storyReferences(message, tag, inputs);
+      await plan.ready;
+      const current=()=>valid() && storyDrawSource(settings().draw)===source && (!plan.key || settings().draw.storyNaiRef);
+      if (!current()) return;
+      permission ??= await allowed(true, inputs.params, '', plan.refs);
+      if (!permission || !current()) return;
+      const result=await backend.generateImage({...inputs,refs:plan.refs,valid:current,allowPaid:permission==='paid',name:'chat',key:'selection:'+snap.id+':'+end,label:'选段生图 · '+text.slice(0,24)});
       if(!valid()){notice('正文已变化，生成的图片已保留在相册，没有插入旧位置');return;}
       const stamp='st-iphonie-'+Date.now(),url=await upload(result.blob,stamp),preview=await uploadPreview(result.blob,stamp);
       if(!valid()){notice('正文已变化，生成的图片已保留在相册，没有插入旧位置');return;}
       const previous=structuredClone(message.extra?.sttts_pics||{}),pics={...previous};
       for(const t of old)delete pics[t.hash];
       for(const t of old){const next=tags.find(n=>n.start===t.start+(t.start>=end?addition.length:0));if(next && previous[t.hash])pics[next.hash]=previous[t.hash];}
-      pics[tag.hash]={versions:[{url,...(preview?{preview}:{}),photoId:result.photoId,seed:result.seed,width:result.params.width,height:result.params.height,model:result.params.model,style:result.style,prompt:tag.prompt,characters:inputs.names,at:Date.now()}],index:0};
+      pics[tag.hash]={versions:[{url,...(preview?{preview}:{}),photoId:result.photoId,seed:result.seed,width:result.params.width,height:result.params.height,model:result.params.model,style:result.style,prompt:tag.prompt,characters:inputs.names,referenceRole:plan.name,at:Date.now()}],index:0};
       message.mes=raw;message.extra??={};message.extra.sttts_pics=pics;
       if(Array.isArray(message.swipes))message.swipes[message.swipe_id??0]=raw;
       try{await context().saveChat();}catch(error){
@@ -992,6 +1060,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     for (let id = chat.length - 1; id >= 0; id--) {
       const m = chat[id];
       if (!m || m.is_user || m.is_system) continue;
+      if (settings().draw.mode === 'manual') return drawMessage(id);
       const done = await planPictures(id, {force: true});
       if (done) { registerAppearances(context().chat[id]); if (settings().draw.auto) await autoPictures(id); }
       return done;
@@ -1031,12 +1100,33 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const message = context().chat[id];
     if (!storyReply(message)) throw Error('找不到这层楼的回复');
     if (!backend.drawReady()) throw Error('请先在小手机的绘图 App 配好绘图接口');
-    if (!parsePictures(message.mes).length && !await planPictures(id)) return;
-    if (context().chat[id] !== message) return;
-    const tags = parsePictures(message.mes).filter(tag => !shown(message, tag.hash));
-    if (!tags.length) { notice('这层楼的图片已经生成'); return; }
-    const permission = await allowed(true); if (!permission) return;
-    for (const tag of tags) { if (context().chat[id] !== message) break; await generate(id, tag, {permission}); }
+    const swipe = message.swipe_id;
+    if (!parsePictures(message.mes).length && !await planPictures(id)) return false;
+    if (context().chat[id] !== message || message.swipe_id !== swipe) return false;
+    if (settings().draw.mode === 'manual') registerAppearances(message);
+    const raw = message.mes, draw = settings().draw, source = storyDrawSource(draw), useRef = !!draw.storyNaiRef;
+    const valid = () => context().chat[id] === message && message.swipe_id === swipe && message.mes === raw &&
+      storyDrawSource(settings().draw) === source && !!settings().draw.storyNaiRef === useRef;
+    const tags = parsePictures(raw).filter(tag => !shown(message, tag.hash));
+    if (!tags.length) { notice('这层楼的图片已经生成'); return false; }
+    const shots = [];
+    for (const tag of tags) {
+      const inputs = pictureInputs(settings(), tag, raw), plan = storyReferences(message, tag, inputs);
+      await plan.ready;
+      if (!valid()) return false;
+      shots.push({tag, inputs, plan});
+    }
+    if (draw.engine === 'nai') try { await backend.naiSubscription(); } catch { /* unknown cost also needs consent */ }
+    if (!valid()) return false;
+    const quotes = shots.map(({inputs, plan}) => backend.drawQuote(inputs.params, {refs:plan.refs}));
+    const paid = quotes.filter(q => q.free !== true || q.paid).length;
+    const refCost = quotes.reduce((total, q) => total + (q.referenceAnlas || 0), 0);
+    if (paid && !globalThis.confirm(`共生成 ${shots.length} 张，其中 ${paid} 张可能扣费。${refCost ? '参考图合计额外 +' + refCost + ' Anlas。' : ''}确定生成吗？`)) return false;
+    for (const [i, {tag}] of shots.entries()) {
+      if (!valid()) break;
+      await generate(id, tag, {permission:quotes[i].free === true && !quotes[i].paid ? 'free' : 'paid', valid, prepared:shots[i]});
+    }
+    return true;
   }
   /** 重新配图: every picture of the reply drawn once more from the blocks it has (people's looks are read again now); each lands as a new version. */
   async function redrawAll(id) {

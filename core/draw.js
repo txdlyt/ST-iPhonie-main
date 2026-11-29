@@ -15,7 +15,7 @@ import {storyScope} from './story-scope.js';
 //   新外貌 name｜appearance tag｜appearance in a Chinese sentence (first appearance of a named character; both are saved to the 角色 App,
 //   the preset's 自然语言 switch picks which one is drawn with)
 //   位置 Pn (only when pictures are planned after the reply: which paragraph the picture follows)
-// Two ways to get blocks (draw.mode): 'separate' asks the model in its own request after the reply is written and
+// Ways to get blocks (draw.mode): 'separate' asks the model in its own request after the reply is written and
 // inserts the blocks; 'inline' injects the rules into the story request so the reply carries the blocks itself.
 import {promptText, promptTemplate} from './prompt-rules.js';
 import {defaultDrawParams, normalizeDrawParams, guardParams, relayUrl, NAI_MODEL_NAMES} from './novelai.js';
@@ -29,6 +29,7 @@ import {escapeHTML, isPlaceholderRole} from './protocol.js';
 import {baibaiDrawPreset, baibaiMessages, baibaiBodies, baibaiOutfits, isBaibai} from './draw-baibai.js';
 import {OUTFIT_RULE, OUTFIT_RULE_NL, outfitBlock, outfitLines} from './outfits.js';
 
+const primaryRoleRule = draw => draw?.engine === 'nai' && draw.storyNaiRef ? '\n多人配图可在出图块里写一行「主角：名字」，名字取自本张图的角色行。' : '';
 const BLOCK = ['<img>', '画幅：竖 / 横 / 方', '场景：英文 tag', '角色：名字｜这一刻的 tag｜不要出现的 tag｜站位（画面里每个人单独一行，每一行都以「角色：」开头）', '新外貌：名字｜外貌 tag｜外貌的中文描述（只在名单外的新角色第一次出现时写，两份都写）', '</img>'];
 export const PIC_TAG_FORMAT = BLOCK.join('\n');
 export const PLAN_TAG_FORMAT = [BLOCK[0], '位置：P几（这张图放在哪一段后面）', ...BLOCK.slice(1)].join('\n');
@@ -366,7 +367,7 @@ export function defaultDraw() {
   return {enabled: false, auto: true, guard: true, fold: false, mode: 'separate', strip: true, engine: 'nai', gpt: defaultGpt(), comfy: defaultComfy(), pixai: defaultPixai(),
     connections: {nai: normalizeImageConnections('nai'), gpt: normalizeImageConnections('gpt')},
     queue: {gap: 3, retries: 4, cloud: {enabled: false, kind: 'room', url: '', room: ''}}, relay: {url: '', assumeOpus: false}, vibe: defaultVibe(), params: defaultDrawParams(),
-    chunks: [], chunkGroups: [], selectionDraw: true, stream: false, autoDownload: false, locks: [], grid: normalizeGrid(), positionGrid: normalizePositionGrid(), maskLook: normalizeMaskLook(), styles: [structuredClone(DEFAULT_STYLE)], styleGroups: [], activeStyle: 'default', presets: [structuredClone(DEFAULT_PRESET)], activePreset: 'default'};
+    chunks: [], chunkGroups: [], storyNaiRef: false, selectionDraw: true, stream: false, autoDownload: false, locks: [], grid: normalizeGrid(), positionGrid: normalizePositionGrid(), maskLook: normalizeMaskLook(), styles: [structuredClone(DEFAULT_STYLE)], styleGroups: [], activeStyle: 'default', presets: [structuredClone(DEFAULT_PRESET)], activePreset: 'default'};
 }
 
 /** 画风 groups made tidy, in place. */
@@ -432,10 +433,11 @@ export function normalizeDraw(value) {
   d.enabled = !!d.enabled;
   d.auto = d.auto !== false;
   d.selectionDraw = d.selectionDraw !== false;
+  d.storyNaiRef = d.storyNaiRef === true;
   d.guard = d.guard !== false;
   d.fold = !!d.fold;
   d.strip = d.strip !== false;
-  d.mode = d.mode === 'inline' ? 'inline' : 'separate';
+  d.mode = ['inline', 'separate', 'manual'].includes(d.mode) ? d.mode : 'separate';
   d.engine = DRAW_ENGINES.includes(d.engine) ? d.engine : 'nai';
   d.gpt = normalizeGpt(d.gpt);
   d.comfy = normalizeComfy(d.comfy);
@@ -581,7 +583,8 @@ function ruleText(settings, p, format, contract, only = null) {
   const fill = t => t.replaceAll('{{出图格式}}', format).replaceAll('{{角色列表}}', list).replaceAll('{{出图数量}}', String(count));
   const engine = settings.draw?.engine || 'nai', entries = p.entries.filter(e => e.enabled && e.text.trim() && forEngine(e, engine));
   const budget = budgetText(settings, only);
-  return {entries, fill, tail: fill(contract(count, settings.promptRules)) + (budget ? '\n\n' + budget : '')};
+  const gpt = engine === 'gpt' ? '把场景、画风和外貌写成可独立生图的描述。不要写「按参考图」「见附图」「照着图 1」等指令。实际参考图由插件在出图时附上。' : '';
+  return {entries, fill, tail: [fill(contract(count, settings.promptRules)), budget, gpt].filter(Boolean).join('\n\n')};
 }
 /**
  * What the 助手 needs to write pictures the way this plugin draws them: the engine and 画风 in use, the user's own
@@ -631,7 +634,7 @@ export function drawPromptPlan(settings, preset, only = null) {
     const i = e.injection || p.injection;
     return {
       key: 'sttts.entry.draw.' + String(index).padStart(4, '0'),
-      text: fill(e.text) + (index === entries.length - 1 ? '\n\n' + tail : ''),
+      text: fill(e.text) + (index === entries.length - 1 ? '\n\n' + tail + primaryRoleRule(draw) : ''),
       position: {in_chat: 1, in_prompt: 0, before_prompt: 2}[i.position],
       depth: i.position === 'in_chat' ? Number(i.depth) : 0,
       role: i.position === 'in_chat' ? {system: 0, user: 1, assistant: 2}[i.role] : 0
@@ -664,7 +667,7 @@ export function planRequest(settings, {message, before = [], preset, only = null
   const p = activePreset(settings.draw, preset);
   if (isBaibai(p)) return baibaiRequest(settings, p, {message, before, only, lore, outfits, min});
   const {entries, fill, tail} = ruleText(settings, p, drawFormat(settings, p, true), planContract, only);
-  const system = entries.map(e => fill(e.text)).join('\n\n') + '\n\n' + tail + (p.outfits ? '\n\n' + (p.natural === true ? OUTFIT_RULE_NL : OUTFIT_RULE) : '');
+  const system = entries.map(e => fill(e.text)).join('\n\n') + '\n\n' + tail + (p.outfits ? '\n\n' + (p.natural === true ? OUTFIT_RULE_NL : OUTFIT_RULE) : '') + primaryRoleRule(settings.draw);
   // 世界书: the entries the tavern would turn on for this story (the phone's choice of books), for era, places and looks.
   const ask = promptText(settings.promptRules, 'draw-story', 'planAsk', {'世界书': lore.trim(), '前情': before.map(m => `${m.name}：${m.text}`).join('\n') + (p.outfits ? (before.length ? '\n\n' : '') + outfitBlock(outfits) : ''),
     '正文': paragraphs(message, settings.narration).map((x, i) => `[P${i + 1}] ${x.text}`).join('\n'), '出图数量': countOf(p)});
@@ -857,7 +860,7 @@ export function selectionBlock(settings, answer) {
   const column = value => line(value).replace(/[|｜]/g, ' ');
   const tag = settings.general?.shortTags ? 'i-img' : 'img';
   return ['<' + tag + '>', spec?.size && '画幅：' + line(spec.size), '场景：' + line(scene),
-    spec?.nl && '描述：' + line(spec.nl),
+    spec?.nl && '描述：' + line(spec.nl), spec?.primary && '主角：' + line(spec.primary),
     ...cast.map(c => '角色：' + [c.name, c.tags, c.nl, c.negative, c.position].map(column).join('｜')),
     '</' + tag + '>'].filter(Boolean).join('\n');
 }
@@ -919,7 +922,7 @@ export function hashText(value) {
 
 /** 姐姐、阿姨、护士… are how people are called or what they do, not who they are: never a name to register. */
 export const isAddressTerm = name => /^(?:[大小老]?(?:姐姐?|哥哥?|妹妹?|弟弟?|姨|阿姨|叔叔?|伯伯?|姑姑?|舅舅?|妈妈?|爸爸?|奶奶|爷爷|婆婆|公公|嫂子|姐夫)|(?:护士|医生|大夫|老师|老板|老板娘|店员|服务员|师傅|同学|女士|先生|小姐|美女|帅哥|姑娘|大妈|大爷|路人|陌生人|她|他)(?:们)?)$/.test(String(name || '').trim());
-const FIELDS = {画幅: 'size', 尺寸: 'size', 场景: 'tags', 基础: 'tags', 描述: 'nl', 角色: 'cast', 人物: 'cast', 新外貌: 'register', 登记: 'register', 思路: 'thought', 位置: 'at', 负面: 'negative', 原样: 'whole', 服装: 'outfitLine'};
+const FIELDS = {画幅: 'size', 尺寸: 'size', 场景: 'tags', 基础: 'tags', 描述: 'nl', 角色: 'cast', 人物: 'cast', 主角: 'primary', 新外貌: 'register', 登记: 'register', 思路: 'thought', 位置: 'at', 负面: 'negative', 原样: 'whole', 服装: 'outfitLine'};
 const split = value => value.split(/[|｜]/).map(x => x.trim());
 /** Reads a block body; null when it has none of the field lines (an older one-line tag). */
 export function parseBlock(body) {
@@ -1131,6 +1134,16 @@ export function photoNames(text, names = [], roles = []) {
   }
   return [...found];
 }
+/** Named people in this shot, with its explicit lead first. An object-only shot uses no portrait. */
+export function storyRefCandidates(settings, tag, inputs) {
+  if (!settings.draw.storyNaiRef || settings.draw.engine !== 'nai' || /(?:^|,)\s*no humans\s*(?:,|$)/i.test(tag.prompt)) return [];
+  const names = tag.characters?.length ? tag.characters : peopleCount(tag.prompt) ? inputs.names : [];
+  const primary = tag.spec?.primary;
+  const ordered = primary ? [...names.filter(n => sameName(n, primary)), ...names.filter(n => !sameName(n, primary))] : names;
+  return ordered.map(name => roleNamed(settings.routes, name)).filter(r => r?.ref?.full && !isPlaceholderRole(r.name))
+    .map(r => ({name: r.name, path: r.ref.full}));
+}
+
 /** 角色参考图 of the people in a picture, in their order (null for one with none), for GPT; nothing when nobody has one. */
 const withRefs = roles => { const refs = roles.map(r => r?.ref?.full ? {name: r.name, path: r.ref.full} : null); return refs.some(Boolean) ? {roleRefs: refs} : {}; };
 /**

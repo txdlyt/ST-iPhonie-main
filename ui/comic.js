@@ -330,11 +330,15 @@ export function comicApp(ctx) {
     const state = api.getState(), style = state.draw?.styles?.find(x => x.id === cfg().drawStyle);
     const base = style ? {...state, draw: {...state.draw, activeStyle: style.id, ...(state.draw[state.draw.engine] ? {[state.draw.engine]: {...state.draw[state.draw.engine], style: style.id}} : {})}} : state;
     // A page the storyboard model wrote in the section protocol: its own words and one caption per person. An older page (written as JSON) is drawn as before.
-    const inputs = pictureInputs(base, {prompt: p.protocol ? '' : pageTags(p, settingsOf(d)), characters: p.protocol ? [] : names}, '');
+    // 旧 JSON 页：只发各格的画面描述，不再加 "comic page / panel N:" 这类包装（智库就是只发模型写的描述）。
+    const legacyWords = p.protocol ? '' : [comicTags(settingsOf(d)).tags, ...(p.panels || []).map(x => x.scene)].filter(Boolean).join(', ');
+    const inputs = pictureInputs(base, {prompt: legacyWords, characters: p.protocol ? [] : names}, '');
     if (p.protocol) {
       inputs.prompt = [inputs.prompt.replace(/[,\s]+$/, ''), comicTags(cfg()).tags, p.visual].filter(Boolean).join(', ');
       inputs.characters = p.chars.map(c => ({prompt: c.prompt, negative: c.negative || '', position: -1, ...(c.center ? {center: c.center} : {})}));
     }
+    // 照智库：人物串里 1girl/1boy 改成 girl/boy，空人物丢掉，最多 6 个。
+    if (Array.isArray(inputs.characters)) inputs.characters = inputs.characters.filter(c => String(c?.prompt || '').trim()).slice(0, 6).map(c => ({...c, prompt: String(c.prompt).replace(/\b1girl\b/gi, 'girl').replace(/\b1boy\b/gi, 'boy')}));
     const word = comicSizeWord(cfg());
     inputs.params = {...inputs.params, ...(word ? sizeFor(inputs.params, word) : {})};
     if (p.protocol && p.spread && inputs.params.width < inputs.params.height) inputs.params = {...inputs.params, width: inputs.params.height, height: inputs.params.width};
