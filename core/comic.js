@@ -26,14 +26,17 @@ export function comicRequest({story, names = [], cast = '', pages = 0, comic = n
   const count = Number(pages) > 0 ? clampPages(pages) : 0, big = count ? Math.max(1, Math.floor(count / 3)) : 0;
   const body = String(story || '').trim().slice(0, 24000), len = body.length, guess = Math.max(COMIC_PAGES.min, Math.min(COMIC_PAGES.max, Math.round(len / 400)));
   const fixed = fixedPanels(set), vars = new Map();
-  const words = {count, len, guess, perPage: set.perPage, note: set.note.trim(), lang: set.lang === 'ja' ? '日语' : '中文', splash: count ? `整本最多 ${big} 页整页单格` : '整页单格不超过总页数的三分之一'};
+  const words = {count, len, guess, perPage: set.perPage, note: set.note.trim(), lang: set.lang === 'ja' ? '日语' : '中文', splash: count ? `整本最多 ${big} 页 splash` : 'splash 不超过总页数的三分之一'};
   const fill = t => t.replace(/\{(count|len|guess|perPage|note|lang|splash)\}/g, (_, k) => String(words[k]));
   // Everything the model is told is an entry (the 默认分镜预设), so it can all be read and changed in the 预设 page. The entries of a preset
   // made for SillyTavern carry its macros ({{setvar}} …): they are run over the entries in order.
   const entries = storyEntries(set, {count}).filter(e => !(fixed && e.skipFixed)).map(e => { const t = runMacros(fill(e.text.trim()), vars); return t && !e.plain && e.title.trim() ? '【' + e.title.trim() + '】\n' + t : t; }).filter(Boolean);
-  const system = [...extra, ...entries].join('\n\n');
-  const people = String(cast || '').trim() || (names.length ? names.map(n => n + '（没有外貌资料，按故事写）').join('\n') : '');
-  const user = (people ? `<characters>\n${people}\n</characters>\n\n` : '') + `<story>\n${body}\n</story>\n\n把 <story> 改编成漫画页，按上面的要求输出。`;
+  const system = [...extra, ...entries].join('\n');
+  // The first writing asks for one JSON (people by name, the story after them). Entries made for the section protocol (<image> blocks, as
+  // the 漫画台 preset and 770 worldbook do) get the people with their looks and the story in tags.
+  const user = /<image\b/i.test(system)
+    ? (String(cast || '').trim() || names.length ? `<characters>\n${String(cast || '').trim() || names.map(n => n + '（没有外貌资料，按故事写）').join('\n')}\n</characters>\n\n` : '') + `<story>\n${body}\n</story>\n\n把 <story> 改编成漫画页，按上面的要求输出。`
+    : `可用人物：${names.length ? names.join('、') : '（没有登记，who 写空数组）'}\n\n故事：\n${body}`;
   return [{role: 'system', content: system}, {role: 'user', content: user}];
 }
 

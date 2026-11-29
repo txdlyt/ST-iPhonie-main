@@ -10,7 +10,7 @@ test('defaults change nothing: the request and tags are as before the settings e
   assert.deepEqual(comicRules(null), []);
   assert.deepEqual(comicTags(null), {tags: '', negative: 'text, speech bubble, english text, chinese text, watermark'});
   assert.equal(comicRequest({story: 'x'})[0].content, comicRequest({story: 'x', comic: defaultComic()})[0].content);
-  assert.match(comicRequest({story: 'x'})[0].content, /用中文，一格不超过两句/);
+  assert.match(comicRequest({story: 'x'})[0].content, /text 用中文/);
 });
 test('normalizeComic drops what is not an option', () => {
   assert.deepEqual(normalizeComic({color: 'pink', style: 'nope', lang: 'fr', textSize: 9, textHide: 'yes', bubble: 'star', gutter: 7, note: 5, preset: 'zz', presets: 'x'}), defaultComic());
@@ -19,9 +19,9 @@ test('normalizeComic drops what is not an option', () => {
 });
 test('mono, style, language and gutter reach the request and the tags', () => {
   const sys = comicRequest({story: 'x', comic: {color: 'mono', style: 'shonen', lang: 'ja', gutter: 'black'}})[0].content;
-  assert.match(sys, /黑白网点漫画/); assert.match(sys, /少年热血/); assert.match(sys, /用日语，一格不超过两句/); assert.match(sys, /页面留白/);
+  assert.match(sys, /黑白漫画/); assert.match(sys, /少年热血/); assert.match(sys, /text 用日语/); assert.match(sys, /页面留白/);
   const page = parseComic(board(2)).pages[0];
-  assert.match(pageTags(page, {color: 'mono', gutter: 'black'}), /^monochrome, greyscale, screentone, comic page/);
+  assert.match(pageTags(page, {color: 'mono', gutter: 'black'}), /^monochrome, greyscale, screentone, black border/);
   assert.equal(comicTags({color: 'mono'}).negative, 'text, speech bubble, english text, chinese text, watermark, color, colorful');
 });
 test('单图单格 and 上下两格 fix the panels of every page', () => {
@@ -103,7 +103,7 @@ test('默认分镜预设: the default entries make the request; a copy stands in
 
 test('默认分镜预设: the original four entries, switches kept in comic.defaultOn, copies keep the switches', async () => {
   const m = await import('../core/comic-settings.js'), k = await import('../core/comic.js');
-  assert.deepEqual(m.DEFAULT_COMIC_ENTRIES.filter(e => e.at === 'core').map(e => e.title), ['页面版式', '画面（@panel）怎么写', '人物（@character）怎么写', '对白（Text:）怎么写', '镜头变化']);
+  assert.deepEqual(m.DEFAULT_COMIC_ENTRIES.filter(e => e.at === 'core').map(e => e.title), ['页面版式', '画面（scene）怎么写', '人物（who）怎么写', '台词（lines）怎么写', '镜头变化']);
   const list = m.setEntryOn(m.defaultEntries({}), 'variety', false);
   const c = m.normalizeComic({defaultOn: Object.fromEntries(list.map(e => [e.id, e.enabled]).concat([['nope', true]]))});
   assert.ok(!('nope' in c.defaultOn));
@@ -141,18 +141,18 @@ test('per-page ranges, comic-only strip of negative words that undo the layout',
 
 test('every built-in prompt is an entry: edits reach the request, imported presets keep the frame, options only fire when chosen', async () => {
   const m = await import('../core/comic-settings.js'), k = await import('../core/comic.js');
-  const edited = m.normalizeComic({defaultText: {open: '你是 X。', nope: 'zz'}, defaultOn: {follow: false}});
+  const edited = m.normalizeComic({defaultText: {open: '你是 X。', nope: 'zz'}, defaultOn: {variety: false}});
   assert.ok(!('nope' in edited.defaultText));
   const req = k.comicRequest({story: 'x', comic: edited})[0].content;
-  assert.ok(req.startsWith('你是 X。')); assert.doesNotMatch(req, /只画 <story> 里发生的事/);
+  assert.ok(req.startsWith('你是 X。')); assert.doesNotMatch(req, /远景、近景、特写交替/);
   assert.doesNotMatch(k.comicRequest({story: 'x'})[0].content, /少年热血|额外要求|日漫/);
-  assert.match(k.comicRequest({story: 'x', pages: 5})[0].content, /共 5 页，/); assert.doesNotMatch(k.comicRequest({story: 'x', pages: 5})[0].content, /每 400 字/);
+  assert.match(k.comicRequest({story: 'x', pages: 5})[0].content, /共 5 页。/); assert.doesNotMatch(k.comicRequest({story: 'x', pages: 5})[0].content, /每 400 字/);
   const imp = m.readPresetFile(JSON.stringify({entries: {0: {comment: '我的规则', content: '规则甲', disable: false}}}), 'w.json');
   const c = m.savePreset({}, imp), r2 = k.comicRequest({story: 'x', comic: c})[0].content;
-  assert.ok(r2.startsWith('你是漫画分镜导演')); assert.match(r2, /规则甲/); assert.match(r2, /格式示例：/); assert.doesNotMatch(r2, /页面版式/);
-  assert.ok(r2.indexOf('你是漫画分镜导演') < r2.indexOf('规则甲') && r2.indexOf('规则甲') < r2.indexOf('格式示例'));
+  assert.ok(r2.startsWith('你是漫画分镜师')); assert.match(r2, /规则甲/); assert.match(r2, /输出格式：/); assert.doesNotMatch(r2, /页面版式/);
+  assert.ok(r2.indexOf('你是漫画分镜师') < r2.indexOf('规则甲') && r2.indexOf('规则甲') < r2.indexOf('输出格式'));
   const full = m.savePreset({}, m.newPreset('f')); full.presets[0].entries = full.presets[0].entries.filter(e => e.from !== 'format');
-  assert.doesNotMatch(k.comicRequest({story: 'x', comic: m.savePreset({}, full.presets[0])})[0].content, /格式示例：/);
+  assert.doesNotMatch(k.comicRequest({story: 'x', comic: m.savePreset({}, full.presets[0])})[0].content, /输出格式：/);
   assert.match(m.comicTags({color: 'mono'}).tags, /screentone/); assert.equal(m.comicTags({}).tags, '');
 });
 
@@ -178,6 +178,6 @@ test('a preset made for the first (JSON) writing is upgraded: its frame is the c
   const m = await import('../core/comic-settings.js'), k = await import('../core/comic.js');
   const old = {presets: [{id: 'p1', name: 'x', replace: true, full: true, entries: [{id: 'a', title: 'o', enabled: true, to: 'story', text: '旧开场', from: 'open'}, {id: 'b', title: '我写的', enabled: true, to: 'story', text: '规则丙'}, {id: 'c', title: 'f', enabled: true, to: 'story', text: '输出 JSON', from: 'format'}]}], preset: 'p1'};
   const c = m.normalizeComic(old), req = k.comicRequest({story: 'x', comic: c})[0].content;
-  assert.equal(c.presets[0].proto, 2); assert.doesNotMatch(req, /旧开场|输出 JSON/); assert.match(req, /规则丙/); assert.match(req, /<comic_plan>/);
+  assert.equal(c.presets[0].proto, 2); assert.doesNotMatch(req, /旧开场|输出 JSON/); assert.match(req, /规则丙/); assert.match(req, /输出格式：/);
   assert.deepEqual(m.normalizeComic(c), c);
 });

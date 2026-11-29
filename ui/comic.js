@@ -278,8 +278,9 @@ export function comicApp(ctx) {
       const request = comicRequest({story, names: roleNames(), cast: castText(story), pages: count, comic: cfg()});
       reply = await api.bookWrite(request[0].content, request[1].content, {length: 8192, connection: textChoice()});
       if (!job || job.stop || v.disposed) return;
-      const pages = readPages(reply, {maxPages: count || undefined});
-      draft = {id: 'c-' + Date.now().toString(36), direction: cfg().direction, title: title || '漫画', at: Date.now(), how, pages};
+      // The default writing asks for one JSON; entries made for the section protocol (<image> blocks) are read by readPages.
+      const comic = /<image\b/i.test(reply) ? {title: '', pages: readPages(reply, {maxPages: count || undefined})} : parseComic(reply, {maxPages: count || undefined, comic: cfg()});
+      draft = {id: 'c-' + Date.now().toString(36), direction: cfg().direction, title: title || comic.title || '漫画', at: Date.now(), how, pages: comic.pages};
       drafts.unshift(draft); save();
       job = null;
       if (view === 'board') work(draft); else if (view === 'shelf') shelf();
