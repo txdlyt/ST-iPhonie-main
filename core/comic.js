@@ -4,6 +4,7 @@
 
 /** What a page must not hold: the words and balloons are laid on by the plugin. */
 import {comicRules, comicTags, fixedPanels, normalizeComic, storyEntries} from './comic-settings.js';
+import {runMacros} from './comic-page.js';
 
 /** Words that must not be in the negative of a comic page: they take the panels, the margins and the screentone away. (Words about text and bubbles are not here: the words are put on by this plugin, so those stay out of the picture.) */
 const NEG_FORBIDDEN = ['comic', 'comic panel', 'panels', 'multiple views', 'multiple scenes', '4koma', '2koma', 'sequence', 'full page comic', 'cut-in', 'border', 'white border', 'black border', 'ornate border', 'lace border', 'outside border', 'frame', 'outline', 'margins', 'negative space'];
@@ -19,18 +20,20 @@ export const COMIC_PAGES = {min: 1, max: 12, usual: 4};
 export const clampPages = n => Math.max(COMIC_PAGES.min, Math.min(COMIC_PAGES.max, Math.round(Number(n)) || COMIC_PAGES.usual));
 
 /** The text model's request: the story → a storyboard as JSON. names: the people the 绘图 App knows. */
-export function comicRequest({story, names = [], pages = 0, comic = null}) {
+export function comicRequest({story, names = [], cast = '', pages = 0, comic = null}) {
   const set = normalizeComic(comic), extra = comicRules(set);
   // pages 0 / empty: the model decides how many, by how much story there is.
   const count = Number(pages) > 0 ? clampPages(pages) : 0, big = count ? Math.max(1, Math.floor(count / 3)) : 0;
   const body = String(story || '').trim().slice(0, 24000), len = body.length, guess = Math.max(COMIC_PAGES.min, Math.min(COMIC_PAGES.max, Math.round(len / 400)));
-  const fixed = fixedPanels(set);
-  const vars = {count, len, guess, perPage: set.perPage, note: set.note.trim(), lang: set.lang === 'ja' ? '日语' : '中文', splash: count ? `整本最多 ${big} 页 splash` : 'splash 不超过总页数的三分之一'};
-  const fill = t => t.replace(/\{(count|len|guess|perPage|note|lang|splash)\}/g, (_, k) => String(vars[k]));
-  // Everything the model is told is an entry (the 默认分镜预设), so it can all be read and changed in the 预设 page.
-  const entries = storyEntries(set, {count}).filter(e => !(fixed && e.skipFixed)).map(e => fill(!e.plain && e.title.trim() ? '【' + e.title.trim() + '】\n' + e.text.trim() : e.text.trim()));
-  const system = [...extra, ...entries].join('\n');
-  const user = `可用人物：${names.length ? names.join('、') : '（没有登记，who 写空数组）'}\n\n故事：\n${body}`;
+  const fixed = fixedPanels(set), vars = new Map();
+  const words = {count, len, guess, perPage: set.perPage, note: set.note.trim(), lang: set.lang === 'ja' ? '日语' : '中文', splash: count ? `整本最多 ${big} 页整页单格` : '整页单格不超过总页数的三分之一'};
+  const fill = t => t.replace(/\{(count|len|guess|perPage|note|lang|splash)\}/g, (_, k) => String(words[k]));
+  // Everything the model is told is an entry (the 默认分镜预设), so it can all be read and changed in the 预设 page. The entries of a preset
+  // made for SillyTavern carry its macros ({{setvar}} …): they are run over the entries in order.
+  const entries = storyEntries(set, {count}).filter(e => !(fixed && e.skipFixed)).map(e => { const t = runMacros(fill(e.text.trim()), vars); return t && !e.plain && e.title.trim() ? '【' + e.title.trim() + '】\n' + t : t; }).filter(Boolean);
+  const system = [...extra, ...entries].join('\n\n');
+  const people = String(cast || '').trim() || (names.length ? names.map(n => n + '（没有外貌资料，按故事写）').join('\n') : '');
+  const user = (people ? `<characters>\n${people}\n</characters>\n\n` : '') + `<story>\n${body}\n</story>\n\n把 <story> 改编成漫画页，按上面的要求输出。`;
   return [{role: 'system', content: system}, {role: 'user', content: user}];
 }
 

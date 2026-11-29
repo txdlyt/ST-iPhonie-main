@@ -30,7 +30,7 @@ export async function composePage(blob, page, {doc = globalThis.document, size =
   const bitmap = await globalThis.createImageBitmap(blob), w = bitmap.width, h = bitmap.height;
   const canvas = doc.createElement('canvas'); canvas.width = w; canvas.height = h;
   const ctx = canvas.getContext('2d'); ctx.drawImage(bitmap, 0, 0); bitmap.close?.();
-  const font = size || Math.max(12, Math.round(w / (TEXT_DIVISOR[textSize] || 34))), pad = Math.round(font * .45), step = font * 1.3, cells = panelRects(page.panels.length, w, h, 0.02, rtl);
+  const font = size || Math.max(12, Math.round(w / (TEXT_DIVISOR[textSize] || 34))), pad = Math.round(font * .45), step = font * 1.3, cells = page.boxes?.length === page.panels.length ? page.boxes.map(b => ({x: b.x * w + w * .01, y: b.y * h + h * .01, w: b.w * w - w * .02, h: b.h * h - h * .02})) : panelRects(page.panels.length, w, h, 0.02, rtl);
   ctx.font = `600 ${font}px "PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif`; ctx.textBaseline = 'top';
   if (!hide) page.panels.forEach((panel, i) => {
     const cell = cells[i] || cells[cells.length - 1], limit = cell.h * .55, said = (panel.lines || []).filter(l => l.kind !== 'narr'), notes = (panel.lines || []).filter(l => l.kind === 'narr');

@@ -46,14 +46,14 @@ test('panelRects: as many rectangles as panels, inside the page, none over anoth
 test('comicRequest names the page count and the people', () => {
   const [system, user] = comicRequest({story: '雨夜', names: ['小雪', '阿明'], pages: 6});
   assert.match(system.content, /共 6 页/);
-  assert.match(system.content, /最多 2 页 splash/);
-  assert.match(user.content, /小雪、阿明/);
+  assert.match(system.content, /最多 2 页整页单格/);
+  assert.match(user.content, /小雪（没有外貌资料，按故事写）/); assert.match(user.content, /阿明/);
   assert.equal(clampPages(99), 12);
   assert.equal(clampPages('x'), 4);
 });
 test('comicRequest: no page count lets the model decide', () => {
   const [system] = comicRequest({story: '雨夜', names: [], pages: 0});
-  assert.match(system.content, /页数由你按故事的长短定/);
+  assert.match(system.content, /页数由你按剧情多少定/);
   assert.doesNotMatch(system.content, /共 \d+ 页/);
   assert.match(system.content, /不超过总页数的三分之一/);
 });

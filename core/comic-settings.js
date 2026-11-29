@@ -59,10 +59,18 @@ function naiOf(value) {
   }
   return out;
 }
+/** A stand-in preset made for the first (JSON) storyboard writing has the app's old frame entries in it: they are replaced by the current ones. */
+function upgradePreset(p) {
+  if (!p.replace || p.proto === 2) return p;
+  const base = DEFAULT_COMIC_ENTRIES.filter(e => e.at !== 'core').map(({at, ...e}) => ({...e, from: e.id, _at: at}));
+  const own = p.entries.filter(e => !e.from), copied = p.entries.some(e => e.from);
+  const all = DEFAULT_COMIC_ENTRIES.map(({at, ...e}) => ({...e, from: e.id}));
+  return {...p, full: true, proto: 2, entries: normalizeEntries(copied ? [...all, ...own] : [...base.filter(e => e._at === 'head'), ...own, ...base.filter(e => e._at === 'tail')])};
+}
 export function normalizeComic(value) {
   const v = value && typeof value === 'object' ? value : {}, base = defaultComic(), seen = new Set();
   const presets = (Array.isArray(v.presets) ? v.presets : []).filter(p => p && typeof p === 'object' && typeof p.id === 'string' && p.id && !seen.has(p.id) && seen.add(p.id))
-    .slice(0, COMIC_PRESET_MAX).map(p => ({id: p.id, name: String(p.name ?? '').trim().slice(0, 60) || '未命名', entries: normalizeEntries(p.entries), ...(p.replace === true ? {replace: true} : {}), ...(p.full === true ? {full: true} : {})}));
+    .slice(0, COMIC_PRESET_MAX).map(p => upgradePreset({id: p.id, name: String(p.name ?? '').trim().slice(0, 60) || '未命名', entries: normalizeEntries(p.entries), ...(p.replace === true ? {replace: true} : {}), ...(p.full === true ? {full: true} : {}), ...(p.proto === 2 ? {proto: 2} : {})}));
   return {
     color: pick(COMIC_COLORS, v.color, base.color), style: pick(COMIC_STYLES, v.style, base.style), lang: pick(COMIC_LANGS, v.lang, base.lang),
     textSize: pick(COMIC_TEXT_SIZES, v.textSize, base.textSize), textHide: v.textHide === true, bubble: pick(COMIC_BUBBLES, v.bubble, base.bubble), gutter: pick(COMIC_GUTTERS, v.gutter, base.gutter),
@@ -85,30 +93,27 @@ export const activePreset = comic => { const c = normalizeComic(comic); return c
 // Filled in when the request is made: {count} {len} {guess} {splash} {lang} {perPage} {note}.
 const E = (id, title, desc, at, text, more = {}) => ({id, title, desc, to: 'story', enabled: true, at, plain: true, text, ...more});
 export const DEFAULT_COMIC_ENTRIES = Object.freeze([
-  E('open', '开场', '告诉 AI 它是谁、只输出 JSON', 'head', '你是漫画分镜师。把用户给的一段故事改成漫画分镜，只输出一个 JSON，不要任何别的文字，不要代码块。'),
-  E('pages-set', '页数（填了页数时）', '你在表单里填了页数才发', 'head', '共 {count} 页。', {when: 'count'}),
-  E('pages-auto', '页数（页数留空时）', '页数留空才发；按故事字数估页数', 'head', '页数由你按故事的长短定，大约每 400 字一页：这段故事约 {len} 字，大约 {guess} 页；最少 1 页，最多 12 页。不要把一大段故事压成几页。', {when: 'auto'}),
-  {id: 'layout', title: '页面版式', desc: '一页分几格，什么时候用整页大图', to: 'story', enabled: true, at: 'core', skipFixed: true, text: '每页有 kind：「page」= 一页里有 2 到 6 格（panels 里写几格）；「splash」= 高潮页，整页只有一格大图（panels 里只写 1 格）。\n像真的漫画那样：平常的内容用 page，最有冲击或最动情的地方才用 splash，{splash}。'},
-  {id: 'scene', title: '画面（scene）怎么写', desc: '给画图模型的英文标签', to: 'story', enabled: true, at: 'core', text: 'scene 是给画图模型的英文标签，逗号分隔，写构图、动作、表情、场景、光线；不要写人物外貌，不要写台词，不要写文字。'},
-  {id: 'lines', title: '台词（lines）怎么写', desc: '每格最多 3 句，分说话/心里话/旁白', to: 'story', enabled: true, at: 'core', text: 'lines 是这一格的台词数组，最多 3 句；每句 {who, text, kind}，kind 是 say（说话）、think（心里话）、narr（旁白）之一；text 用{lang}，短，不超过 24 个字；旁白的 who 写「旁白」。'},
+  E('open', '开场', '告诉 AI 它是谁、要写什么块', 'head', '你是漫画分镜导演，把小说 / 角色扮演的正文改编成日式漫画页，给 NovelAI V5 出图用。每一页先写一组 <comic_plan>…</comic_plan>（这一页讲什么、几格、每格的构图和对白），紧跟着写一组 <image>…</image>。只输出这些块，不要任何解释。'),
+  E('pages-set', '页数（填了页数时）', '你在表单里填了页数才发', 'head', '共 {count} 页，要把整段剧情从头画到尾，平均分配。', {when: 'count'}),
+  E('pages-auto', '页数（页数留空时）', '页数留空才发；按故事字数估页数', 'head', '页数由你按剧情多少定，大约每 400 字一页：这段故事约 {len} 字，大约 {guess} 页；最少 1 页，最多 12 页。剧情每个转折都要有画面，不要压缩成几格。', {when: 'auto'}),
+  {id: 'layout', title: '页面版式', desc: '分格页还是整页大图；@page 怎么写', to: 'story', enabled: true, at: 'core', skipFixed: true, text: '每页第一行写 @page，下面写这一页的整体：分级（rating:general 或 rating:sensitive）、实际人数词（如 1boy, 1girl, 2boys）、comic page、画格数量与布局、光影、色调。\n页面形态：普通分格页写 comic page（一页 2 到 6 格）；高潮、最动情的地方用整页单格 full page comic（只写 1 个 @panel）；很宽的场面可以用横向跨页 見開きページ。像真的漫画那样：平常的内容用分格页，整页单格要省着用，{splash}。'},
+  {id: 'scene', title: '画面（@panel）怎么写', desc: '每一格的位置、镜头、环境', to: 'story', enabled: true, at: 'core', text: '每一格写 @panel P1、@panel P2…，下面写这一格：第一行先写这格在页面上的位置（top left、top right、bottom half、middle 这类英文词，插件按它把对白放进对应的格子），然后是大小、镜头、环境、光线。\n标签用英文 NovelAI / Danbooru 标签，逗号隔开；不要写画师名和画风（画风另外加）。画格大小和形状特殊时，用英文完整句写。'},
+  {id: 'chars', title: '人物（@character）怎么写', desc: '格里每个人物一段，外貌照角色资料', to: 'story', enabled: true, at: 'core', text: '格里每个看得见的人物写 @character C1、C2…，下面写 boy / girl / other（不带数字）、完整外貌衣着、动作表情。外貌、衣着、发色照 <characters> 里的角色资料写，前后页保持一致；同一个人物的性别全篇不能变。可选 @negative 写这个人物不要的特征。没有人的格不写人物段。'},
+  {id: 'lines', title: '对白（Text:）怎么写', desc: '要写进图里的话', to: 'story', enabled: true, at: 'core', text: '要画进图里的对白、旁白、拟声，写在对应段落末尾单独一行「Text: 」后面，用{lang}，一格不超过两句；一段只写一个「Text: 」，几句话都接在它后面换行写。人物说的话写在这个人物的 @character 段里，旁白和拟声写在 @panel 里；心里话用（）括起来。'},
   {id: 'variety', title: '镜头变化', desc: '远近交替，不要一个镜头到底', to: 'story', enabled: true, at: 'core', text: '格子要有变化：远景、近景、特写交替，不要每格都是同一个镜头。'},
   ...COMIC_STYLES.filter(x => x[2]).map(([k, l, t]) => E('o-style-' + k, '分镜风格 · ' + l, `选了分镜风格「${l}」才发`, 'head', t, {when: 'style:' + k})),
   ...COMIC_VARIETY.filter(x => x[2]).map(([k, l, t]) => E('o-variety-' + k, '分镜变化 · ' + l, `选了分镜变化「${l}」才发`, 'head', t, {when: 'variety:' + k})),
-  E('o-perpage', '每页几格', '选了每页几格才发', 'head', '每页 {perPage} 格（高潮的 splash 整页除外）。', {when: 'perPage'}),
-  E('o-mono', '黑白漫画（告诉分镜 AI）', '色彩选了黑白才发', 'head', '黑白漫画：scene 里只用灰阶明暗，不写任何颜色词（blue、red、brown 等一律不写）；写光源方向、明暗对比和网点（screentone）。', {when: 'mono'}),
-  E('o-gutter-white', '页面留白 · 白边', '选了白边才发', 'head', '页面留白：Every panel sits inside an even white margin.', {when: 'gutter:white'}),
-  E('o-gutter-black', '页面留白 · 黑线无白边', '选了黑线无白边才发', 'head', '页面留白：The panels touch each other and are separated only by thick black lines.', {when: 'gutter:black'}),
-  E('o-gutter-bleed', '页面留白 · 无边全出血', '选了无边全出血才发', 'head', '页面留白：Every panel extends to the edges of the page with no margin.', {when: 'gutter:bleed'}),
+  E('o-perpage', '每页几格', '选了每页几格才发', 'head', '每页 {perPage} 格（整页单格除外）。', {when: 'perPage'}),
+  E('o-color', '全彩漫画', '色彩选了彩色才发', 'head', '彩色漫画：人物的发色、瞳色、衣服颜色照角色资料写，前后页不变；@page 里写 full color。', {when: 'color'}),
+  E('o-mono', '黑白漫画', '色彩选了黑白才发', 'head', '黑白网点漫画：@page 里写 monochrome, greyscale, screentone；所有视觉词都不写颜色（发色、瞳色、衣服颜色一律不写），写光源方向、明暗对比和网点。', {when: 'mono'}),
+  E('o-gutter-white', '页面留白 · 白边', '选了白边才发', 'head', '页面留白：@page 里写 white border，每一格都在均匀的白边里。', {when: 'gutter:white'}),
+  E('o-gutter-black', '页面留白 · 黑线无白边', '选了黑线无白边才发', 'head', '页面留白：@page 里写 black border，格与格之间只用粗黑线分隔，页面外缘没有白边。', {when: 'gutter:black'}),
+  E('o-gutter-bleed', '页面留白 · 无边全出血', '选了无边全出血才发', 'head', '页面留白：画格铺满整页边缘，不留白边；在 @page 里用英文完整句写明，例如 Every panel extends to the edges of the page.', {when: 'gutter:bleed'}),
   E('o-note', '额外要求', '你在额外要求里写了才发', 'head', '额外要求（来自用户，照着做）：{note}', {when: 'note'}),
-  E('o-rtl', '日漫（从右往左读）', '阅读方向选了从右往左才发', 'head', '日漫（从右往左读）：每页格子的先后顺序是从右上到左下，同一行里右边的格在前；scene 里人物的视线、动作和镜头的方向也按从右往左的阅读顺序安排。', {when: 'rtl'}),
-  E('follow', '跟着剧情走', '按故事顺序，只画故事里发生的事', 'tail', '分镜要跟着故事走：按故事先后顺序，每一页每一格都画故事里真实发生的一件事，不要画故事里没有的情节，不要只画气氛或空镜。'),
-  E('people', '人数和性别', 'scene 开头写人数和性别，前后不变', 'tail', 'scene 开头先写这一格画面里有几个什么性别的人（例如 1girl, 1boy），同一个人物的性别全篇不能变；who 里写了谁，画面里就必须有谁。'),
-  E('who', 'who 怎么写', '每格出现的人物，名字从「可用人物」里选', 'tail', '每格有 scene、who、lines；who 是这一格出现的人物名字数组，名字必须从下面「可用人物」里选；没有人就写空数组。'),
-  E('format', '输出格式', 'JSON 的样子，改了可能读不出来', 'tail', '输出格式：{"title":"漫画标题","pages":[{"kind":"page","panels":[{"scene":"...","who":["名字"],"lines":[{"who":"名字","text":"...","kind":"say"}]}]}]}'),
+  E('o-rtl', '日漫（从右往左读）', '阅读方向选了从右往左才发', 'head', '日漫（从右往左读）：每页格子的先后顺序是从右上到左下，同一行里右边的格在前（P1 是读者最先读到的格）；人物的视线、动作和镜头方向也按从右往左的阅读顺序安排。', {when: 'rtl'}),
+  E('follow', '跟着剧情走', '只画故事里发生的事，按顺序', 'tail', '只画 <story> 里发生的事：按故事先后顺序，每一页每一格都对应故事里真实发生的一件事，不要画故事里没有的情节，不要只画气氛或空镜。'),
+  E('format', '格式示例', '块的样子；改坏了读不出页', 'tail', '格式示例：\n<comic_plan>第 1 页：两格。P1 远景交代咖啡馆和雨；P2 近景他看向窗外。</comic_plan>\n<image>\n@page\nrating:general, 1boy, comic page, 2 panels, vertical layout, rainy night, warm indoor light\n@panel P1\ntop half, wide shot, cafe interior, rain on window\n@panel P2\nbottom half, close-up\n@character C1\nboy, black hair, grey eyes, white shirt, black vest, sitting, looking outside, melancholic\nText: 「又下雨了。」\n</image>'),
   E('t-mono', '黑白（加到画图提示词前）', '色彩选了黑白才加', 'head', 'monochrome, greyscale, screentone', {to: 'tags', when: 'mono'}),
-  E('t-gutter-white', '白边（加到画图提示词前）', '选了白边才加', 'head', 'white border', {to: 'tags', when: 'gutter:white'}),
-  E('t-gutter-black', '黑线无白边（加到画图提示词前）', '选了黑线无白边才加', 'head', 'black border, thick black panel borders, no white margin', {to: 'tags', when: 'gutter:black'}),
-  E('t-gutter-bleed', '无边全出血（加到画图提示词前）', '选了无边全出血才加', 'head', 'full bleed, no border', {to: 'tags', when: 'gutter:bleed'}),
   E('n-base', '每页的负面词', '画每一页时都加进负面提示词', 'head', 'text, speech bubble, english text, chinese text, watermark', {to: 'negative'}),
   E('n-mono', '黑白的负面词', '色彩选了黑白才加', 'head', 'color, colorful', {to: 'negative', when: 'mono'})
 ]);
@@ -117,7 +122,7 @@ export const defaultEntries = comic => { const c = normalizeComic(comic); return
 /** Turn entry `id` of `list` on or off. Returns the new list. */
 export const setEntryOn = (list, id, on) => list.map(e => e.id === id ? {...e, enabled: on} : e);
 /** A new preset: a copy of the whole 默认分镜预设 to change. It stands in for it (replace), as a 绘图预设 does; full: nothing is added back. */
-export const newPreset = (name = '我的分镜预设', comic = null) => ({id: newId(), name, replace: true, full: true, entries: defaultEntries(comic).map((e, i) => { const {at, ...rest} = e; return {...rest, from: e.id, id: newId() + i}; })});
+export const newPreset = (name = '我的分镜预设', comic = null) => ({id: newId(), name, replace: true, full: true, proto: 2, entries: defaultEntries(comic).map((e, i) => { const {at, ...rest} = e; return {...rest, from: e.id, id: newId() + i}; })});
 /** Does `e` apply for these settings? ctx: {count} the pages asked for (0 = the model decides). */
 export function entryFires(e, comic, ctx = {}) {
   const c = normalizeComic(comic), w = e.when || '', fixed = fixedPanels(c);
@@ -126,6 +131,7 @@ export function entryFires(e, comic, ctx = {}) {
   if (w === 'auto') return !(ctx.count > 0);
   if (w === 'perPage') return !!c.perPage && !fixed;
   if (w === 'mono') return c.color === 'mono';
+  if (w === 'color') return c.color !== 'mono';
   if (w === 'rtl') return c.direction === 'rtl';
   if (w === 'note') return !!c.note.trim();
   if (w.startsWith('style:')) return c.style === w.slice(6);
@@ -190,7 +196,7 @@ function fromSources(list, name, what) {
   // seen and switched off here; nothing is added behind the person's back. The four writing entries are the ones the import replaces.
   const base = DEFAULT_COMIC_ENTRIES.filter(e => e.at !== 'core').map(e => { const {at, ...rest} = e; return {...rest, from: e.id, _at: at}; });
   const entries = normalizeEntries([...base.filter(e => e._at === 'head'), ...mine, ...base.filter(e => e._at === 'tail')]);
-  return {id: newId(), name, replace: true, full: true, entries, imported: {what, total: list.length, kept: mine.length}};
+  return {id: newId(), name, replace: true, full: true, proto: 2, entries, imported: {what, total: list.length, kept: mine.length}};
 }
 const entryTexts = (comic, to) => { const c = normalizeComic(comic), p = activePreset(c); return [...effectiveEntries(c), ...(p && !p.replace ? p.entries : [])].filter(e => e.enabled && e.to === to && e.text.trim() && entryFires(e, c)); };
 

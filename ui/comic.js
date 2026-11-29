@@ -8,7 +8,8 @@ import {icon, glyph} from './icons.js';
 import {APPS} from './apps.js';
 import {writeZip} from '../core/model-files.js';
 import {openBook} from '../core/bookshelf.js';
-import {pictureInputs, sizeFor} from '../core/draw.js';
+import {pictureInputs, sizeFor, lookOf} from '../core/draw.js';
+import {readPages} from '../core/comic-page.js';
 import {comicRequest, parseComic, panelRects, pageTags, pageCharacters, COMIC_NEGATIVE, COMIC_PAGES, clampPages, stripComicNegative} from '../core/comic.js';
 import {composePage} from '../core/comic-canvas.js';
 import {mountReader} from './comic-reader.js';
@@ -33,6 +34,13 @@ export function comicApp(ctx) {
   const infoOf = () => { try { return api.bookInfo?.() || null; } catch { return null; } };
   const rowsOf = info => { try { return api.bookMessages?.() || []; } catch { return []; } };
   const routes = () => api.readState?.().routes || api.getState().routes;
+  /** The people the story names, with the looks the 角色 App has for them: what the storyboard model writes the @character sections from. */
+  const castText = story => {
+    const state = api.getState(), named = n => n && String(story).includes(n);
+    const have = routes().filter(r => r.name && lookOf(state, r) && (named(r.name) || routes().length <= 4));
+    const rest = roleNames().filter(n => named(n) && !have.some(r => r.name === n));
+    return [...have.map(r => `${r.name}：${lookOf(state, r).replace(/\s*\n+\s*/g, ' ')}`), ...rest.map(n => `${n}（没有外貌资料，按故事写）`)].join('\n');
+  };
   const roleNames = () => [...new Set([...routes().map(r => r.name), ...(infoOf()?.roles || [])])].filter(Boolean);
   const drawn = d => d.pages.filter(p => p.photo).length;
   const safe = d => (d.title || '漫画').replace(/[\\/:*?"<>|]/g, '').trim().slice(0, 30) || '漫画';
@@ -267,11 +275,11 @@ export function comicApp(ctx) {
     boardView();
     let reply = '';
     try {
-      const request = comicRequest({story, names: roleNames(), pages: count, comic: cfg()});
+      const request = comicRequest({story, names: roleNames(), cast: castText(story), pages: count, comic: cfg()});
       reply = await api.bookWrite(request[0].content, request[1].content, {length: 8192, connection: textChoice()});
       if (!job || job.stop || v.disposed) return;
-      const comic = parseComic(reply, {maxPages: count || undefined, comic: cfg()});
-      draft = {id: 'c-' + Date.now().toString(36), direction: cfg().direction, title: title || comic.title || '漫画', at: Date.now(), how, pages: comic.pages};
+      const pages = readPages(reply, {maxPages: count || undefined});
+      draft = {id: 'c-' + Date.now().toString(36), direction: cfg().direction, title: title || '漫画', at: Date.now(), how, pages};
       drafts.unshift(draft); save();
       job = null;
       if (view === 'board') work(draft); else if (view === 'shelf') shelf();
@@ -295,7 +303,7 @@ export function comicApp(ctx) {
     const n = d.pages.length, m = drawn(d), busy = !!job;
     const status = job ? `正在画第 ${(job.current ?? 0) + 1}/${n} 页 · 已画 ${m}/${n}${job.queue?.length ? ` · 还排着 ${job.queue.length} 页` : ''}` : `已画 ${m}/${n} 页`;
     const holder = (p, i) => {
-      const rects = panelRects(p.panels.length, 200, 300, 0.02, d.direction === 'rtl');
+      const rects = p.boxes?.length === p.panels.length ? p.boxes.map(b => ({x: b.x * 200 + 2, y: b.y * 300 + 2, w: b.w * 200 - 4, h: b.h * 300 - 4})) : panelRects(p.panels.length, 200, 300, 0.02, d.direction === 'rtl');
       return `<span class="cm-sheet" style="aspect-ratio:2/3">${rects.map((r, k) => `<i class="cm-panel" style="left:${r.x / 2}%;top:${r.y / 3}%;width:${r.w / 2}%;height:${r.h / 3}%"><small>${esc((p.panels[k].lines || []).map(l => l.text).join(' ').slice(0, 40))}</small></i>`).join('')}</span>`;
     };
     const page = (p, i) => {
@@ -320,9 +328,15 @@ export function comicApp(ctx) {
     const p = d.pages[i], names = pageCharacters(p);
     const state = api.getState(), style = state.draw?.styles?.find(x => x.id === cfg().drawStyle);
     const base = style ? {...state, draw: {...state.draw, activeStyle: style.id, ...(state.draw[state.draw.engine] ? {[state.draw.engine]: {...state.draw[state.draw.engine], style: style.id}} : {})}} : state;
-    const inputs = pictureInputs(base, {prompt: pageTags(p, settingsOf(d)), characters: names}, '');
+    // A page the storyboard model wrote in the section protocol: its own words and one caption per person. An older page (written as JSON) is drawn as before.
+    const inputs = pictureInputs(base, {prompt: p.protocol ? '' : pageTags(p, settingsOf(d)), characters: p.protocol ? [] : names}, '');
+    if (p.protocol) {
+      inputs.prompt = [inputs.prompt.replace(/[,\s]+$/, ''), comicTags(cfg()).tags, p.visual].filter(Boolean).join(', ');
+      inputs.characters = p.chars.map(c => ({prompt: c.prompt, negative: c.negative || '', position: -1, ...(c.center ? {center: c.center} : {})}));
+    }
     const word = comicSizeWord(cfg());
     inputs.params = {...inputs.params, ...(word ? sizeFor(inputs.params, word) : {})};
+    if (p.protocol && p.spread && inputs.params.width < inputs.params.height) inputs.params = {...inputs.params, width: inputs.params.height, height: inputs.params.width};
     const own = comicDrawParams(cfg(), state.draw?.engine);
     if (Object.keys(own).length) inputs.params = normalizeDrawParams({...inputs.params, ...own});
     inputs.negative = [cfg().stripNeg ? stripComicNegative(inputs.negative, {mono: cfg().color === 'mono'}) : inputs.negative, comicTags(cfg()).negative].filter(Boolean).join(', ');
