@@ -117,15 +117,16 @@ test('import: 酒馆预设 (prompts + prompt_order) and 世界书 (entries) beco
     prompt_order: [{character_id: 100000, order: []}, {character_id: 100001, order: [{identifier: 'b', enabled: true}, {identifier: 'a', enabled: false}]}]};
   const p = m.readPresetFile(JSON.stringify(st), 'my-preset.json');
   assert.equal(p.name, 'my-preset'); assert.equal(p.replace, true);
-  assert.deepEqual(p.entries.map(e => [e.title, e.enabled, e.to]), [['乙', true, 'story'], ['甲', false, 'story']]);
+  assert.ok(p.full && p.entries.some(e => e.from === 'format') && p.entries.some(e => e.from === 'open'));
+  assert.deepEqual(p.entries.filter(e => !e.from).map(e => [e.title, e.enabled, e.to]), [['乙', true, 'story'], ['甲', false, 'story']]);
   const wb = {entries: {1: {uid: 1, comment: '总控', content: '规则一', disable: false, displayIndex: 2}, 0: {uid: 0, comment: '', key: ['ab', 'cd'], content: '规则二', disable: true, displayIndex: 1}}};
   const w = m.readPresetFile(JSON.stringify(wb), '书.json');
-  assert.deepEqual(w.entries.map(e => [e.title, e.enabled]), [['ab、cd', false], ['总控', true]]);
+  assert.deepEqual(w.entries.filter(e => !e.from).map(e => [e.title, e.enabled]), [['ab、cd', false], ['总控', true]]);
   assert.throws(() => m.readPresetFile('{"prompts":[]}', 'x.json'), /没有可用的条目/);
   const own = m.readPresetFile(m.presetFile({id: 'q', name: 'n', entries: [{id: 'e1', title: 't', enabled: true, to: 'tags', text: 'x'}]}));
   assert.equal(own.entries[0].to, 'tags');
   const big = m.readPresetFile(JSON.stringify({prompts: Array.from({length: 108}, (_, i) => ({identifier: 'i' + i, name: 'n' + i, content: 'c'}))}), 'b.json');
-  assert.equal(big.entries.length, 108);
+  assert.equal(big.entries.filter(e => !e.from).length, 108);
 });
 
 test('per-page ranges, comic-only strip of negative words that undo the layout', async () => {

@@ -185,8 +185,12 @@ export function readPresetFile(text, fileName = '') {
 }
 function fromSources(list, name, what) {
   if (!list.length) throw Error('这份' + what + '里没有可用的条目');
-  const entries = normalizeEntries(list.map(x => ({title: String(x.title || '').trim() || '未命名条目', text: x.text, enabled: x.enabled, to: 'story'})));
-  return {id: newId(), name, replace: true, entries, imported: {what, total: list.length, kept: entries.length}};
+  const mine = list.map(x => ({title: String(x.title || '').trim() || '未命名条目', text: x.text, enabled: x.enabled, to: 'story'}));
+  // The app's own frame and option entries are put in the list (in front of and behind the imported ones) so every one of them can be
+  // seen and switched off here; nothing is added behind the person's back. The four writing entries are the ones the import replaces.
+  const base = DEFAULT_COMIC_ENTRIES.filter(e => e.at !== 'core').map(e => { const {at, ...rest} = e; return {...rest, from: e.id, _at: at}; });
+  const entries = normalizeEntries([...base.filter(e => e._at === 'head'), ...mine, ...base.filter(e => e._at === 'tail')]);
+  return {id: newId(), name, replace: true, full: true, entries, imported: {what, total: list.length, kept: mine.length}};
 }
 const entryTexts = (comic, to) => { const c = normalizeComic(comic), p = activePreset(c); return [...effectiveEntries(c), ...(p && !p.replace ? p.entries : [])].filter(e => e.enabled && e.to === to && e.text.trim() && entryFires(e, c)); };
 
