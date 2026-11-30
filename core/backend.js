@@ -2007,7 +2007,7 @@ export class TTSBackend {
         // A picture asked for without a key is a job of its own. Left as undefined it shared one kept PixAI run with every other keyless
         // picture: a second click with the same words fetched the first picture again (bridge_batch.recover) instead of drawing a new one.
         if (key === undefined || key === null || key === '') key = crypto.randomUUID();
-        if (!String(prompt || '').trim()) return Promise.reject(Error('请先写提示词'));
+        if (!String(prompt || '').trim() && !(characters || []).some(c => c?.enabled !== false && String(c?.prompt || '').trim())) return Promise.reject(Error('请先写提示词（或在「角色」里选一个角色）'));
         const engine = this.settings.draw.engine;
         if (!this.drawReady()) return Promise.reject(Error(this.drawMissing()));
         // The 画风 in use when the picture is asked for (shown in its 参数); PixAI draws from a 记录, not a 画风.
