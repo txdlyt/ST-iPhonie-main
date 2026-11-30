@@ -586,15 +586,22 @@ export function drawApp(ctx) {
       const ctl = `<div class="px-speed${list.length ? '' : ' still'}"><span class="px-sp-x">${esc(mult)}</span><span class="px-sp-t"><span class="px-sp-a">${esc(cur.label || '')}${Number.isFinite(cur.extra) ? `<span class="px-sp-p">${esc(price(cur.extra))}</span>` : ''}</span>${cur.wait ? `<span class="px-sp-b">预估等待 ${esc(cur.wait)}</span>` : ''}</span>${pick}</div>`;
       rows.push(row('生成速度', ctl));
     }
-    if (p.assist && Array.isArray(p.assist.options) && p.assist.options.length) rows.push(row('提示詞助手 V2 模式', `<select data-pxpanel="1" data-kind="assist" data-name="提示詞助手V2模式" aria-label="提示詞助手 V2 模式"${dis}>${p.assist.options.map(o => `<option value="${esc(o)}"${o === p.assist.value ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>`, '勾选 V2 后网页上旧的提示詞助手会变灰不能选'));
+    const assistOk = !!(p.assist && Array.isArray(p.assist.options) && p.assist.options.length);
+    const assistRow = () => row('模式', `<div class="size-chips px-seg">${p.assist.options.map(o => `<button type="button" data-action="pixai-assist" data-value="${esc(o)}" aria-pressed="${o === p.assist.value}"${dis}>${esc(o)}</button>`).join('')}</div>`);
+    let assistDone = false;
     const tools = Array.isArray(p.tools) ? p.tools : [];
     let last = '';
     for (const g of ['', '新增工具', '提示詞工具']) {
       const list = tools.filter(t => (t.group || '') === g || (g === '提示詞工具' && t.group === '提示词工具'));
       if (!list.length) continue;
       if (groupName(g) !== last) { rows.push(`<div class="px-head">${esc(groupName(g))}</div>`); last = groupName(g); }
-      for (const t of list) rows.push(row(t.name, sw('tools', t.name, t.on, !!t.disabled), [price(t.extra) || (g === '新增工具' && !t.vip ? '免费' : ''), t.note && g !== '新增工具' ? t.note : ''].filter(Boolean).join(' · '), t.vip));
+      for (const t of list) {
+        const isV2 = /助手\s*V2/i.test(t.name);
+        rows.push(row(t.name, sw('tools', t.name, t.on, !!t.disabled), [price(t.extra) || (g === '新增工具' && !t.vip ? '免费' : ''), t.note && g !== '新增工具' && !(isV2 && assistOk) ? t.note : ''].filter(Boolean).join(' · '), t.vip));
+        if (isV2 && assistOk && !assistDone) { rows.push(assistRow()); assistDone = true; }
+      }
     }
+    if (assistOk && !assistDone) rows.push(assistRow());
     const adv = Array.isArray(p.advanced) ? p.advanced : [];
     if (adv.length) rows.push('<div class="px-head">进阶设置</div>');
     const field = a => {
@@ -951,6 +958,7 @@ export function drawApp(ctx) {
         try { await api.pixaiReadResolutions(); ctx.notify('已读出分辨率表'); } catch (error) { ctx.notify(error.message); }
         pixaiReading = false; await refreshPixai(); render(); break;
       }
+      case 'pixai-assist': await setPixaiPage({panel: {assist: el.dataset.value}}); break;
       case 'pixai-model': await setPixaiPage({model: el.dataset.value}); break;
       case 'pixai-ratio': await setPixaiPage({ratio: el.dataset.value}); break;
       case 'pixai-size': await setPixaiPage({size: el.dataset.value}); break;
