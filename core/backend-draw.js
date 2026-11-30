@@ -527,7 +527,14 @@ class DrawSettings {
         if (!this.novelai.configured) return null;
         if (!refresh && this.subscription && Date.now() - this.subscription.checkedAt < 10 * 60 * 1000) return clone(this.subscription);
         this.novelai.relay = this.settings.draw.relay.url;
-        const revision = this.imageConnectionRevision, subscription = await this.novelai.subscription();
+        // A relay that does not pass the subscription on is not going to start: remember that for a while, so the request (and its log line) is not made again at every picture.
+        const missKey = this.novelai.relay + '|' + this.imageConnectionRevision;
+        if (!refresh && this.novelai.relay && this.subscriptionMiss?.key === missKey && Date.now() - this.subscriptionMiss.at < 30 * 60 * 1000) throw this.subscriptionMiss.error;
+        const revision = this.imageConnectionRevision;
+        let subscription;
+        try { subscription = await this.novelai.subscription(); }
+        catch (error) { if (error?.quiet) this.subscriptionMiss = { key: missKey, at: Date.now(), error }; throw error; }
+        this.subscriptionMiss = null;
         if (revision !== this.imageConnectionRevision) return null;
         // Anlas went since the balance was last read: how much, for the 账本 (a refill in between hides it, and nothing is made up).
         if (this.anlasDue) { this.anlasDue = false; if (this.subscription && subscription.anlas < this.subscription.anlas) this.ledger.anlas(this.subscription.anlas - subscription.anlas); }

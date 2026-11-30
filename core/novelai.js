@@ -591,7 +591,7 @@ export class NovelAIClient {
   async subscription(signal) {
     let response;try{response=await this.call('/user/subscription', {headers:this.headers(),signal});}catch(error){
       // A relay that draws but gives no answer here does not pass the subscription on, as its 404 would say (the phone then offers 按 Opus 算).
-      if(error.unread)error=Object.assign(Error('这个中转没有回答查订阅（多半是没有转发这个接口），不影响出图'),{status:404});
+      if(error.unread)error=Object.assign(Error('这个中转没有回答查订阅（多半是没有转发这个接口），不影响出图'),{status:404,quiet:!!this.relay});
       error.operation='subscription';if(error.name!=='AbortError')error.message='订阅查询失败：'+error.message;throw error;}
     return readSubscription(await response.json());
   }
