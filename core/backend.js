@@ -34,7 +34,7 @@ import { DRAWN_SOURCES, FAVORITES, ALBUM_LIMITS, albumName, albumsInOrder } from
 import { paintStore } from './paint-store.js';
 import { Ledger } from './ledger.js';
 import {writeWardrobePack, readWardrobePack, compareWardrobePack} from './wardrobe-pack.js';
-import { cleanItem, cleanSet, cleanWear, sameWardrobeDrawing, WARDROBE_LIMITS, WARDROBE_KINDS, CATEGORY_DOC, categoryName, wardrobeCategories, candidateRefs } from './wardrobe.js';
+import { cleanItem, cleanSet, cleanWear, sameWardrobeDrawing, WARDROBE_LIMITS, WARDROBE_KINDS, CATEGORY_DOC, categoryName, wardrobeCategories, candidateRefs, wardrobePhotos, nextWardrobePhotos } from './wardrobe.js';
 import { FishMcp } from './fish-mcp.js';
 import {fishTavernProxy} from './fish-transport.js';
 import {fishAudioProxy} from './fish-audio.js';
@@ -47,7 +47,8 @@ import { normalizeSettings, validateSettings, modelRules, freshState } from './s
 import { normalizeRoute, switchRouteEngine, removeRoute, withRoles, findRoute, cleanAliases, rolesSeen, ownKeyFor, roleStore } from './routes.js';
 import { cleanAddress, reachService, explainReach, detectService, scanTargets, findVoiceList, voiceIsName, API_PROBES } from './custom-detect.js';
 import { CUSTOM_DEFAULT, CUSTOM_SETS_MAX, officialSpeechService } from './custom-voice.js';
-import { arrangeRows } from './layers.js';
+import { arrangeRows, tidyGroups } from './layers.js';
+import { fetchWebHtml, fetchWebAsset, fetchVideoTranscript, parseWebDocument, searchWeb } from './web-client.js';
 import { DEFAULT_PROMPT, DEFAULT_FORMAT, builtinVoiceFormat, promptPlan, validatePreset, parseDialogue, isPlaceholderRole, knownFormats } from './protocol.js';
 import { normalizeMarks, withMarks } from './voice-fx.js';
 import { TTSParameters, FISH_API, tauriTavern } from './parameters.js';
@@ -69,6 +70,7 @@ import { activeStyle, PIC_TAG_FORMAT, DEFAULT_DRAW_RULE, DRAW_COUNT_MAX, drawCas
 import { normalizeBubbleSet, normalizeBubbleSets, normalizeBubbleOf, BUBBLE_LIMITS } from './bubble-css.js';
 import { setChatMoments } from './chat.js';
 import { normalizeStickers, defaultChat, normalizeChatPreset, normalizeContact, validateChatPreset, validateContact, chatContacts, inSpace, activeSpace, validChatSave, roleInSpace, buildChatRequest, activeChatPreset, normalizeVoiceText, normalizeProfile , normalizeAvatars, normalizeNames, normalizeProactive, normalizeRoleStickers, normalizeBgOf, normalizeStatusOf, normalizePeeked, normalizeQuickReactions } from './chat.js';
+import { normalizeWebSearch } from './web-share.js';
 import { normalizePets } from './pets.js';
 import { ChatStore, money, currentDm, searchThreads } from './chats.js';
 import { DrawQueue } from './draw-queue.js';
@@ -138,7 +140,7 @@ const engineCheck = engine => { if (!ENGINES.includes(engine)) throw Error('引�
 // Keys cover the voice engines, NovelAI for drawing, and llm (the phone's own text model).
 /** What the PixAI relay said went wrong (its message), so "check the log" has a lead. */
 const pixaiWhy = error => { try { const m = JSON.parse(error?.detail || '{}').message; return m ? '：' + String(m).slice(0, 240) : ''; } catch { return ''; } };
-const keyCheck = engine => { if (engine !== 'nai' && engine !== 'llm' && engine !== 'gpt' && engine !== 'embed' && engine !== 'pixai' && engine !== 'github' && !SONG_KEYS.includes(engine)) engineCheck(engine); };
+const keyCheck = engine => { if (engine !== 'nai' && engine !== 'llm' && engine !== 'gpt' && engine !== 'embed' && engine !== 'pixai' && engine !== 'github' && engine !== 'brave' && !SONG_KEYS.includes(engine)) engineCheck(engine); };
 // 自己的接口: a role's model names one of its sets; one that is gone (deleted on another device) is not refused,
 // its lines go to the set in use.
 const modelCheck = (engine, model) => { engineCheck(engine); if (engine === 'custom' ? model && !/^[\w-]{1,64}$/.test(model) : model && !voiceModelId(engine, model)) throw Error('请选择列表中的模型'); };
@@ -158,7 +160,7 @@ export class TTSBackend {
     #previewing = new Set();
     constructor({ settings, persist = () => {}, notify = () => {}, change = () => {}, unknown = () => {},
         providers = new Providers(), cache, library, keyStore, sink, novelai, chats, indexedDB = globalThis.indexedDB, syncStorage = () => globalThis.localStorage,
-        imageFetch = (...args) => globalThis.fetch(...args), songFetch = (...args) => globalThis.fetch(...args), soundPack = '', speech = null, comfyPictures = () => ({}), tavernHeaders = () => globalThis.SillyTavern?.getContext?.()?.getRequestHeaders?.() || {} } = {}) {
+        imageFetch = (...args) => globalThis.fetch(...args), songFetch = (...args) => globalThis.fetch(...args), webFetch = (...args) => globalThis.fetch(...args), soundPack = '', speech = null, comfyPictures = () => ({}), tavernHeaders = () => globalThis.SillyTavern?.getContext?.()?.getRequestHeaders?.() || {} } = {}) {
         this.settings = normalizeSettings(settings); setChatMoments(this.settings.moments?.auto);
         validateSettings(this.settings);
         this.persist = persist;
@@ -189,7 +191,7 @@ export class TTSBackend {
         /** The resolution the bridge last read off the PixAI page ({width, height}), so a picture is labelled with the page's size. */
         this.pixaiWeb = null;
         this.requestLog = new RequestLog({change: () => this.emit('logs', {}), secrets: () => [
-            ...this.keyStore.load().values(), ...(this.textKeys?.values() || []), this.gptKey, this.embedKey, this.pixaiKey, this.githubKey, this.novelai.key,
+            ...this.keyStore.load().values(), ...(this.textKeys?.values() || []), this.gptKey, this.embedKey, this.pixaiKey, this.githubKey, this.braveKey, this.novelai.key,
             ...(this.imageKeys?.nai?.values() || []), ...(this.imageKeys?.gpt?.values() || []),
             ...(this.providers.keys?.values() || []), ...(this.providers.customKeys?.values() || []),
             this.providers.fishMcp?.credentials()?.access_token, this.providers.fishMcp?.credentials()?.refresh_token].flatMap(x => typeof x === 'string' ? x.split('\n').filter(Boolean) : [])});
@@ -216,8 +218,9 @@ export class TTSBackend {
         // 自带音效包: the folder of the plugin's sounds (sounds/pack.json lists them); '' when there is none (tests).
         this.soundPack = soundPack;
         this.packLoad = null;
-        // 向量模型's key (core/embed.js).
+        // 向量模型's key (core/embed.js), and optional Brave Search key (core/web-client.js).
         this.embedKey = '';
+        this.braveKey = '';
         // 分区: the tavern's open character card (or group), told by the tavern page (index.js).
         this.space = { key: '', name: '', members: [] };
         this.subscription = null;
@@ -232,6 +235,7 @@ export class TTSBackend {
         this.textFetch = this.requestLog.fetch(withProxyHeaders((...args) => globalThis.fetch(...args), tavernHeaders), '文字模型接口');
         this.embedFetch = this.requestLog.fetch(withProxyHeaders((...args) => globalThis.fetch(...args), tavernHeaders), '向量模型');
         this.songFetch = this.requestLog.fetch(withProxyHeaders(songFetch, tavernHeaders), '写歌接口');
+        this.webFetch = this.requestLog.fetch(webFetch, '网页与搜索');
         this.songKeys = {};
         this.tavernHeaders = tavernHeaders;
         // 保存到酒馆: the tavern's file access (set by the tavern side), what this device last saw there, and the state shown in the phone.
@@ -256,7 +260,7 @@ export class TTSBackend {
     }
     async initialize() {
         this.assertOpen();
-        try { await this.keyStore.open?.(); for (const [engine, key] of this.keyStore.load()) { if (engine === 'nai' || engine === 'gpt') this.imageKeys[engine] = parseTextKeys(key); else if (engine === 'llm') this.textKeys = parseTextKeys(key); else if (engine === 'embed') this.embedKey = String(key).trim(); else if (engine === 'pixai') this.pixaiKey = String(key).trim(); else if (engine === 'github') this.githubKey = String(key).trim(); else if (SONG_KEYS.includes(engine)) this.songKeys[engine] = key; else if (engine === 'custom') this.providers.customKeys = parseTextKeys(key); else this.providers.setKey(engine, key); } this.activateImageKeys(); }
+        try { await this.keyStore.open?.(); for (const [engine, key] of this.keyStore.load()) { if (engine === 'nai' || engine === 'gpt') this.imageKeys[engine] = parseTextKeys(key); else if (engine === 'llm') this.textKeys = parseTextKeys(key); else if (engine === 'embed') this.embedKey = String(key).trim(); else if (engine === 'pixai') this.pixaiKey = String(key).trim(); else if (engine === 'brave') this.braveKey = String(key).trim(); else if (engine === 'github') this.githubKey = String(key).trim(); else if (SONG_KEYS.includes(engine)) this.songKeys[engine] = key; else if (engine === 'custom') this.providers.customKeys = parseTextKeys(key); else this.providers.setKey(engine, key); } this.activateImageKeys(); }
         catch (error) { this.notify(error.message); }
         try {
             const phone = await this.library.getPhone();
@@ -736,9 +740,9 @@ export class TTSBackend {
         return clone(this.settings.routes.find(r => r.id === keep.id));
     }
     /** 候选音色池: the voices 自动挑音色 picks from first. */
-    saveVoicePool(list) {
+    saveVoicePool(list, groups = null) {
         const next = this.getState();
-        next.voicePool = normalizePool(list);
+        [next.voicePool, next.voicePoolGroups] = tidyGroups(normalizePool(list), groups === null ? next.voicePoolGroups : groups);
         return clone(this.save(next).voicePool);
     }
     deleteRoute(id) {
@@ -806,6 +810,7 @@ export class TTSBackend {
         if (engine === 'embed') { this.embedKey = this.keyStore.save('embed', key); this.emit('keys', { engine, configured: true }); return; }
         if (engine === 'github') { const value = validateKey('github', key); this.keyStore.save('github', value); this.githubKey = value; this.emit('keys', { engine, configured: true }); return; }
         if (engine === 'pixai') { const value = validateKey('pixai', key); this.keyStore.save('pixai', value); this.pixaiKey = value; this.emit('keys', { engine, configured: true }); return; }
+        if (engine === 'brave') { this.braveKey = this.keyStore.save('brave', key); this.emit('keys', { engine, configured: true }); return; }
         if (engine === 'nai' || engine === 'gpt') {
             this.assertImageIdle();
             const map = String(key).includes('\t') ? parseTextKeys(key) : new Map(this.imageKeys[engine]).set(this.settings.draw.connections[engine].active, validateKey(engine, key));
@@ -932,6 +937,7 @@ export class TTSBackend {
         if (engine === 'embed') { this.keyStore.save('embed', ''); this.embedKey = ''; this.emit('keys', { engine, configured: false }); return; }
         if (engine === 'github') { this.keyStore.save('github', ''); this.githubKey = ''; this.emit('keys', { engine, configured: false }); return; }
         if (engine === 'pixai') { this.keyStore.save('pixai', ''); this.pixaiKey = ''; this.emit('keys', { engine, configured: false }); return; }
+        if (engine === 'brave') { this.keyStore.save('brave', ''); this.braveKey = ''; this.emit('keys', { engine, configured: false }); return; }
         if (engine === 'nai' || engine === 'gpt') { this.assertImageIdle(); const map = new Map(this.imageKeys[engine]); map.delete(this.settings.draw.connections[engine].active); this.storeImageKeys(engine, map); return; }
         this.keyStore.save(engine, '');
         if (SONG_KEYS.includes(engine)) { delete this.songKeys[engine]; this.emit('keys', { engine, configured: false }); return; }
@@ -951,10 +957,10 @@ export class TTSBackend {
         return clone(value);
     }
     /** The last 4 characters of the saved key ('' without one), so the user can tell which key is in use. */
-    keyHint(engine) { keyCheck(engine); if (engine === 'github') return keyTail(this.githubKey) || (this.githubKey ? '••••' : ''); if (engine === 'pixai') return keyTail(this.pixaiKey) || (this.pixaiKey ? '••••' : ''); if (engine === 'custom') { const key = this.providers.customKeys.get(this.customActive()); return hintTail(key); } if (SONG_KEYS.includes(engine)) return hintTail(this.songKeys[engine]); if (engine === 'nai' || engine === 'gpt') return hintTail(this.imageKeys[engine].get(this.settings.draw.connections[engine].active)); if (engine === 'llm') return this.textKeyHint(this.settings.text.active); if (engine === 'embed') return hintTail(this.embedKey); return hintTail(this.providers.currentKey(engine)); }
+    keyHint(engine) { keyCheck(engine); if (engine === 'github') return keyTail(this.githubKey) || (this.githubKey ? '••••' : ''); if (engine === 'pixai') return keyTail(this.pixaiKey) || (this.pixaiKey ? '••••' : ''); if (engine === 'custom') { const key = this.providers.customKeys.get(this.customActive()); return hintTail(key); } if (SONG_KEYS.includes(engine)) return hintTail(this.songKeys[engine]); if (engine === 'nai' || engine === 'gpt') return hintTail(this.imageKeys[engine].get(this.settings.draw.connections[engine].active)); if (engine === 'llm') return this.textKeyHint(this.settings.text.active); if (engine === 'embed') return hintTail(this.embedKey); if (engine === 'brave') return hintTail(this.braveKey); return hintTail(this.providers.currentKey(engine)); }
     /** For a voice engine with keys: how many, which one is in use (1-based) and how many were refused while this page is open. */
     keyPool(engine) { engineCheck(engine); return this.providers.keyPool(engine); }
-    keyStatus(engine) { keyCheck(engine); if (engine === 'github') return !!this.githubKey; if (engine === 'pixai') return !!this.pixaiKey; return SONG_KEYS.includes(engine) ? !!this.songKeys[engine] : engine === 'nai' ? this.novelai.configured : engine === 'gpt' ? !!this.gptKey : engine === 'llm' ? this.textKeys.has(this.settings.text.active) : engine === 'embed' ? !!this.embedKey : engine === 'custom' ? this.providers.customKeys.has(this.customActive()) : this.providers.keys.has(engine); }
+    keyStatus(engine) { keyCheck(engine); if (engine === 'github') return !!this.githubKey; if (engine === 'pixai') return !!this.pixaiKey; return SONG_KEYS.includes(engine) ? !!this.songKeys[engine] : engine === 'nai' ? this.novelai.configured : engine === 'gpt' ? !!this.gptKey : engine === 'llm' ? this.textKeys.has(this.settings.text.active) : engine === 'embed' ? !!this.embedKey : engine === 'brave' ? !!this.braveKey : engine === 'custom' ? this.providers.customKeys.has(this.customActive()) : this.providers.keys.has(engine); }
 
     // ---------- GitHub 图床 ----------
     /** Where pictures go in the repository, and whether every new drawn picture goes there by itself. The token is a key ('github'). */
@@ -1356,6 +1362,24 @@ export class TTSBackend {
     saveEmbed(patch) { const next = this.getState(); next.embed = normalizeEmbed({ ...this.settings.embed, ...(patch && typeof patch === 'object' ? patch : {}) }); return this.save(next).embed; }
     embedReady() { return embedReady(this.settings.embed); }
     /** Vectors for texts with the 向量模型 (draft: options not saved yet, for 测试连接). */
+    async visitWeb(url, options = {}) {
+        this.assertOpen();
+        const html = await fetchWebHtml(url, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, signal: options?.signal, timeoutMs: options?.timeoutMs });
+        const doc = parseWebDocument(html, url);
+        if (options?.withTranscript && doc.media?.kind === 'youtube') {
+            doc.captions = await fetchVideoTranscript(doc.media.videoId, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, signal: options?.signal });
+        }
+        return doc;
+    }
+    async searchWeb(query, options = {}) {
+        this.assertOpen();
+        const pref = this.settings.chat?.webSearch?.provider || 'auto';
+        return searchWeb(query, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, provider: options?.provider || pref, braveKey: this.braveKey, signal: options?.signal, timeoutMs: options?.timeoutMs });
+    }
+    async webAsset(url, options = {}) {
+        this.assertOpen();
+        return fetchWebAsset(url, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, signal: options?.signal });
+    }
     async embed(texts, draft = null) {
         const embed = draft ? normalizeEmbed({ ...this.settings.embed, ...draft, enabled: true }) : this.settings.embed, vectors = await embedTexts({ embed, key: this.embedKey, texts, fetch: this.embedFetch });
         if (!draft) this.ledger.embed(texts);
@@ -2260,6 +2284,7 @@ export class TTSBackend {
         }
         // 0.9.36: autoReply (自动回复); patOf — 拍一拍后缀 {person's own key: words | '' | null}; pets — the whole of them.
         if (patch?.autoReply !== undefined) next.chat.autoReply = patch.autoReply === true;
+        if (patch?.webSearch !== undefined) next.chat.webSearch = normalizeWebSearch(typeof patch.webSearch === 'boolean' ? patch.webSearch : { ...normalizeWebSearch(next.chat.webSearch), ...patch.webSearch });
         if (patch?.patOf && typeof patch.patOf === 'object') {
             const merged = { ...next.chat.patOf };
             for (const [who, words] of Object.entries(patch.patOf)) { if (words) merged[who] = words; else delete merged[who]; }
@@ -3524,7 +3549,7 @@ export class TTSBackend {
     /** Confirmed candidate ids only; recheck favourites and user albums before each batch. */
     async appPhotoIds() {
         const [wardrobe, books] = await Promise.all([this.apps.listFrom('wardrobe:'),this.bookshelf.list()]);
-        return new Set([...wardrobe.map(row => row.photoId),...books.flatMap(book => (book.illustrations || []).flatMap(pic => [pic.photoId, ...(pic.versions || []).map(version => version.photoId)]))].filter(Boolean));
+        return new Set([...wardrobe.flatMap(wardrobePhotos),...books.flatMap(book => (book.illustrations || []).flatMap(pic => [pic.photoId, ...(pic.versions || []).map(version => version.photoId)]))].filter(Boolean));
     }
     async unkeptPhotos() {
         this.assertOpen();
@@ -3682,12 +3707,17 @@ export class TTSBackend {
         const photos = [], docs = [], ids = new Set(items.map(item => item.id));
         try {
             for (const plan of selected) {
-                const {item, photo, prior, action} = plan, now = Date.now();
-                const created = photo ? await this.library.addPhoto({name:'衣柜-' + item.name, blob:photo}) : null;
-                if (created) photos.push(created.id);
+                const {item, photo, photos: packed, prior, action} = plan, now = Date.now();
+                const blobs = Array.isArray(packed) && packed.length ? packed : photo ? [photo] : [];
+                const createdIds = [];
+                for (const [idx, blob] of blobs.entries()) {
+                    const created = await this.library.addPhoto({name:'衣柜-' + item.name + (idx ? '-' + (idx + 1) : ''), blob});
+                    photos.push(created.id);
+                    createdIds.push(created.id);
+                }
                 const id = action === 'conflicts' || !ids.has(item.id) ? item.id : undefined;
                 const old = action === 'conflicts' ? prior : null;
-                docs.push(cleanItem({...item, id, owner:old?.owner || item.owner, space:old?.space, save:old?.save, at:old?.at || now, updatedAt:now, photoId:created?.id}));
+                docs.push(cleanItem({...item, id, owner:old?.owner || item.owner, space:old?.space, save:old?.save, at:old?.at || now, updatedAt:now, photoId:createdIds[0] || '', photoIds:createdIds}));
             }
             await this.appsMutate('wardrobe', () => this.apps.transformKinds(['wardrobe-item'], rows => {
                 const live = new Map(rows.map(row => [row.id, row]));
@@ -3768,9 +3798,15 @@ export class TTSBackend {
         const old = item?.id ? await this.apps.get(item.id) : null;
         if (old) return this.appsMutate('wardrobe', () => this.apps.change(old.id, row => {
             if (row.kind !== 'wardrobe-item') throw Error('这件单品已经不在衣柜里');
-            const doc = cleanItem({...row, ...item, id:row.id, at:row.at, space:row.space, save:row.save, updatedAt:Date.now()});
-            if (!sameWardrobeDrawing(doc, row)) { if (!item.naiTags || item.naiTags === row.naiTags) delete doc.naiTags; delete row.naiTags; }
+            const photos = nextWardrobePhotos(row, item);
+            const doc = cleanItem({...row, ...item, photoId: photos[0] || '', photoIds: photos, id:row.id, at:row.at, space:row.space, save:row.save, updatedAt:Date.now()});
+            if (!sameWardrobeDrawing(doc, row) && !item.keepNaiTags) {
+                if (!item.naiTags || item.naiTags === row.naiTags) delete doc.naiTags;
+                delete row.naiTags;
+            }
+            if (!doc.naiTags) delete row.naiTags;
             if (!doc.photoId) delete row.photoId;
+            if (!doc.photoIds) delete row.photoIds;
             if (!doc.shared) delete row.shared;
             Object.assign(row, doc);
         }));
@@ -3787,7 +3823,12 @@ export class TTSBackend {
                     throw Object.assign(Error('单品在出图期间已修改'), {code:'WARDROBE_CHANGED'});
                 }
                 if (naiTags) row.naiTags = naiTags.trim().slice(0, 3000);
-                if (photoId) row.photoId = photoId;
+                if (photoId) {
+                    const photos = nextWardrobePhotos(row, {photoId});
+                    row.photoId = photos[0];
+                    if (photos.length > 1) row.photoIds = photos;
+                    else delete row.photoIds;
+                }
                 row.updatedAt = Date.now();
             }));
         } catch (error) {
@@ -3800,9 +3841,12 @@ export class TTSBackend {
         this.assertOpen();
         if (set?.id) return this.appsMutate('wardrobe', () => this.apps.change(set.id, row => {
             if (row.kind !== 'wardrobe-set') throw Error('这套搭配已经不在了');
-            const saved = cleanSet({...row, ...set, id:row.id, owner:row.owner, at:row.at, space:row.space, save:row.save, updatedAt:Date.now()});
+            const photos = nextWardrobePhotos(row, set);
+            const saved = cleanSet({...row, ...set, photoId: photos[0] || '', photoIds: photos, id:row.id, owner:row.owner, at:row.at, space:row.space, save:row.save, updatedAt:Date.now()});
             Object.assign(row, saved);
             if (!saved.photoId) delete row.photoId;
+            if (!saved.photoIds) delete row.photoIds;
+            if (!saved.tags) delete row.tags;
         }));
         const doc = cleanSet({...this.spaceTag(), ...set, updatedAt:Date.now()});
         if ((await this.wardrobe(doc.owner)).sets.length >= WARDROBE_LIMITS.sets) throw Error(`一个人最多存 ${WARDROBE_LIMITS.sets} 套`);
@@ -3822,7 +3866,7 @@ export class TTSBackend {
     }
     /** What someone wears now: put on from the phone (told to the next story reply, once) or changed by the story. One a
      *  person here: what they wore before (here, also from another card while 分区 is off) is taken off. */
-    async setWardrobeWear({ owner, text, items, setId, pieces, layering, from = 'phone', remove }) {
+    async setWardrobeWear({ owner, text, items, setId, tags, pieces, layering, from = 'phone', remove }) {
         this.assertOpen();
         const here = this.here(), tag = this.spaceTag(), key = this.spaceKey();
         let saved, gone = [];
@@ -3835,9 +3879,10 @@ export class TTSBackend {
                 pieces = (current.pieces || []).filter(piece => piece.itemId !== remove);
                 text = pieces.map(piece => piece.description).join('；');
                 setId = undefined;
+                tags = undefined;
                 layering = '';
             }
-            saved = cleanWear({owner, text, items, setId, pieces, layering, from, pending:from !== 'story', ...tag, key});
+            saved = cleanWear({owner, text, items, setId, tags, pieces, layering, from, pending:from !== 'story', ...tag, key});
             if (!saved && !remove && !/^(?:me|role:.{1,40})$/.test(owner)) throw Error('先选一个角色');
             if (!saved && !remove && from !== 'story') throw Error('先写一下穿什么');
             gone = previous.filter(row => row.id !== saved?.id);
@@ -4162,6 +4207,18 @@ export class TTSBackend {
             return {...rest, ...(kept.length ? {imageVersions: kept} : {}), ...(current ? {photoId: current, state: 'done'} : {})};
         };
         if (snaps.length) await this.appsMutate('peek', () => this.apps.put(snaps.map(doc => ({ ...doc, photos: (doc.photos || []).map(strip), ...(doc.wallpaper ? { wallpaper: strip(doc.wallpaper) } : {}) }))));
+        const wardrobeRows = (await this.apps.listFrom('wardrobe:')).filter(row =>
+            (row.kind === 'wardrobe-item' || row.kind === 'wardrobe-set') && wardrobePhotos(row).some(id => gone.has(id)));
+        if (wardrobeRows.length) {
+            const now = Date.now();
+            await this.appsMutate('wardrobe', () => this.apps.put(wardrobeRows.map(row => {
+                const kept = wardrobePhotos(row).filter(id => !gone.has(id));
+                const copy = { ...row, updatedAt: now };
+                if (kept.length) copy.photoId = kept[0]; else delete copy.photoId;
+                if (kept.length > 1) copy.photoIds = kept; else delete copy.photoIds;
+                return copy;
+            })));
+        }
         const next = this.getState(), avatars = { ...next.chat.avatars };
         let changed = false;
         for (const [key, a] of Object.entries(avatars)) if (a.kind === 'photo' && gone.has(a.photoId)) { delete avatars[key]; changed = true; }
@@ -4439,7 +4496,7 @@ export class TTSBackend {
                 this.save(next);
             },
             ...songFacade(this), getState: () => this.getState(), readState: () => { this.assertOpen(); return this.settings; }, getSnapshot: () => this.getSnapshot(), save: (next, revision) => this.save(next, revision),
-            updateGeneral: patch => this.updateGeneral(patch), saveNarration: patch => this.saveNarration(patch), saveComic: patch => this.saveComic(patch), saveVn: patch => this.saveVn(patch), vnCast: () => this.vnCast(), vnSpriteRequest: (name, options) => clone(spriteRequest(this.seen, String(name || ''), clone(options || {}))), saveRoute: (route, options) => this.saveRoute(route, clone(options || {})), saveVoicePool: list => this.saveVoicePool(clone(list)), deleteRoute: id => this.deleteRoute(id),
+            updateGeneral: patch => this.updateGeneral(patch), saveNarration: patch => this.saveNarration(patch), saveComic: patch => this.saveComic(patch), saveVn: patch => this.saveVn(patch), vnCast: () => this.vnCast(), vnSpriteRequest: (name, options) => clone(spriteRequest(this.seen, String(name || ''), clone(options || {}))), saveRoute: (route, options) => this.saveRoute(route, clone(options || {})), saveVoicePool: (list, groups = null) => this.saveVoicePool(clone(list), groups === null ? null : clone(groups)), deleteRoute: id => this.deleteRoute(id),
             switchRouteEngine, cleanAliases, validRoleName: name => typeof name === 'string' && !!name.trim() && !isPlaceholderRole(name),
             saveConnection: (engine, patch) => this.saveConnection(engine, patch),
             savePreset: preset => this.savePreset(preset), deletePreset: id => this.deletePreset(id), selectPreset: id => this.selectPreset(id),
@@ -4492,6 +4549,9 @@ export class TTSBackend {
             listLooks: () => this.listLooks(), getLook: id => this.apps.get(String(id)), saveLook: look => this.saveLook(look), renameLook: (id, patch) => this.renameLook(String(id), clone(patch || {})), deleteLook: id => this.deleteLook(String(id)), lookFiles: id => this.lookFiles(String(id)),
             generatedPhotos: () => this.generatedPhotos().then(({ count, bytes, sources }) => ({ count, bytes, sources: Object.fromEntries(Object.entries(sources).map(([k, { ids, ...rest }]) => [k, rest])) })), deleteGeneratedPhotos: sources => this.deleteGeneratedPhotos(sources),
             saveMoments: patch => this.saveMoments(clone(patch)), saveForum: patch => this.saveForum(clone(patch)), saveCalls: patch => this.saveCalls(clone(patch)),
+            visitWeb: (url, options) => this.visitWeb(String(url || ''), options || {}),
+            searchWeb: (query, options) => this.searchWeb(String(query || ''), options || {}),
+            webAsset: (url, options) => this.webAsset(String(url || ''), options || {}),
             saveAssistant: patch => this.saveAssistant(patch), assistantThreads: query => this.assistantThreads(query), assistantThread: id => this.assistantThread(id),
             forkAssistantThread: (id, mid) => this.forkAssistantThread(id, mid),
             newAssistantThread: () => this.newAssistantThread(), appendAssistantMessage: (id, value, expectedLastId, expectedRevision) => this.appendAssistantMessage(id, value, expectedLastId, expectedRevision),

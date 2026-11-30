@@ -4,7 +4,7 @@ type ReadingSources = {userPersona?: boolean; persona: boolean; lore: boolean; s
 export type Engine = 'fish' | 'mini' | 'eleven' | 'mimo' | 'doubao' | 'custom';
 /** Keys cover the voice engines and NovelAI. */
 /** llm: the key of the phone's own text model (an OpenAI-compatible API). */
-export type KeyEngine = Engine | 'nai' | 'llm' | 'embed' | 'gpt' | 'pixai' | 'github' | 'stepfun' | 'lyria' | 'replicate';
+export type KeyEngine = Engine | 'nai' | 'llm' | 'embed' | 'gpt' | 'pixai' | 'github' | 'stepfun' | 'lyria' | 'replicate' | 'brave';
 /** What the drawing App and every picture use: NovelAI, a GPT image model, or the user's ComfyUI. */
 export interface ImageHostSettings { auto: boolean; repo: string; branch: string; folder: string; byCard: boolean; link: 'jsdelivr' | 'raw'; }
 export interface HostLinks { path: string; at: number; links: { jsdelivr: string; raw: string }; link: string; }
@@ -177,6 +177,7 @@ export interface Settings {
     general: GeneralSettings;
     /** 候选音色池 for 自动挑音色. */
     voicePool?: VoicePoolEntry[];
+    voicePoolGroups?: DrawStyleGroup[];
     selected: string;
     roleGroups: RoleGroup[];
     /** The roles from before there were groups have been sorted by card. */
@@ -424,19 +425,50 @@ export interface MomentComment { id: string; from: string; to?: string; text: st
 export interface MomentPost { id: string; author: string; text: string; at: number; source: 'manual' | 'auto' | 'me'; photoId?: string; imageTags?: string; imageVersions?: string[]; imageState?: 'waiting' | 'done' | 'failed'; imageNote?: string; likes: string[]; comments: MomentComment[]; }
 /** 表情包: a picture on the web by name (the name is what the model writes). */
 export interface Sticker { name: string; url: string; }
+export interface WebPageShare {
+    url: string; title: string; site: string; author?: string; duration?: string; timepoint?: string;
+    summary?: string; text?: string; selection?: string; captions?: string; note?: string;
+    coverUrl?: string; coverId?: string; screenshotId?: string;
+    mediaKind?: 'video' | 'article' | 'page'; source?: 'user' | 'search';
+}
+export interface WebSearchSettings {
+    mode: 'off' | 'demand' | 'auto';
+    provider: 'auto' | 'tavily' | 'serper' | 'zai' | 'brave';
+    disabledThreads: string[];
+}
+export interface WebSearchTrace {
+    state: 'done' | 'partial' | 'empty' | 'limited' | 'failed' | 'cancelled';
+    queries: string[];
+    pages: Array<{ url: string; title: string; site: string; status: 'read' | 'listed' | 'failed' }>;
+    readCount: number;
+    error?: string;
+}
+export interface ParsedWebDocument {
+    url: string; title: string; site: string; author: string; summary: string; cover: string; icon: string;
+    media: { kind: 'bilibili' | 'youtube'; videoId: string; embedUrl: string; siteName: string } | null;
+    mediaKind: 'video' | 'article'; captions?: string;
+    blocks: Array<{ type: string; text?: string; src?: string; alt?: string; runs?: Array<{ text: string; href: string }> }>;
+    plainText: string;
+}
+export interface WebSearchResponse {
+    query: string; source: string;
+    results: Array<WebPageShare & { index: number }>;
+}
 export interface ChatSettings { /** 表情包 */ stickers?: Sticker[]; presets: ChatPreset[]; activePreset: string; contacts: Contact[]; voiceText: VoiceTextOptions; profile: ChatProfile; /** 特别关心 */ starred: string[];
     /** Avatar choices by name ('me' = the user); names not listed use the tavern's avatar, else the first letter. */
     avatars: Record<string, AvatarChoice>;
     /** One wallet for the whole phone. */
     wallet: Wallet;
     /** 逐条显示回复: an open chat shows a reply's messages one by one, after a typing bubble as long as each message. */
-    pace: boolean; }
+    pace: boolean;
+    /** 角色联网搜索设置 */
+    webSearch?: WebSearchSettings; }
 /** 零钱 and its 明细 (newest first), decorations bought ('bubble:aurora'), the user's own shop gifts, gifts taken from characters. */
 export interface Wallet { balance: number; ledger: Array<{ id: string; at: number; amount: number; kind: string; note: string; who: string }>; owned: string[]; gifts: ShopGift[]; received: Array<{ id: string; at: number; from: string; name: string; emoji: string; note: string }>; }
 export interface ShopGift { id: string; name: string; emoji: string; price: number; note: string; /** true for a gift the user added */ own?: boolean; }
 export type AvatarChoice = { kind: 'photo'; photoId: string } | { kind: 'text' };
 export interface ChatContact { name: string; source: 'role' | 'manual'; id?: string; voice: boolean; engine: Engine | 'none'; language: string; persona: string; }
-export type ChatKind = 'text' | 'voice' | 'photo' | 'sticker' | 'system' | 'redpacket' | 'transfer' | 'location' | 'pat' | 'dice' | 'notice' | 'recall' | 'call' | 'gift' | 'song' | 'file' | 'forward' | 'game' | 'post' | 'outfit' | 'book' | 'letter';
+export type ChatKind = 'text' | 'voice' | 'photo' | 'sticker' | 'system' | 'redpacket' | 'transfer' | 'location' | 'pat' | 'dice' | 'notice' | 'recall' | 'call' | 'gift' | 'song' | 'file' | 'forward' | 'game' | 'post' | 'outfit' | 'web' | 'book' | 'letter';
 /** 自定义气泡 (0.9.33): two CSS texts written against .bubble; worn as profile.bubble 'custom:<id>'. */
 export interface BubbleSet { id: string; name: string; me: string; them: string; at: number; }
 /** 合并转发: one line of a forwarded record. */
@@ -456,6 +488,8 @@ export interface ChatMessage {
     game?: ChatGame;
     post?: {id: string; title: string; author: string; text: string; note?: string};
     outfit?: {name: string; text: string; owner: string; photoId?: string; note?: string};
+    page?: WebPageShare;
+    searchTrace?: WebSearchTrace;
     book?: {id: string; title: string; subtitle: string; theme: string; spreads: number; coverId: string; text: string};
     letter?: {text: string; arriveAt: number; opened: boolean; answered: boolean};
     reactions?: Array<{from: string; emoji: string}>; readingPage?: string; story?: string; storyVer?: string;
@@ -485,11 +519,11 @@ export interface MusicPlaylist { id: string; kind: 'playlist'; at: number; name:
 /** What plays now (the tavern page's player). */
 export interface MusicStatus { phase: 'idle' | 'loading' | 'playing' | 'paused' | 'error'; message: string; track: { title: string; artist: string; from: string; origin: string; id: string; source: string; songId: string } | null; position: number; duration: number; volume: number; queue: number; index: number; mode: 'order' | 'shuffle' | 'one'; from: string; lyric: string; lyricIndex: number; lyrics: { at: number; text: string }[]; }
 export type MusicTrack = Partial<MusicSong> & { title: string; artist?: string; from?: string };
-export interface WardrobeItem { shared?: boolean; collections?: string[]; cut?: string; age?: string; id: string; kind: 'wardrobe-item'; owner: string; name: string; category: string; description: string; photoId?: string; naiTags?: string; recognized: boolean; at: number; updatedAt: number; }
-export interface WardrobeSet { id: string; kind: 'wardrobe-set'; photoId?: string; tags?: string; recordedAt?: number; owner: string; name: string; description: string; items: string[]; at: number; updatedAt: number; }
+export interface WardrobeItem { shared?: boolean; collections?: string[]; cut?: string; age?: string; id: string; kind: 'wardrobe-item'; owner: string; name: string; category: string; description: string; photoId?: string; photoIds?: string[]; naiTags?: string; recognized: boolean; at: number; updatedAt: number; }
+export interface WardrobeSet { id: string; kind: 'wardrobe-set'; photoId?: string; photoIds?: string[]; tags?: string; recordedAt?: number; owner: string; name: string; description: string; items: string[]; at: number; updatedAt: number; }
 export interface WardrobePiece { name: string; category: string; description: string; tags?: string; itemId?: string; }
 export interface WardrobePackPreview { added: number; duplicate: number; conflicts: number; names: string[]; revision: string; }
-export interface WardrobeWear { id: string; kind: 'wardrobe-wear'; owner: string; text: string; from: 'phone' | 'story'; pending: boolean; at: number; items?: string[]; setId?: string; pieces?: WardrobePiece[]; layering?: string; }
+export interface WardrobeWear { id: string; kind: 'wardrobe-wear'; owner: string; text: string; from: 'phone' | 'story'; pending: boolean; at: number; items?: string[]; setId?: string; tags?: string; pieces?: WardrobePiece[]; layering?: string; }
 /** 小剧场 (core/generator.js): a script's line (旁白 lines are narration) or a card's HTML. */
 export interface TheaterLine { role: string; text: string; translation: string; emotion: string; narration?: boolean; }
 export interface Theater { id: string; kind: 'theater'; form: 'script' | 'card' | 'custom'; title: string; lines?: TheaterLine[]; html?: string; body?: string; source: 'story' | 'card'; wish: string; at: number; space?: string; save?: string; }
@@ -670,7 +704,7 @@ export interface AudioMetadata {
 }
 export interface CachedAudio { key: string; at: number; bytes: number; metadata: AudioMetadata; }
 export interface CacheStats { count: number; bytes: number; /** The most it keeps before the oldest go. */ limit: number; available: boolean; }
-export interface VoicePoolEntry { engine: 'fish' | 'mini' | 'eleven' | 'mimo' | 'doubao' | 'custom'; voice: string; model: string; name: string; gender: 'female' | 'male' | ''; age: 'child' | 'young' | 'adult' | 'old' | ''; style: string; }
+export interface VoicePoolEntry { engine: 'fish' | 'mini' | 'eleven' | 'mimo' | 'doubao' | 'custom'; voice: string; model: string; name: string; gender: 'female' | 'male' | ''; age: 'child' | 'young' | 'adult' | 'old' | ''; style: string; group?: string; }
 export interface LibraryStats { bytes: number; limit: number; notes: number; photos: number; favorites: number; references: number; vibes: number; /** Bytes by kind: notes, photos, favorites, references, vibes, phone. */ sizes: Record<string, number>; }
 export type GeneratedPhotoSource = 'draw' | 'chat' | 'peek' | 'moments' | 'chatapp' | 'assistant' | 'book' | 'wardrobe' | 'plugin';
 export type LibraryCollection = 'favorites' | 'cache' | 'photos' | 'notes' | 'books';
@@ -685,7 +719,7 @@ export type BackendEvent =
     | { type: 'phone'; revision: number; preferences: PhonePreferences }
     | { type: 'draw'; revision: number; phase?: 'generating' | 'done' | 'error' | 'cancelled'; message?: string; subscription?: NovelAISubscription; queue?: DrawJob[]; /** Why the cloud queue could not be used, when it could not. */ cloud?: string }
     /** A chat changed; typing is set while a reply is being generated. threadId is null when a chat was created. */
-    | { type: 'chat'; revision: number; threadId: string | null; typing?: boolean; bring?: boolean; friend?: boolean; request?: boolean; held?: boolean; incoming?: {from: string; text: string; kind: string; count: number} }
+    | { type: 'chat'; revision: number; threadId: string | null; typing?: boolean; searchStatus?: string; bring?: boolean; friend?: boolean; request?: boolean; held?: boolean; incoming?: {from: string; text: string; kind: string; count: number} }
     | { type: 'albums' | 'looks' | 'logs' | 'paint' | 'ledger' | 'wardrobe' | 'theater' | 'partition' | 'references'; revision: number }
     | { type: 'forum' | 'peek'; revision: number; busy?: boolean }
     | { type: 'sounds'; revision: number; busy?: boolean; missing?: boolean }
@@ -752,7 +786,7 @@ export interface BackendFacade {
     vnSpriteRequest(name: string, options?: { appearance?: string; rule?: string; extra?: string; seed?: number }): { prompt: string; negative: string; characters: Array<{ prompt: string; negative: string; position: number }>; params: Record<string, unknown> };
     saveRoute(route: RouteInput, options?: {mergeIds?: string[]}): Route;
     /** 候选音色池: the voices 自动挑音色 picks from first. */
-    saveVoicePool(list: VoicePoolEntry[]): VoicePoolEntry[];
+    saveVoicePool(list: VoicePoolEntry[], groups?: DrawStyleGroup[] | null): VoicePoolEntry[];
     /** 自动挑音色 for one character again (in the tavern): resolves to the saved route, marked autoVoice. */
     autoPickVoice?(name: string): Promise<Route>;
     deleteRoute(id: string): Settings;
@@ -1198,6 +1232,12 @@ export interface BackendFacade {
     naiProbe(): Promise<{ relay: boolean; draw: { ok: boolean; status: number; reason?: string; via?: 'proxy' }; subscription: { ok: true; tier: number } | { ok: false; status: number; message: string } }>;
     saveMoments(patch: Partial<Pick<MomentsSettings, 'auto' | 'every' | 'dailyMax' | 'images' | 'replyToMe'>>): MomentsSettings;
     saveForum(patch: Partial<{auto: boolean; every: number; dailyMax: number}>): {auto: boolean; every: number; dailyMax: number};
+    /** Fetches and parses a public webpage into Smart Reader blocks and video embed metadata. */
+    visitWeb(url: string, options?: { signal?: AbortSignal; timeoutMs?: number; withTranscript?: boolean }): Promise<ParsedWebDocument>;
+    /** Searches the web (default keyless browser search or optional configured search provider). */
+    searchWeb(query: string, options?: { provider?: string; signal?: AbortSignal; timeoutMs?: number }): Promise<WebSearchResponse>;
+    /** Fetches a public image/media asset via SillyTavern's SSRF-protected visit endpoint when direct loading fails. */
+    webAsset(url: string, options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<Blob | null>;
     /** Newest first. */
     listMoments(): Promise<MomentPost[]>;
     getMoment(id: string): Promise<MomentPost | null>;
@@ -1255,6 +1295,7 @@ export interface BackendFacade {
         /** 状态和签名 (0.9.35): a person's own key → what they set (merged; null takes it away) */ statusOf?: Record<string, { status?: string; text?: string; signature?: string } | null>;
         /** 查手机 × 聊天 (0.9.35): a person's own key → when the user looked into their phone (null: told) */ peeked?: Record<string, { at: number; what?: string } | null>;
         /** 0.9.36: 自动回复; 拍一拍后缀 by a person's own key (null: none); the pets as a whole */ autoReply?: boolean; patOf?: Record<string, string | null>; pets?: unknown;
+        webSearch?: Partial<WebSearchSettings>;
         proactive?: { on?: boolean; every?: number; dailyMax?: number; /** 按现实时间主动找你 */ clock?: boolean } }): ChatSettings;
     /** 自定义气泡: a set new or changed (by id); a set taken away takes back whoever wore it. */
     saveBubbleSet(set: Partial<BubbleSet> & { me?: string; them?: string }): BubbleSet;
@@ -1311,11 +1352,11 @@ export interface BackendFacade {
     importWardrobePack(file: Blob, options?: {overwrite?: boolean; expected?: WardrobePackPreview}): Promise<{added:number; replaced:number}>;
     editWardrobeCategory(options: {old?:string; name?:string; remove?:boolean; deleteItems?:boolean; expectedCount?:number; order?:string[]}): Promise<string[]>;
     setWardrobeCandidate(owner: string, id: string, on: boolean): Promise<void>;
-    saveWardrobeItem(item: Partial<WardrobeItem> & { owner: string }): Promise<WardrobeItem>;
+    saveWardrobeItem(item: Partial<WardrobeItem> & { owner: string; keepNaiTags?: boolean }): Promise<WardrobeItem>;
     saveWardrobeSet(set: Partial<WardrobeSet> & ({id: string} | {owner: string; description: string})): Promise<WardrobeSet>;
     deleteWardrobe(ids: string[]): Promise<boolean>;
     /** 穿上 (from: 'phone', told to the next story reply once) or what the story changed (from: 'story'). */
-    setWardrobeWear(wear: { owner: string; text?: string; from?: 'phone' | 'story'; items?: string[]; setId?: string; pieces?: WardrobePiece[]; layering?: string; remove?: string }): Promise<WardrobeWear | null>;
+    setWardrobeWear(wear: { owner: string; text?: string; from?: 'phone' | 'story'; items?: string[]; setId?: string; tags?: string; pieces?: WardrobePiece[]; layering?: string; remove?: string }): Promise<WardrobeWear | null>;
     clearWardrobeWear(owner: string): Promise<boolean>;
     theaters(): Promise<Theater[]>;
     saveTheater(doc: Partial<Theater>): Promise<Theater>;
@@ -1446,7 +1487,7 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     /** New 朋友圈 posts from the characters (one model request). */
     momentsRefresh(): Promise<MomentPost[]>;
     /** 衣柜 (tavern side): a piece's photo recognized by a model that sees; an outfit put together; a 试穿图 drawn (code 'PAID' with prompt until allowPaid). */
-    wardrobeInspect?(options: {photoId?: string; blob?: Blob}): Promise<Pick<WardrobeItem, 'name' | 'category' | 'description'>>;
+    wardrobeInspect?(options: {photoId?: string; photoIds?: string[]; blob?: Blob; blobs?: Blob[]}): Promise<Pick<WardrobeItem, 'name' | 'category' | 'description'>>;
     wardrobeRecognizeBatch?(ids: string[]): Promise<string[]>;
     wardrobeRecognize(itemId: string, options?: {onlyEmpty?: boolean}): Promise<WardrobeItem>;
     wardrobeSuggest(options: { owner: string; mode?: 'closet' | 'free'; wish?: string; itemIds?: string[]; includeItems?: false }): Promise<string>;

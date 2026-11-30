@@ -1272,8 +1272,8 @@ export function sizeFor(params, size) {
  * (fixed appearance from the 角色 App or the block's 新外貌 line, then this picture's tags and sentence).
  * names: the people in the picture. text: the message, used by older one-line tags that name nobody we know.
  */
-export function pictureInputs(settings, tag, text = '') {
-  const spec = tag.spec, out = spec?.whole && !spec.cast.length ? wholeInputs(settings, spec) : pictureInputsOf(settings, tag, text);
+export function pictureInputs(settings, tag, text = '', {wardrobeTags = null} = {}) {
+  const spec = tag.spec, out = spec?.whole && !spec.cast.length ? wholeInputs(settings, spec) : pictureInputsOf(settings, tag, text, wardrobeTags);
   // The block's own 负面 line (柏宝绘 writes one for each picture) joins the 画风's negative.
   if (spec?.negative) out.negative = mergeTags(out.negative, spec.negative);
   return out;
@@ -1285,23 +1285,38 @@ function wholeInputs(settings, spec) {
   const head = [style.artist, style.positive].map(x => (x || '').trim()).filter(Boolean);
   return {prompt: [...head, spec.tags, spec.nl].filter(Boolean).join(', '), negative: style.negative.trim(), characters: [], names: [], params};
 }
-function pictureInputsOf(settings, tag, text = '') {
+function pictureInputsOf(settings, tag, text = '', wardrobeTags = null) {
   const draw = settings.draw, style = activeStyle(draw), spec = tag.spec;
   const sized = {...draw.params, ...sizeFor(draw.params, spec?.size)};
   const params = draw.guard ? guardParams(sized) : sized;
   const head = [style.artist, style.positive].map(x => (x || '').trim()).filter(Boolean);
+  const noHumans = words => /(?:^|,)\s*no humans\s*(?:,|$)/i.test(String(words || ''));
+  const outfitFor = (name, role) => {
+    if (!wardrobeTags || typeof wardrobeTags !== 'object') return '';
+    for (const [key, value] of Object.entries(wardrobeTags)) {
+      if (!value) continue;
+      if (sameName(key, name) || (role && (sameName(key, role.name) || (role.aliases || []).some(alias => sameName(key, alias))))) return value;
+    }
+    return '';
+  };
   if (!spec) {
-    const roles = pictureRoles(settings, tag, text);
+    const roles = pictureRoles(settings, tag, text), skipOutfit = noHumans(tag.prompt);
     return {prompt: [...head, tag.prompt].join(', '), negative: style.negative.trim(),
-      characters: roles.map(r => ({prompt: lookOf(settings, r), negative: fixedNegative(r, roles.length > 1), position: -1})), names: roles.map(r => r.name), params, ...withRefs(roles)};
+      characters: roles.map(r => {
+        const worn = skipOutfit ? '' : outfitFor(r.name, r), base = lookOf(settings, r);
+        return {prompt: worn ? mergeTags(base, worn) : base, negative: fixedNegative(r, roles.length > 1), position: -1};
+      }), names: roles.map(r => r.name), params, ...withRefs(roles)};
   }
-  const roles = drawable(settings);
+  const roles = drawable(settings), skipOutfit = noHumans(spec.tags);
   // A block with no 角色 lines still shows somebody when its scene counts people: the registered ones the reply
   // names before it, so their looks are not lost.
   if (!spec.cast.length && peopleCount(spec.tags)) {
     const seen = pictureRoles(settings, {...tag, characters: [], prompt: spec.tags}, text);
     if (seen.length) return {prompt: [...head, sceneTags(spec.tags, seen.length), spec.nl].filter(Boolean).join(', '), negative: style.negative.trim(),
-      characters: seen.map(r => ({prompt: soloTags(lookOf(settings, r)), negative: fixedNegative(r, seen.length > 1), position: -1})), names: seen.map(r => r.name), params, ...withRefs(seen)};
+      characters: seen.map(r => {
+        const worn = skipOutfit ? '' : outfitFor(r.name, r), base = soloTags(lookOf(settings, r));
+        return {prompt: worn ? mergeTags(base, worn) : base, negative: fixedNegative(r, seen.length > 1), position: -1};
+      }), names: seen.map(r => r.name), params, ...withRefs(seen)};
   }
   const many = spec.cast.length > 1, taken = new Set();
   // Two people on one cell are drawn as one: a later one moves to the nearest free cell (below, above, right, left).
@@ -1318,9 +1333,10 @@ function pictureInputsOf(settings, tag, text = '') {
   };
   const characters = spec.cast.map(c => {
     const role = roleNamed(roles, c.name), fixed = (role && lookOf(settings, role)) || registeredLook(settings, spec.register.find(x => sameName(x.name, c.name)));
+    const worn = skipOutfit ? '' : outfitFor(c.name, role || roleNamed(settings.routes, c.name));
     // 固定负面 first (a role can have one with no 外貌 yet), then what this picture asks. Gender and count tags would hit the others.
     const unwanted = mergeTags((role || roleNamed(settings.routes, c.name))?.negative, c.negative);
-    return {prompt: [mergeTags(soloTags(fixed), c.tags), c.nl].filter(Boolean).join(', '), negative: many ? mergeTags(withoutPeopleTags(unwanted), 'fused bodies') : unwanted, position: place(c.position)};
+    return {prompt: [mergeTags(soloTags(fixed), worn, c.tags), c.nl].filter(Boolean).join(', '), negative: many ? mergeTags(withoutPeopleTags(unwanted), 'fused bodies') : unwanted, position: place(c.position)};
   });
   // A role with a 参考图 and no 外貌 yet is still found for it.
   const everyone = settings.routes.filter(r => !isPlaceholderRole(r.name));
