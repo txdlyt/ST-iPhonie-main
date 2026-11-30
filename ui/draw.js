@@ -596,8 +596,9 @@ export function drawApp(ctx) {
       if (!list.length) continue;
       if (groupName(g) !== last) { rows.push(`<div class="px-head">${esc(groupName(g))}</div>`); last = groupName(g); }
       for (const t of list) {
-        const isV2 = /助手\s*V2/i.test(t.name);
-        rows.push(row(t.name, sw('tools', t.name, t.on, !!t.disabled), [price(t.extra) || (g === '新增工具' && !t.vip ? '免费' : ''), t.note && g !== '新增工具' && !(isV2 && assistOk) ? t.note : ''].filter(Boolean).join(' · '), t.vip));
+        const isV2 = /助手\s*V2/i.test(t.name), v2On = tools.some(x => /助手\s*V2/i.test(x.name) && x.on), greyed = !isV2 && /^提示[詞词]助手$/.test(t.name) && v2On; // 勾了 V2，旧的提示詞助手在网页上不可选
+        const made = row(t.name, sw('tools', t.name, t.on, !!t.disabled || greyed), [price(t.extra) || (g === '新增工具' && !t.vip ? '免费' : ''), t.note && g !== '新增工具' && !(isV2 && assistOk) ? t.note : ''].filter(Boolean).join(' · '), t.vip);
+        rows.push(greyed ? made.replace('class="px-row"', 'class="px-row px-off"') : made);
         if (isV2 && assistOk && !assistDone) { rows.push(assistRow()); assistDone = true; }
       }
     }

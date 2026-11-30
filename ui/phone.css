@@ -3618,3 +3618,5 @@ summary:has(.fold-note):after{margin-left:8px;flex-shrink:0}
 .chat-record-settings .actions{justify-content:flex-start}
 
 .px-row .px-seg{grid-template-columns:repeat(2,minmax(0,1fr));width:62%;flex:none}.px-seg button{flex-direction:row;justify-content:center;padding:8px 2px}.px-seg button[disabled]{opacity:.45}
+
+.px-row.px-off{opacity:.45;filter:grayscale(1)}
