@@ -147,7 +147,7 @@ export function normalizeBatch(value) {
  * everyone's caption follows the scene tags, as NovelAI V3 does) and none of NovelAI's own additions (no quality tags, no
  * 底图, no 角色参考, no vibes). parameters.characters keeps the people apart, for a script that wants them.
  */
-export function pixaiRequest({prompt, negative = '', characters = [], params, batch, chunks = [], pixai = null, ref = null}) {
+export function pixaiRequest({prompt, negative = '', characters = [], params, batch, chunks = [], pixai = null, ref = null, refs = []}) {
   const p = normalizeDrawParams(params), expand = text => expandChunks(String(text || ''), chunks).trim();
   const people = (characters || []).filter(c => c?.enabled !== false && String(c?.prompt || '').trim()).map(c => ({prompt: expand(c.prompt), negative: expand(c.negative)}));
   const seed = p.seed >= 0 ? p.seed : Math.floor(Math.random() * 4294967295);
@@ -162,6 +162,6 @@ export function pixaiRequest({prompt, negative = '', characters = [], params, ba
     // A picture that is alone in its request still says so: the bridge then draws one, not four.
     bridge_batch: normalizeBatch(batch) || {run: crypto.randomUUID(), index: 0, size: 1},
     // Which way to draw, so the bridge does what this plugin's settings say (an older bridge ignores it).
-    ...(pixai ? {bridge_mode: pixai.mode === 'still' ? {mode: 'still'} : pixai.mode === 'direct' ? {mode: 'direct', ...(ref?.image ? {ref: {image: ref.image, strength: pixai.refStrength ?? 0.55}} : {})} : {mode: 'api', parallel: pixai.parallel || 3, source: pixai.api?.source === 'page' ? 'page' : 'preset', model: pixai.api?.model || '', loraWeight: pixai.api?.loraWeight ?? 0.7, useLora: pixai.api?.useLora !== false, useRecipe: pixai.api?.useRecipe !== false, template: pixai.api?.tplId || '', loraTweaks: pixai.api?.tplLoras?.[pixai.api?.tplId] || {}}} : {})};
+    ...(pixai ? {bridge_mode: pixai.mode === 'still' ? {mode: 'still'} : pixai.mode === 'direct' ? {mode: 'direct', ...(ref?.image ? {ref: {image: ref.image, strength: pixai.refStrength ?? 0.55}} : {}), ...(Array.isArray(refs) && refs.some(x => x?.image) ? {refs: refs.filter(x => x?.image).slice(0, 3).map(x => ({image: x.image}))} : {})} : {mode: 'api', parallel: pixai.parallel || 3, source: pixai.api?.source === 'page' ? 'page' : 'preset', model: pixai.api?.model || '', loraWeight: pixai.api?.loraWeight ?? 0.7, useLora: pixai.api?.useLora !== false, useRecipe: pixai.api?.useRecipe !== false, template: pixai.api?.tplId || '', loraTweaks: pixai.api?.tplLoras?.[pixai.api?.tplId] || {}}} : {})};
   return {body: {input, model: p.model, action: 'generate', parameters}, seed, params: {width, height}};
 }

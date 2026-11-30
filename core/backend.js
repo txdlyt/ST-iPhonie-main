@@ -181,6 +181,7 @@ export class TTSBackend {
         // PixAI 反代: a NovelAI-format client of its own (address from the settings, the bridge's token optional).
         this.pixai = new PixaiClient();
         this.pixaiKey = '';
+        this.pixaiRefs = []; // Tsubaki.3 / Flash: up to 3 reference pictures (base64 + preview), memory only
         this.pixaiRef = null; // direct mode, MiaoMiao: the picture picked as 参考图 (base64 JPEG + preview); kept in memory only
         this.githubKey = '';
         this.hostQueue = Promise.resolve();
@@ -1854,7 +1855,7 @@ export class TTSBackend {
         if (patch.swap === true) body.swap = true;
         if (patch.model !== undefined) { body.model = String(patch.model).trim(); if (!body.model) throw Error('没有选模型'); body.direct = true; } // 直控模式：反代要真的去网页上切，不能只记下来
         if (patch.ref && typeof patch.ref.image === 'string' && patch.ref.image) body.ref = { image: patch.ref.image, strength: Number.isFinite(Number(patch.ref.strength)) ? Number(patch.ref.strength) : 0.55 };
-        if (patch.panel && typeof patch.panel === 'object') body.panel = { tools: patch.panel.tools || {}, advanced: patch.panel.advanced || {}, speed: typeof patch.panel.speed === 'string' ? patch.panel.speed : undefined }; // 网页「设定」页：工具开关 {名字: 开关}，进阶设置 {名字: 值}
+        if (patch.panel && typeof patch.panel === 'object') body.panel = { tools: patch.panel.tools || {}, advanced: patch.panel.advanced || {}, speed: typeof patch.panel.speed === 'string' ? patch.panel.speed : undefined, assist: typeof patch.panel.assist === 'string' ? patch.panel.assist : undefined }; // 网页「设定」页：工具开关 {名字: 开关}，进阶设置 {名字: 值}
         if (patch.clearRef === true) body.clearRef = true;
         if (patch.refStrength !== undefined && Number.isFinite(Number(patch.refStrength))) body.refStrength = Number(patch.refStrength);
         if (!Object.keys(body).length) throw Error('没有要切换的内容');
@@ -1934,6 +1935,9 @@ export class TTSBackend {
     /** ComfyUI: connection check and what it offers (models, samplers, schedulers). url: an address not saved yet. */
     setPixaiRef(ref) { this.pixaiRef = ref && typeof ref.image === 'string' && ref.image ? { image: ref.image, preview: typeof ref.preview === 'string' ? ref.preview : '' } : null; }
     getPixaiRef() { return this.pixaiRef ? { preview: this.pixaiRef.preview } : null; }
+    addPixaiRef(ref) { if (ref && typeof ref.image === 'string' && ref.image && this.pixaiRefs.length < 3) this.pixaiRefs.push({ image: ref.image, preview: typeof ref.preview === 'string' ? ref.preview : '' }); }
+    removePixaiRef(index) { this.pixaiRefs = this.pixaiRefs.filter((_, n) => n !== index); }
+    getPixaiRefs() { return this.pixaiRefs.map(x => ({ preview: x.preview })); }
     async comfyCatalog(url) { this.assertOpen(); return comfyCatalog({ fetch: this.imageFetch, headers: this.tavernHeaders(), url: comfyUrl(url ?? this.settings.draw.comfy.url) }); }
     async comfyClips({transport, signal} = {}) { this.assertOpen(); const c = this.settings.draw.comfy; return comfyClips({fetch: this.imageFetch, url: c.url, transport: transport ?? c.loraTransport, signal}); }
     async comfyLoras({transport, signal} = {}) { this.assertOpen(); const c = this.settings.draw.comfy; return comfyLoras({fetch: this.imageFetch, url: c.url, transport: transport ?? c.loraTransport, signal}); }
@@ -1944,7 +1948,7 @@ export class TTSBackend {
         const draw = this.settings.draw, p = quote.params;
         if (engine === 'pixai') {
             this.pixai.relay = draw.pixai.url; this.pixai.setKey(this.pixaiKey);
-            const request = pixaiRequest({ prompt, negative, characters, params: p, batch, chunks: draw.chunks || [], pixai: draw.pixai, ref: draw.pixai.mode === 'direct' ? this.pixaiRef : null });
+            const request = pixaiRequest({ prompt, negative, characters, params: p, batch, chunks: draw.chunks || [], pixai: draw.pixai, ref: draw.pixai.mode === 'direct' ? this.pixaiRef : null, refs: draw.pixai.mode === 'direct' ? this.pixaiRefs : [] });
             const made = await this.pixai.generate(request.body, signal);
             // The bridge makes the picture smaller before it sends it (docs/pixai-bridge/server.js, packImage): it is kept as it arrives.
             return { blob: made, seed: request.seed, params: request.params, prompt: request.body.input };
@@ -4446,7 +4450,7 @@ export class TTSBackend {
             setRoleRef: (id, blob) => this.setRoleRef(String(id), blob), clearRoleRef: id => this.clearRoleRef(String(id)),
             arrangeRoles: tree => this.arrangeRoles(clone(tree)), sortRolesByCard: cards => this.sortRolesByCard(clone(cards || [])), deleteRoutes: ids => this.deleteRoutes(clone(ids || [])), mergeRoutes: ids => this.mergeRoutes(clone(ids || [])), saveDraw: patch => this.saveDraw(patch), importStylePack: data => this.importStylePack(data), saveStyle: style => this.saveStyle(style), deleteStyle: id => this.deleteStyle(id), deleteStyles: ids => this.deleteStyles(clone(ids || [])), arrangeStyles: tree => this.arrangeStyles(clone(tree)), arrangeChunks: tree => this.arrangeChunks(clone(tree)),
             imageConnectionList: engine => this.imageConnectionList(engine), saveImageConnection: (engine, patch) => this.saveImageConnection(engine, patch), selectImageConnection: (engine, id) => this.selectImageConnection(engine, id), deleteImageConnection: (engine, id) => this.deleteImageConnection(engine, id),
-            drawReady: () => this.drawReady(), drawMissing: () => this.drawMissing(), paidPrompt: () => this.paidPrompt(), setPixaiRef: ref => this.setPixaiRef(clone(ref)), getPixaiRef: () => this.getPixaiRef(), comfyCatalog: url => this.comfyCatalog(url), comfyClips: options => this.comfyClips(options), comfyWorkflows: () => this.comfyWorkflows(), comfyWorkflow: name => this.comfyWorkflow(name),
+            drawReady: () => this.drawReady(), drawMissing: () => this.drawMissing(), paidPrompt: () => this.paidPrompt(), setPixaiRef: ref => this.setPixaiRef(clone(ref)), getPixaiRef: () => this.getPixaiRef(), addPixaiRef: ref => this.addPixaiRef(clone(ref)), removePixaiRef: index => this.removePixaiRef(index), getPixaiRefs: () => this.getPixaiRefs(), comfyCatalog: url => this.comfyCatalog(url), comfyClips: options => this.comfyClips(options), comfyWorkflows: () => this.comfyWorkflows(), comfyWorkflow: name => this.comfyWorkflow(name),
             saveComfyWorkflow: patch => this.saveComfyWorkflow(patch), selectComfyWorkflow: id => this.selectComfyWorkflow(id), deleteComfyWorkflow: id => this.deleteComfyWorkflow(id),
             comfyLoraInfo: () => this.comfyLoraInfo(), editComfyLoras: change => this.editComfyLoras(clone(change || {})), restoreComfyWorkflow: () => this.restoreComfyWorkflow(),
             comfyLoras: options => this.comfyLoras(options),

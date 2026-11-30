@@ -438,8 +438,10 @@ export function drawApp(ctx) {
     const still = state().pixai.mode === 'still';
     const modelRow = models.length || still ? `<div class="px-cell px-wide"><small>模型${help(still ? '静止模式不由插件换模型：请在 PixAI 网页上自己选，这里显示网页现在用的是哪个。' : '点一下会去切 PixAI 网页：换模型，并按这个模型的设定带上或去掉 LoRA / Recipe。要等十几秒到半分钟，期间按钮灰着。')}</small><b>${esc(i.model?.name || '读不到网页上的模型')}</b><em>${esc([...(i.model?.recipes || []).map(x => 'Recipe ' + x), ...(i.model?.loras || []).map(x => 'LoRA ' + x)].join(' · '))}</em>${still ? '' : `<div class="size-chips px-pick">${models.map(m => `<button type="button" data-action="pixai-model" data-value="${esc(m.id)}" aria-pressed="${m.id === curModel}"${pick ? ' disabled' : ''}>${esc(m.name)}</button>`).join('')}</div>`}</div>` : '';
     const webRef = still && i.hasRef === true, miao = still || (state().pixai.mode === 'direct' && /miaomiao/i.test(i.model?.name || '')), pref = api.getPixaiRef(), strength = still && Number.isFinite(i.refStrength) ? i.refStrength : state().pixai.refStrength;
+    const t3 = state().pixai.mode === 'direct' && (/^Tsubaki\.3( Flash)?$/i.test(i.model?.name || '') || /^tsubaki3(flash)?$/i.test(i.model?.id || '')), t3refs = api.getPixaiRefs();
+    const t3Row = t3 ? `<div class="px-cell px-wide"><small>参考图（最多 3 张）${help('Tsubaki.3 / Tsubaki.3 Flash：参考图在 PixAI 网页的提示词框里，最多 3 张。出图时插件会把这里选的图传到网页提示词框；不选就会清掉网页上之前传的。图只在这次打开期间记着，刷新后要重新选。')}</small><div class="px-ref">${t3refs.map((x, n) => `<span style="position:relative;display:inline-block"><img src="${esc(x.preview)}" alt="参考图 ${n + 1}" draggable="false">${btn('pixai-ref-del', '×', 'chip-button', `data-index="${n}" aria-label="移除参考图 ${n + 1}"`)}</span>`).join('')}</div>${t3refs.length < 3 ? `<div class="actions">${btn('pixai-ref-add', icon('import') + '加一张参考图', 'secondary')}</div>` : ''}</div>` : '';
     const noRef = !!(i.panel && i.panel.ref && i.panel.ref.supported === false) && !pref && !webRef; // 网页「設定」页里没有「底圖」= 这个模型不支持参考图
-    const refRow = miao && !noRef ? `<div class="px-cell px-wide"><small>参考图${help(still ? '选好图就会传到 PixAI 网页，能不能用由网页上的模型决定：不支持的模型，网页会自动切到支持的模型，或把图移除，这里都以网页为准。Strength 越低越像参考图，越高越自由发挥。图只在这次打开期间记着，刷新后要重新选。' : 'MiaoMiao 专有：选一张图当底图，PixAI 网页会上传它并按 Strength 参考：Strength 越低越像参考图，越高越自由发挥。图只在这次打开期间记着，刷新后要重新选。')}</small>${pref || webRef ? `<div class="px-ref">${pref ? `<img src="${esc(pref.preview)}" alt="参考图" draggable="false">` : ''}<div class="px-ref-r"><label class="tpl-lora-head"><span>${pref ? 'Strength' : '网页上已有参考图 · Strength'}</span><output>${Number(strength).toFixed(2)}</output></label><input type="range" min="0" max="1" step="0.01" value="${strength}" data-pxref-strength><div class="actions">${btn('pixai-ref-pick', '换一张', 'chip-button')}${btn('pixai-ref-clear', '移除', 'chip-button')}</div></div></div>` : `<div class="actions">${btn('pixai-ref-pick', icon('import') + '选一张参考图', 'secondary')}</div>`}</div>` : '';
+    const refRow = t3Row || (miao && !noRef ? `<div class="px-cell px-wide"><small>参考图${help(still ? '选好图就会传到 PixAI 网页，能不能用由网页上的模型决定：不支持的模型，网页会自动切到支持的模型，或把图移除，这里都以网页为准。Strength 越低越像参考图，越高越自由发挥。图只在这次打开期间记着，刷新后要重新选。' : 'MiaoMiao 专有：选一张图当底图，PixAI 网页会上传它并按 Strength 参考：Strength 越低越像参考图，越高越自由发挥。图只在这次打开期间记着，刷新后要重新选。')}</small>${pref || webRef ? `<div class="px-ref">${pref ? `<img src="${esc(pref.preview)}" alt="参考图" draggable="false">` : ''}<div class="px-ref-r"><label class="tpl-lora-head"><span>${pref ? 'Strength' : '网页上已有参考图 · Strength'}</span><output>${Number(strength).toFixed(2)}</output></label><input type="range" min="0" max="1" step="0.01" value="${strength}" data-pxref-strength><div class="actions">${btn('pixai-ref-pick', '换一张', 'chip-button')}${btn('pixai-ref-clear', '移除', 'chip-button')}</div></div></div>` : `<div class="actions">${btn('pixai-ref-pick', icon('import') + '选一张参考图', 'secondary')}</div>`}</div>` : '');
     const perTask = Number.isInteger(i.count) ? i.count : null;
     const lines = [];
     if (state().pixai.mode === 'still') lines.push('<p class="hint" style="padding:0">静止模式：模型请在 PixAI 网页上自己选；比例、尺寸、横竖、张数和参考图在这里点就会去切网页，积分按网页当前设置算，改了就会跟着变。</p>', `<div class="px-history"><button type="button" class="chip-button" data-action="pixai-history"${pixaiHistoryBusy ? ' disabled' : ''}>${pixaiHistoryBusy ? '正在读取…' : '读取最近一条历史记录'}</button><small class="hint">读你在官方软件里最后一次用的模型、分辨率等参数，不用再开网页</small></div>`);
@@ -569,7 +571,7 @@ export function drawApp(ctx) {
     const vipTag = '<i class="px-vip">VIP</i>';
     const row = (label, control, note = '', vip = false) => `<div class="px-row"><span>${esc(label)}${vip ? vipTag : ''}${note ? `<small>${esc(note)}</small>` : ''}</span>${control}</div>`;
     const price = x => Number.isFinite(x) ? `+${pxNum(x)} 积分` : '';
-    const sw = (kind, name, on) => `<input class="switch" type="checkbox" aria-label="${esc(name)}" data-pxpanel="1" data-kind="${kind}" data-name="${esc(name)}"${on ? ' checked' : ''}${dis}>`;
+    const sw = (kind, name, on, off = false) => `<input class="switch" type="checkbox" aria-label="${esc(name)}" data-pxpanel="1" data-kind="${kind}" data-name="${esc(name)}"${on ? ' checked' : ''}${dis || (off ? ' disabled' : '')}>`;
     const groupName = g => ({'新增工具': '新增工具', '提示詞工具': '提示词工具', '提示词工具': '提示词工具'})[g] || '生成选项';
     const rows = [];
     rows.push(row('参考图', `<b>${p.ref?.supported ? '支持' : '不支持'}</b>`, p.ref?.supported && Number.isFinite(p.ref.max) ? `${p.ref.used ?? 0} / ${p.ref.max}` : ''));
@@ -584,13 +586,14 @@ export function drawApp(ctx) {
       const ctl = `<div class="px-speed${list.length ? '' : ' still'}"><span class="px-sp-x">${esc(mult)}</span><span class="px-sp-t"><span class="px-sp-a">${esc(cur.label || '')}${Number.isFinite(cur.extra) ? `<span class="px-sp-p">${esc(price(cur.extra))}</span>` : ''}</span>${cur.wait ? `<span class="px-sp-b">预估等待 ${esc(cur.wait)}</span>` : ''}</span>${pick}</div>`;
       rows.push(row('生成速度', ctl));
     }
+    if (p.assist && Array.isArray(p.assist.options) && p.assist.options.length) rows.push(row('提示詞助手 V2 模式', `<select data-pxpanel="1" data-kind="assist" data-name="提示詞助手V2模式" aria-label="提示詞助手 V2 模式"${dis}>${p.assist.options.map(o => `<option value="${esc(o)}"${o === p.assist.value ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>`, '勾选 V2 后网页上旧的提示詞助手会变灰不能选'));
     const tools = Array.isArray(p.tools) ? p.tools : [];
     let last = '';
     for (const g of ['', '新增工具', '提示詞工具']) {
       const list = tools.filter(t => (t.group || '') === g || (g === '提示詞工具' && t.group === '提示词工具'));
       if (!list.length) continue;
       if (groupName(g) !== last) { rows.push(`<div class="px-head">${esc(groupName(g))}</div>`); last = groupName(g); }
-      for (const t of list) rows.push(row(t.name, sw('tools', t.name, t.on), [price(t.extra) || (g === '新增工具' && !t.vip ? '免费' : ''), t.note && g !== '新增工具' ? t.note : ''].filter(Boolean).join(' · '), t.vip));
+      for (const t of list) rows.push(row(t.name, sw('tools', t.name, t.on, !!t.disabled), [price(t.extra) || (g === '新增工具' && !t.vip ? '免费' : ''), t.note && g !== '新增工具' ? t.note : ''].filter(Boolean).join(' · '), t.vip));
     }
     const adv = Array.isArray(p.advanced) ? p.advanced : [];
     if (adv.length) rows.push('<div class="px-head">进阶设置</div>');
@@ -826,6 +829,7 @@ export function drawApp(ctx) {
   v.on('change', '[data-pxpanel]', async el => {
     const kind = el.dataset.kind, raw = el.value;
     if (kind === 'speed') { await setPixaiPage({panel: {speed: raw}}); return; }
+    if (kind === 'assist') { await setPixaiPage({panel: {assist: raw}}); return; }
     if (el.type === 'checkbox') { await setPixaiPage({panel: {[kind === 'tools' ? 'tools' : 'advanced']: {[el.dataset.name]: el.checked}}}); return; }
     const value = kind === 'number' && raw.trim() !== '' ? Number(raw) : raw;
     const blankOk = /seed/i.test(el.dataset.name); // 种子留空 = 随机
@@ -951,6 +955,8 @@ export function drawApp(ctx) {
       case 'pixai-size': await setPixaiPage({size: el.dataset.value}); break;
       case 'pixai-swap': await setPixaiPage({swap: true}); break;
       case 'pixai-ref-pick': { const blob = await pickPicture(ctx, api, '选一张参考图'); if (!blob) break; try { const fit = await fitGptReference(ctx.win, blob, 1280); api.setPixaiRef({image: fit.image, preview: fit.preview}); if (state().pixai.mode === 'still') { render(); await setPixaiPage({ref: {image: fit.image, strength: state().pixai.refStrength}}); } } catch (error) { ctx.notify('读取图片失败：' + error.message, {error: true}); } render(); break; }
+      case 'pixai-ref-add': { const have = api.getPixaiRefs().length; if (have >= 3) break; const blob = await pickPicture(ctx, api, '选一张参考图'); if (!blob) break; try { const fit = await fitGptReference(ctx.win, blob, 1280); api.addPixaiRef({image: fit.image, preview: fit.preview}); } catch (error) { ctx.notify('读取图片失败：' + error.message, {error: true}); } render(); break; }
+      case 'pixai-ref-del': { api.removePixaiRef(Number(el.dataset.index)); render(); break; }
       case 'pixai-ref-clear': api.setPixaiRef(null); render(); if (state().pixai.mode === 'still') await setPixaiPage({clearRef: true}); break;
       case 'pixai-refresh': pixaiInfo = pixaiInfo ? {...pixaiInfo, syncing: true} : undefined; render(); await refreshPixai(15000, true); break;
       case 'gpt-quality': api.saveDraw({gpt: {quality: el.dataset.value}}); render(); break;
