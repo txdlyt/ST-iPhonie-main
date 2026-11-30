@@ -126,6 +126,12 @@ export class PixaiClient extends NovelAIClient {
 }
 
 /** The first of these that is a usable pixel size, as it is: the page's own resolution (720×1280) is not rounded to NovelAI's multiples of 64. */
+/** The size picked for PixAI, turned the way the picture asked (orient: 'portrait' | 'landscape'); as picked when it asked nothing. */
+export const orientedSize = (width, height, orient) => {
+  if (!(width > 0 && height > 0)) return {width, height};
+  const long = Math.max(width, height), short = Math.min(width, height);
+  return orient === 'portrait' ? {width: short, height: long} : orient === 'landscape' ? {width: long, height: short} : {width, height};
+};
 export const exactSize = (...values) => values.find(v => Number.isInteger(v) && v >= 64 && v <= 8192);
 
 /** {run, index, size} of one picture in a request for several, or null: what the bridge reads as one drawing of `size` pictures. */
@@ -150,7 +156,8 @@ export function pixaiRequest({prompt, negative = '', characters = [], params, ba
   // API mode: the size picked in the plugin's own PixAI settings is the size, whatever the caller's NovelAI-style params say
   // (automatic drawing and re-draws pass none, and would otherwise draw at the NovelAI size).
   const own = pixai?.mode === 'api' && pixai.api?.width && pixai.api?.height ? pixai.api : null;
-  const width = exactSize(own?.width, params?.width, p.width), height = exactSize(own?.height, params?.height, p.height);
+  const turned = own ? orientedSize(own.width, own.height, params?.orient) : null;
+  const width = exactSize(turned?.width, params?.width, p.width), height = exactSize(turned?.height, params?.height, p.height);
   const parameters = {width, height, seed, n_samples: 1, negative_prompt: unwanted, characters: people,
     // A picture that is alone in its request still says so: the bridge then draws one, not four.
     bridge_batch: normalizeBatch(batch) || {run: crypto.randomUUID(), index: 0, size: 1},

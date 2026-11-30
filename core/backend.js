@@ -63,7 +63,7 @@ import { createStorageBudget } from './storage-budget.js';
 import { DialoguePlayer } from './player.js';
 import { LocalLibrary, PHONE_APPS, PHONE_WALLPAPERS, PHONE_GLYPHS, PHONE_SKINS } from './library.js';
 import { makeThumb, makePreview, packPicture } from './thumbnail.js';
-import { PixaiClient, pixaiRequest, normalizeBatch, exactSize } from './pixai.js';
+import { PixaiClient, pixaiRequest, normalizeBatch, exactSize, orientedSize } from './pixai.js';
 import { NovelAIClient, normalizeDrawParams, relayUrl, FISH_PATHS, NAI_MODELS, NAI_MODEL_NAMES, NAI_SAMPLERS, NAI_SCHEDULES, buildImageRequest, ucPresets, qualityPresets, upscaleBody, isV5, referenceTitle, activeReferences, augmentBody, upscaleBy, UPSCALE_MAX, DIRECTOR_TOOLS } from './novelai.js';
 import { activeStyle, PIC_TAG_FORMAT, DEFAULT_DRAW_RULE, DRAW_COUNT_MAX, drawCast, defaultDraw, baibaiDrawPreset, normalizeVibeSettings, applyImageConnection, tavernPicture } from './draw.js';
 import { normalizeBubbleSet, normalizeBubbleSets, normalizeBubbleOf, BUBBLE_LIMITS } from './bubble-css.js';
@@ -1782,7 +1782,7 @@ export class TTSBackend {
             return { engine, params: { model: draw.gpt.model, width, height, seed: -1 }, clamped: false, free: draw.gpt.ask ? false : true, paid: true, guard: false, v5: false, usage: null, vibes: none, vibeAnlas: 0 };
         }
         // PixAI 反代: the size and seed ask NovelAI's parameters; the bridge draws on the user's own PixAI account (nothing to ask first).
-        if (engine === 'pixai') { const p = normalizeDrawParams({ ...draw.params, ...(params || {}) }); return { engine, params: { model: 'PixAI', width: exactSize(params?.width, draw.pixai.mode === 'api' ? draw.pixai.api.width : this.pixaiWeb?.width, p.width), height: exactSize(params?.height, draw.pixai.mode === 'api' ? draw.pixai.api.height : this.pixaiWeb?.height, p.height), seed: Number.isInteger(params?.seed) && params.seed >= 0 ? params.seed : -1 }, clamped: false, free: true, guard: false, v5: false, usage: null, vibes: none, vibeAnlas: 0 }; }
+        if (engine === 'pixai') { const p = normalizeDrawParams({ ...draw.params, ...(params || {}) }); return { engine, params: { model: 'PixAI', width: exactSize(...(draw.pixai.mode === 'api' && ['portrait', 'landscape'].includes(params?.orient) ? [orientedSize(draw.pixai.api.width, draw.pixai.api.height, params.orient).width] : []), params?.width, draw.pixai.mode === 'api' ? draw.pixai.api.width : this.pixaiWeb?.width, p.width), height: exactSize(...(draw.pixai.mode === 'api' && ['portrait', 'landscape'].includes(params?.orient) ? [orientedSize(draw.pixai.api.width, draw.pixai.api.height, params.orient).height] : []), params?.height, draw.pixai.mode === 'api' ? draw.pixai.api.height : this.pixaiWeb?.height, p.height), seed: Number.isInteger(params?.seed) && params.seed >= 0 ? params.seed : -1, ...(['portrait', 'landscape'].includes(params?.orient) ? { orient: params.orient } : {}) }, clamped: false, free: true, guard: false, v5: false, usage: null, vibes: none, vibeAnlas: 0 }; }
         const c = draw.comfy, size = comfySize(c, orientation || orientationOf(c.width, c.height));
         return { engine, params: { model: c.model, ...size, steps: c.steps, scale: c.scale, sampler: c.sampler, seed: Number.isInteger(params?.seed) && params.seed >= 0 ? params.seed : -1 }, clamped: false, free: true, guard: false, v5: false, usage: null, vibes: none, vibeAnlas: 0 };
     }

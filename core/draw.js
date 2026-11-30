@@ -1260,8 +1260,9 @@ function mergeTags(...lists) {
 export function sizeFor(params, size) {
   const s = String(size || '');
   const long = Math.max(params.width, params.height), short = Math.min(params.width, params.height);
-  if (/竖|portrait|vertical/i.test(s)) return {width: short, height: long};
-  if (/横|landscape|horizontal/i.test(s)) return {width: long, height: short};
+  // orient: only when the block said 竖 / 横 itself (PixAI 反代 turns its own size the way the block says; no word = its size as set).
+  if (/竖|portrait|vertical/i.test(s)) return {width: short, height: long, orient: 'portrait'};
+  if (/横|landscape|horizontal/i.test(s)) return {width: long, height: short, orient: 'landscape'};
   if (/方|square/i.test(s)) { const side = Math.max(64, Math.floor(Math.sqrt(params.width * params.height) / 64) * 64); return {width: side, height: side}; }
   return {width: params.width, height: params.height};
 }
