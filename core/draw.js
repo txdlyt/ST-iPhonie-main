@@ -922,11 +922,11 @@ export function hashText(value) {
 
 /** 姐姐、阿姨、护士… are how people are called or what they do, not who they are: never a name to register. */
 export const isAddressTerm = name => /^(?:[大小老]?(?:姐姐?|哥哥?|妹妹?|弟弟?|姨|阿姨|叔叔?|伯伯?|姑姑?|舅舅?|妈妈?|爸爸?|奶奶|爷爷|婆婆|公公|嫂子|姐夫)|(?:护士|医生|大夫|老师|老板|老板娘|店员|服务员|师傅|同学|女士|先生|小姐|美女|帅哥|姑娘|大妈|大爷|路人|陌生人|她|他)(?:们)?)$/.test(String(name || '').trim());
-const FIELDS = {画幅: 'size', 尺寸: 'size', 场景: 'tags', 基础: 'tags', 描述: 'nl', 角色: 'cast', 人物: 'cast', 主角: 'primary', 新外貌: 'register', 登记: 'register', 思路: 'thought', 位置: 'at', 负面: 'negative', 原样: 'whole', 服装: 'outfitLine'};
+const FIELDS = {去掉: 'dropLook', 画幅: 'size', 尺寸: 'size', 场景: 'tags', 基础: 'tags', 描述: 'nl', 角色: 'cast', 人物: 'cast', 主角: 'primary', 新外貌: 'register', 登记: 'register', 思路: 'thought', 位置: 'at', 负面: 'negative', 原样: 'whole', 服装: 'outfitLine'};
 const split = value => value.split(/[|｜]/).map(x => x.trim());
 /** Reads a block body; null when it has none of the field lines (an older one-line tag). */
 export function parseBlock(body) {
-  const spec = {size: '', tags: '', nl: '', negative: '', whole: false, cast: [], register: []};
+  const spec = {size: '', tags: '', nl: '', negative: '', whole: false, cast: [], register: [], drops: [], outfitNames: []};
   let found = false, list = '';
   for (const raw of String(body).split(/\r?\n/)) {
     // 「- 」「1. 」 in front of a line, 「角色1」「角色 2」 as its name.
@@ -963,7 +963,9 @@ export function parseBlock(body) {
     // 原样：是 — the tags already hold everyone's looks (柏宝绘 blocks without 角色 lines): the phone adds none of its own.
     else if (key === 'whole') spec.whole = /^(?:是|true|yes|1)/i.test(value);
     // 服装：名字｜衣服 tag — who changed clothes: kept in the chat's 当前服装 (readOutfits), not part of the picture's own fields.
-    else if (key === 'outfitLine') { /* read by readOutfits */ }
+    else if (key === 'outfitLine') { const who = split(value)[0]; if (who) spec.outfitNames.push(who); /* the clothes themselves: read by readOutfits */ }
+    // 去掉：名字｜外貌里要去掉的 tag（衣服换了）
+    else if (key === 'dropLook') { const [name, ...rest] = split(value), tags = rest.filter(Boolean).join(', '); if (name && tags) spec.drops.push({name, tags}); }
     else if (key !== 'at') spec[key] = spec[key] ? spec[key] + ', ' + value : value;
   }
   return found ? spec : null;
@@ -1272,8 +1274,8 @@ export function sizeFor(params, size) {
  * (fixed appearance from the 角色 App or the block's 新外貌 line, then this picture's tags and sentence).
  * names: the people in the picture. text: the message, used by older one-line tags that name nobody we know.
  */
-export function pictureInputs(settings, tag, text = '', {wardrobeTags = null} = {}) {
-  const spec = tag.spec, out = spec?.whole && !spec.cast.length ? wholeInputs(settings, spec) : pictureInputsOf(settings, tag, text, wardrobeTags);
+export function pictureInputs(settings, tag, text = '', {wardrobeTags = null, outfitNow = []} = {}) {
+  const spec = tag.spec, out = spec?.whole && !spec.cast.length ? wholeInputs(settings, spec) : pictureInputsOf(settings, tag, text, wardrobeTags, outfitNow);
   // The block's own 负面 line (柏宝绘 writes one for each picture) joins the 画风's negative.
   if (spec?.negative) out.negative = mergeTags(out.negative, spec.negative);
   return out;
@@ -1285,11 +1287,14 @@ function wholeInputs(settings, spec) {
   const head = [style.artist, style.positive].map(x => (x || '').trim()).filter(Boolean);
   return {prompt: [...head, spec.tags, spec.nl].filter(Boolean).join(', '), negative: style.negative.trim(), characters: [], names: [], params};
 }
-function pictureInputsOf(settings, tag, text = '', wardrobeTags = null) {
+function pictureInputsOf(settings, tag, text = '', wardrobeTags = null, outfitNow = []) {
   const draw = settings.draw, style = activeStyle(draw), spec = tag.spec;
   const sized = {...draw.params, ...sizeFor(draw.params, spec?.size)};
   const params = draw.guard ? guardParams(sized) : sized;
   const head = [style.artist, style.positive].map(x => (x || '').trim()).filter(Boolean);
+  // 固定着装 (a role's own field): worn when nothing says what this person has on right now; the chat's 当前服装, this block's 服装 line or the 衣柜 take its place.
+  const hasNow = (name, role) => (Array.isArray(outfitNow) ? outfitNow : []).some(o => o?.outfit && sameName(o.name, name)) || (spec?.outfitNames || []).some(n => sameName(n, name));
+  const fixedWear = (name, role, worn) => !naturalLooks(settings) && !worn && role?.outfitFixed?.trim() && !hasNow(name, role) ? role.outfitFixed.trim() : '';
   const noHumans = words => /(?:^|,)\s*no humans\s*(?:,|$)/i.test(String(words || ''));
   const outfitFor = (name, role) => {
     if (!wardrobeTags || typeof wardrobeTags !== 'object') return '';
@@ -1304,7 +1309,7 @@ function pictureInputsOf(settings, tag, text = '', wardrobeTags = null) {
     return {prompt: [...head, tag.prompt].join(', '), negative: style.negative.trim(),
       characters: roles.map(r => {
         const worn = skipOutfit ? '' : outfitFor(r.name, r), base = lookOf(settings, r);
-        return {prompt: worn ? mergeTags(base, worn) : base, negative: fixedNegative(r, roles.length > 1), position: -1};
+        return {prompt: mergeTags(base, worn || fixedWear(r.name, r, worn)), negative: fixedNegative(r, roles.length > 1), position: -1};
       }), names: roles.map(r => r.name), params, ...withRefs(roles)};
   }
   const roles = drawable(settings), skipOutfit = noHumans(spec.tags);
@@ -1315,7 +1320,7 @@ function pictureInputsOf(settings, tag, text = '', wardrobeTags = null) {
     if (seen.length) return {prompt: [...head, sceneTags(spec.tags, seen.length), spec.nl].filter(Boolean).join(', '), negative: style.negative.trim(),
       characters: seen.map(r => {
         const worn = skipOutfit ? '' : outfitFor(r.name, r), base = soloTags(lookOf(settings, r));
-        return {prompt: worn ? mergeTags(base, worn) : base, negative: fixedNegative(r, seen.length > 1), position: -1};
+        return {prompt: mergeTags(base, worn || fixedWear(r.name, r, worn)), negative: fixedNegative(r, seen.length > 1), position: -1};
       }), names: seen.map(r => r.name), params, ...withRefs(seen)};
   }
   const many = spec.cast.length > 1, taken = new Set();
@@ -1334,9 +1339,12 @@ function pictureInputsOf(settings, tag, text = '', wardrobeTags = null) {
   const characters = spec.cast.map(c => {
     const role = roleNamed(roles, c.name), fixed = (role && lookOf(settings, role)) || registeredLook(settings, spec.register.find(x => sameName(x.name, c.name)));
     const worn = skipOutfit ? '' : outfitFor(c.name, role || roleNamed(settings.routes, c.name));
+    // 去掉：名字｜tag — the planner says which of this role's 外貌 tags (its clothes) no longer fit what the story has them wear: exactly those are left out.
+    const gone = new Set((spec.drops || []).filter(d => sameName(d.name, c.name)).flatMap(d => d.tags.split(',')).map(t => t.trim().toLowerCase()).filter(Boolean));
+    const kept = gone.size ? String(fixed || '').split(',').map(t => t.trim()).filter(t => t && !gone.has(t.toLowerCase())).join(', ') : fixed;
     // 固定负面 first (a role can have one with no 外貌 yet), then what this picture asks. Gender and count tags would hit the others.
     const unwanted = mergeTags((role || roleNamed(settings.routes, c.name))?.negative, c.negative);
-    return {prompt: [mergeTags(soloTags(fixed), worn, c.tags), c.nl].filter(Boolean).join(', '), negative: many ? mergeTags(withoutPeopleTags(unwanted), 'fused bodies') : unwanted, position: place(c.position)};
+    return {prompt: [mergeTags(soloTags(kept), worn || fixedWear(c.name, role || roleNamed(settings.routes, c.name), worn), c.tags), c.nl].filter(Boolean).join(', '), negative: many ? mergeTags(withoutPeopleTags(unwanted), 'fused bodies') : unwanted, position: place(c.position)};
   });
   // A role with a 参考图 and no 外貌 yet is still found for it.
   const everyone = settings.routes.filter(r => !isPlaceholderRole(r.name));

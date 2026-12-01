@@ -38,7 +38,7 @@ const versionsOf = record => !record ? [] : Array.isArray(record.versions) ? rec
 let viewerLoad = null;
 const viewerCode = () => viewerLoad ||= import('./image-viewer.js').catch(error => { viewerLoad = null; throw error; });
 export function createPictureHost({context, redrawMessage = (id, message) => context().updateMessageBlock?.(id, message), settings, backend, marker, scheduleRender, openDraw, notice, voice = null, phone = null, speakers = () => [], voiced: lined = () => {}, outfitChanged = () => {}, wardrobeTags = () => null}) {
-  const inputsFor = (s, tag, text = '') => pictureInputs(s, tag, text, {wardrobeTags: wardrobeTags?.()});
+  const inputsFor = (s, tag, text = '') => pictureInputs(s, tag, text, {wardrobeTags: wardrobeTags?.(), outfitNow: outfitsList()});
   const jobs = new Map(); // queue key -> {state: 'generating'|'error', message}
   const folds = new Map(); // `${id}:${hash}` -> true/false, this session's fold choice per picture
   const bars = new Set(); // `${id}:${hash}` of the pictures whose button bar (收起 / 重画) is showing; a tap outside the picture hides it

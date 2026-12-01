@@ -84,6 +84,8 @@ export interface Route {
     bindings: Partial<Record<Engine, VoiceBinding>>;
     /** Fixed appearance tags added when this character appears in a picture. */
     appearance?: string;
+    /** 固定着装: English tags worn when nothing says what this person has on right now (the chat's 当前服装, a 服装 line, the 衣柜). */
+    outfitFixed?: string;
     /** 固定负面: tags kept away from this character in every picture. */
     negative?: string;
     /** 参考图: what GPT draws this character from, two tavern files; changed only by setRoleRef / clearRoleRef. */

@@ -624,6 +624,8 @@ export class TTSBackend {
         if (typeof route.persona === 'string') { route.persona = route.persona.slice(0, 4000); if (!route.persona.trim()) delete route.persona; } else delete route.persona;
         // 固定负面: the tags kept away from this person in every picture.
         if (typeof route.negative === 'string') { route.negative = route.negative.slice(0, 1000); if (!route.negative.trim()) delete route.negative; } else delete route.negative;
+        // 固定着装: what this person wears when nothing says otherwise (the 外貌 tags are then only looks).
+        if (typeof route.outfitFixed === 'string') { route.outfitFixed = route.outfitFixed.slice(0, 600); if (!route.outfitFixed.trim()) delete route.outfitFixed; } else delete route.outfitFixed;
         // 不分组, picked: it stays out of the group of its card too.
         if (route.group) delete route.loose; else { delete route.group; if (value.group === '') route.loose = true; }
         // A new role belongs to the card it was made in (分区), and goes in that card's group unless it was given one
@@ -726,7 +728,7 @@ export class TTSBackend {
         if (list.length < 2) throw Error('至少选两个角色才能合并');
         const keep = list.find(r => r.voice) || list[0], others = list.filter(r => r !== keep);
         keep.aliases = cleanAliases([...(keep.aliases || []), ...others.flatMap(r => [r.name, ...(r.aliases || [])])], keep.name);
-        for (const key of ['appearance', 'appearanceNl', 'negative', 'persona']) if (!keep[key]?.trim()) { const from = others.find(r => r[key]?.trim()); if (from) keep[key] = from[key]; }
+        for (const key of ['appearance', 'appearanceNl', 'outfitFixed', 'negative', 'persona']) if (!keep[key]?.trim()) { const from = others.find(r => r[key]?.trim()); if (from) keep[key] = from[key]; }
         if (!keep.ref) { const from = others.find(r => r.ref); if (from) keep.ref = from.ref; }
         const refs = others.map(r => r.ref);
         keep.bindings = Object.assign({}, ...others.map(r => r.bindings), keep.bindings);
