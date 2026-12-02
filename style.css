@@ -299,19 +299,3 @@
 
 #chat#chat#chat [data-sttts-pic] img:not([data-ok]){min-height:200px!important;background:color-mix(in srgb,var(--sttts-body) 8%,transparent)}
 
-/* 柏宝绘-style picture controls: ⋯ button + round buttons, ◀ n/m ▶ pager, prompt box */
-#chat#chat#chat .sttts-pic-actions{position:absolute!important;top:8px;right:8px;z-index:3;display:flex!important;flex-direction:row-reverse;align-items:flex-start;gap:6px;max-width:calc(100% - 16px)}
-#chat#chat#chat .sttts-fab{all:unset;box-sizing:border-box!important;display:inline-flex!important;align-items:center;justify-content:center;width:30px!important;height:30px!important;min-width:30px!important;padding:0!important;border:0!important;border-radius:999px!important;background:rgba(0,0,0,.55)!important;-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px);color:rgba(255,255,255,.92)!important;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
-#chat#chat#chat .sttts-fab:hover{background:rgba(0,0,0,.72)!important;color:#fff!important}
-#chat#chat#chat .sttts-fab-danger:hover{background:#c0392b!important}
-#chat#chat#chat .sttts-fab-on{background:var(--sttts-quote)!important;color:#fff!important}
-#chat .sttts-fab svg{width:15px;height:15px;display:block}
-#chat .sttts-pic-more{opacity:.65}
-#chat .sttts-pic-body:hover .sttts-pic-more,#chat .sttts-pic-actions[data-open="1"] .sttts-pic-more{opacity:1}
-#chat .sttts-pic-menu{display:none;flex-wrap:wrap;justify-content:flex-end;gap:6px}
-#chat .sttts-pic-actions[data-open="1"] .sttts-pic-menu{display:flex}
-@media (hover:hover){#chat .sttts-pic-actions:hover .sttts-pic-menu{display:flex}}
-#chat .sttts-pic-prompt-box{display:none;position:relative;margin-top:6px}
-#chat .sttts-pic-prompt-box[data-open="1"]{display:block}
-#chat .sttts-pic-prompt{display:block;padding:9px 40px 9px 10px;border-radius:8px;background:color-mix(in srgb,var(--sttts-body) 8%,transparent);color:var(--sttts-body);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;line-height:1.65;white-space:pre-wrap;word-break:break-word;-webkit-user-select:text;user-select:text;max-height:220px;overflow-y:auto}
-#chat#chat#chat .sttts-pic-copy{all:unset;box-sizing:border-box;position:absolute;top:4px;right:4px;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border:1px solid color-mix(in srgb,var(--sttts-body) 22%,transparent);border-radius:999px;background:color-mix(in srgb,var(--sttts-body) 10%,#fff);color:var(--sttts-body);cursor:pointer}
