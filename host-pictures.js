@@ -41,7 +41,8 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   const inputsFor = (s, tag, text = '') => pictureInputs(s, tag, text, {wardrobeTags: wardrobeTags?.(), outfitNow: outfitsList()});
   const jobs = new Map(); // queue key -> {state: 'generating'|'error', message}
   const folds = new Map(); // `${id}:${hash}` -> true/false, this session's fold choice per picture
-  const bars = new Set(); // `${id}:${hash}` of the pictures whose button bar (收起 / 重画) is showing; a tap outside the picture hides it
+  const menus = new Set(); // `${id}:${hash}` of the pictures whose ⋯ menu is open (柏宝绘 style)
+  const prompts = new Set(); // `${id}:${hash}` of the pictures whose prompt box is open
 
   const stored = (message, hash) => message?.extra?.sttts_pics?.[hash] || null;
   /** The version on screen, with its position: {…version, index, count}; null when there is none. */
@@ -625,9 +626,22 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   }
 
   function frame(inner) { return `<span class="sttts-pic-frame">${inner}</span>`; }
-  // The button bar of an open picture. Showing or hiding it only adds or removes this element: the <img> is not made again,
-  // so the picture does not blink (a new <img> is blank until the browser has decoded the whole file again).
-  const BAR_HTML = '<span class="sttts-pic-ctl sttts-pic-ctl-on"><button type="button" class="sttts-pic-btn" data-sttts-pic-action="fold">收起</button><span class="sttts-pic-grp"><button type="button" class="sttts-pic-btn" data-sttts-pic-action="gen">生成图片</button><button type="button" class="sttts-pic-btn" data-sttts-pic-action="redo">刷新重绘</button></span></span>';
+  // 柏宝绘's picture controls: a ⋯ button on the picture opens a row of round buttons; versions page with ◀ n/m ▶.
+  // Opening the menu or the prompt box only flips an attribute, so the <img> is never made again and does not blink.
+  const ICON = {
+    more: '<circle cx="12" cy="5.5" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="18.5" r="1.5" fill="currentColor" stroke="none"/>',
+    fold: '<path d="M6 9.5 12 15.5 18 9.5"/>',
+    redo: '<path d="M20 11a8 8 0 0 0-14-4.5L4 8M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14 4.5L20 16M20 20v-4h-4"/>',
+    download: '<path d="M12 4v11"/><path d="M8 11l4 4 4-4"/><path d="M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/>',
+    delete: '<path d="M4 6.5h16M9.5 6.5v-2h5v2M6.5 6.5l.9 13h9.2l.9-13"/>',
+    edit: '<path d="M4.5 19.5h4L19 9 15 5 4.5 15.5z"/><path d="M13 7 17 11"/>',
+    text: '<path d="M5 6.5h14M5 10.5h14M5 14.5h9M5 18.5h6"/>',
+    copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="1.5"/><path d="M15.5 8.5v-3a1 1 0 0 0-1-1h-9a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h3"/>'
+  };
+  const svg = (name, size = 15) => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[name]}</svg>`;
+  const fab = (action, name, title, extra = '') => `<button type="button" class="sttts-fab${extra}" data-sttts-pic-action="${action}" title="${title}" aria-label="${title}">${svg(name)}</button>`;
+  const controlsHtml = (key, pic, tag) => `<span class="sttts-pic-actions" data-open="${menus.has(key) ? 1 : ''}">${fab('menu', 'more', '更多操作', ' sttts-pic-more')}<span class="sttts-pic-menu">${fab('fold', 'fold', '折叠图片')}${fab('redo', 'redo', '重绘')}${fab('download', 'download', '下载这张图')}${fab('delete', 'delete', '删除这张图', ' sttts-fab-danger')}${fab('rewrite', 'edit', '编辑提示词')}${fab('prompt', 'text', '查看提示词', prompts.has(key) ? ' sttts-fab-on' : '')}</span></span>`;
+  const promptHtml = (key, tag) => `<span class="sttts-pic-prompt-box" data-open="${prompts.has(key) ? 1 : ''}"><button type="button" class="sttts-pic-copy" data-sttts-pic-action="copyprompt" title="复制提示词" aria-label="复制提示词">${svg('copy', 14)}</button><span class="sttts-pic-prompt">${esc(tag.prompt)}</span></span>`;
   const paidButtons = new WeakMap();
   // (fork) A lazy <img> with no height yet is a 0px line: the block collapses (buttons gone) and some browsers never start loading an image that takes no room.
   // Until a picture has loaded it keeps a placeholder height (style.css, img:not([data-ok])).
@@ -641,7 +655,8 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   }
   function fill(el, id, message, tag) {
     const record = stored(message, tag.hash), pic = shown(message, tag.hash), key = jobKey(id, tag), job = jobs.get(key);
-    const s = settings(), folded = folds.get(id + ':' + tag.hash) ?? s.draw.fold, bar = bars.has(id + ':' + tag.hash);
+    const s = settings(), folded = folds.get(id + ':' + tag.hash) ?? s.draw.fold;
+    const mkey = id + ':' + tag.hash;
     const state = job?.state || (pic ? 'done' : record?.removed ? 'removed' : 'idle');
     const waiting = state === 'generating' ? queueText(key) : '';
     const inputs = state === 'idle' && s.draw.enabled && backend.drawReady() ? inputsFor(s,tag,message.mes) : null;
@@ -651,16 +666,14 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const paidSource = state === 'idle' && s.draw.enabled && s.draw.mode !== 'manual' && s.draw.auto && backend.drawReady() &&
       (s.draw.engine === 'gpt' || quote?.free === false || quote?.free === null) ? storyDrawSource(s.draw) : '';
     const refNote = plan.pending ? '正在读取角色参考图' : quote?.referenceAnlas ? `${plan.name} · 参考图额外 +${quote.referenceAnlas} Anlas` : '';
-    const signature = JSON.stringify([refNote, paidSource, state, pic?.url, pic?.count, folded, bar, waiting, job?.message, reason]);
+    const signature = JSON.stringify([refNote, paidSource, state, pic?.url, pic?.count, folded, waiting, job?.message, reason]);
     if (el.dataset.stttsRendered === signature) return;
     el.dataset.stttsRendered = signature;
     el.dataset.state = state;
     el.toggleAttribute('data-folded', state === 'done' && folded);
     const open = state === 'done' && !folded, shownImg = open ? el.querySelector('.sttts-pic-card[data-collapsed="false"] .sttts-pic-zoom img') : null;
     if (open && shownImg && el.stttsOpen === pic.url + '|' + pic.count) {
-      // Same picture, still open: only the bar changed.
-      const card = el.querySelector('.sttts-pic-card'), ctl = card.querySelector(':scope > .sttts-pic-ctl');
-      if (bar && !ctl) card.insertAdjacentHTML('afterbegin', BAR_HTML); else if (!bar && ctl) ctl.remove();
+      // Same picture, still open: nothing to draw again.
       return;
     }
     el.stttsOpen = '';
@@ -668,7 +681,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       // The 砂糖生图 card, folded: only its bar, with one button that says what it is (the plugin's own words).
       el.innerHTML = `<span class="sttts-pic-card" data-collapsed="true"><span class="sttts-pic-ctl"><button type="button" class="sttts-pic-btn" data-sttts-pic-action="unfold" aria-label="展开图片"><span class="sttts-pic-fold-mark" aria-hidden="true">▸</span>图片已收起${pic.count > 1 ? ` · ${pic.count} 个版本` : ''} · 点一下展开</button></span></span>`;
     } else if (state === 'done') {
-      el.innerHTML = `<span class="sttts-pic-card" data-collapsed="false">${bar ? BAR_HTML : ''}<span class="sttts-pic-body"><button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下放大查看${pic.count > 1 ? `（${pic.count} 个版本）` : ''}、参数和操作"><img src="${esc(pic.preview || pic.url)}" alt="${esc(tag.prompt)}" loading="lazy" decoding="async"></button></span></span>`;
+      el.innerHTML = `<span class="sttts-pic-card" data-collapsed="false"><span class="sttts-pic-body"><button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下放大查看${pic.count > 1 ? `（${pic.count} 个版本）` : ''}、参数和操作"><img src="${esc(pic.preview || pic.url)}" alt="${esc(tag.prompt)}" loading="lazy" decoding="async"></button>${controlsHtml(mkey, pic, tag)}</span>${promptHtml(mkey, tag)}</span>`;
       // Folding and opening again brings back the same <img> (already decoded) instead of a new one.
       const fresh = el.querySelector('.sttts-pic-zoom img'), kept = el.stttsImg;
       if (kept && kept.getAttribute('src') === (pic.preview || pic.url) && kept.complete && kept.naturalWidth) fresh.replaceWith(kept); else el.stttsImg = fresh;
@@ -711,13 +724,6 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
 
   /** Handles clicks inside picture blocks. Returns true when the click was ours. */
   function click(event) {
-    // The button bar goes away only when the tap is outside the picture it belongs to.
-    if (bars.size) {
-      const inside = event.target?.closest?.('[data-sttts-pic]'), mine = inside && inside.dataset.stttsToken === marker ? Number(inside.closest('.mes[mesid]')?.getAttribute('mesid')) + ':' + inside.dataset.stttsHash : null;
-      let hidden = false;
-      for (const key of [...bars]) if (key !== mine) { bars.delete(key); hidden = true; }
-      if (hidden) scheduleRender();
-    }
     const button = event.target.closest('[data-sttts-pic-action]');
     const box = button?.closest('[data-sttts-pic]');
     if (!box || box.dataset.stttsToken !== marker) return false;
@@ -726,17 +732,20 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const tag = message && parsePictures(message.mes).find(t => t.hash === box.dataset.stttsHash);
     if (!tag) return true;
     if (button.dataset.stttsPicAction === 'tap') tap(id, message, tag, button);
-    else act(button.dataset.stttsPicAction, id, message, tag, button);
+    else if (button.dataset.stttsPicAction === 'menu') { const key = id + ':' + tag.hash, on = !menus.has(key); if (on) menus.add(key); else menus.delete(key); button.closest('.sttts-pic-actions')?.setAttribute('data-open', on ? '1' : ''); }
+    else if (button.dataset.stttsPicAction === 'prompt') { const key = id + ':' + tag.hash, on = !prompts.has(key); if (on) prompts.add(key); else prompts.delete(key); menus.delete(key); box.querySelector('.sttts-pic-prompt-box')?.setAttribute('data-open', on ? '1' : ''); button.classList.toggle('sttts-fab-on', on); box.querySelector('.sttts-pic-actions')?.setAttribute('data-open', ''); }
+    else { if (['fold', 'redo', 'download', 'delete', 'rewrite'].includes(button.dataset.stttsPicAction)) box.querySelector('.sttts-pic-actions')?.setAttribute('data-open', ''); act(button.dataset.stttsPicAction, id, message, tag, button); }
     return true;
   }
   /** A tap on a picture opens the viewer at once (as in 柏宝绘); the viewer carries the actions. */
   function tap(id, message, tag, source) {
     act('zoom', id, message, tag, source.closest('[data-sttts-pic]')?.querySelector('img') ? source : null);
   }
+  const downloadPick = list => i => ({source: list[i].url, name: [(list[i].characters || []).join('、') || context()?.name2 || 'ST-iPhonie', list[i].seed].filter(v => v !== undefined && v !== '').join('_')});
   function act(action, id, message, tag, source = null) {
     const pic = shown(message, tag.hash);
     if (action === 'draw' || action === 'redo') {
-      bars.delete(id + ':' + tag.hash);
+      menus.delete(id + ':' + tag.hash);
       const approval = paidButtons.get(source), paidSource = approval?.source;
       if (settings().draw.mode !== 'manual' && paidSource && paidSource === storyDrawSource(settings().draw) &&
           approval.plan === storyReferences(message, tag, inputsFor(settings(), tag, message.mes))) {
@@ -748,8 +757,17 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     }
     if (action === 'cancel') backend.drawQueue?.cancel?.(jobKey(id, tag));
     if (action === 'open') openDraw({...inputsFor(settings(), tag, message.mes), tag: tag.prompt, seed: pic?.seed});
-    if (action === 'fold' || action === 'unfold') { const key = id + ':' + tag.hash; folds.set(key, action === 'fold'); if (action === 'unfold') bars.add(key); else bars.delete(key); scheduleRender(); }
-    if (action === 'bar') { bars.add(id + ':' + tag.hash); scheduleRender(); }
+    if (action === 'fold' || action === 'unfold') { const key = id + ':' + tag.hash; folds.set(key, action === 'fold'); menus.delete(key); scheduleRender(); }
+    if (action === 'download' && pic) {
+      menus.delete(id + ':' + tag.hash);
+      const list = versionsOf(stored(message, tag.hash));
+      downloadAction(document, downloadPick(list), notice).run(pic.index);
+    }
+    if (action === 'rewrite') { menus.delete(id + ':' + tag.hash); rewrite(id, tag).catch(error => notice(error.message)); }
+    if (action === 'copyprompt') {
+      const text = tag.prompt;
+      Promise.resolve().then(() => navigator.clipboard.writeText(text)).then(() => notice('已复制提示词'), () => notice('复制失败：这个页面不允许写剪贴板'));
+    }
     if ((action === 'prev' || action === 'next') && pic) {
       keep(message, tag.hash, versionsOf(stored(message, tag.hash)), pic.index + (action === 'next' ? 1 : -1));
       saveSoon();
@@ -764,7 +782,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         gallery: {items: list.map(v => ({src: v.url, alt: tag.prompt, info: pictureInfo(v, tag)})), index: pic.index, onIndex: pick},
         actions: [
           {label: i => list[i].photoId && hearts.has(list[i].photoId) ? '♥ 已收藏' : '♡ 收藏', run: i => toggleHeart(message, tag, list, i).then(() => false, error => { notice(error.message); return false; })},
-          downloadAction(document, i => ({source: list[i].url, name: [(list[i].characters || []).join('、') || context()?.name2 || 'ST-iPhonie', list[i].seed].filter(v => v !== undefined && v !== '').join('_')}), notice),
+          downloadAction(document, downloadPick(list), notice),
           {label: '重画', run: () => act('redo', id, message, tag)},
           {label: '改提示词再画', run: () => rewrite(id, tag).then(ok => ok ? undefined : false, error => { notice(error.message); return false; })},
           {label: '在绘图中打开', run: () => act('open', id, message, tag)},
