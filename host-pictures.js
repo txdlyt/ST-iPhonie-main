@@ -668,7 +668,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       // The 砂糖生图 card, folded: only its bar, with one button that says what it is (the plugin's own words).
       el.innerHTML = `<span class="sttts-pic-card" data-collapsed="true"><span class="sttts-pic-ctl"><button type="button" class="sttts-pic-btn" data-sttts-pic-action="unfold" aria-label="展开图片"><span class="sttts-pic-fold-mark" aria-hidden="true">▸</span>图片已收起${pic.count > 1 ? ` · ${pic.count} 个版本` : ''} · 点一下展开</button></span></span>`;
     } else if (state === 'done') {
-      el.innerHTML = `<span class="sttts-pic-card" data-collapsed="false">${bar ? BAR_HTML : ''}<span class="sttts-pic-body"><button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下显示按钮，再点一下放大查看${pic.count > 1 ? `（${pic.count} 个版本）` : ''}、参数和操作"><img src="${esc(pic.preview || pic.url)}" alt="${esc(tag.prompt)}" loading="lazy" decoding="async"></button></span></span>`;
+      el.innerHTML = `<span class="sttts-pic-card" data-collapsed="false">${bar ? BAR_HTML : ''}<span class="sttts-pic-body"><button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下放大查看${pic.count > 1 ? `（${pic.count} 个版本）` : ''}、参数和操作"><img src="${esc(pic.preview || pic.url)}" alt="${esc(tag.prompt)}" loading="lazy" decoding="async"></button></span></span>`;
       // Folding and opening again brings back the same <img> (already decoded) instead of a new one.
       const fresh = el.querySelector('.sttts-pic-zoom img'), kept = el.stttsImg;
       if (kept && kept.getAttribute('src') === (pic.preview || pic.url) && kept.complete && kept.naturalWidth) fresh.replaceWith(kept); else el.stttsImg = fresh;
@@ -679,7 +679,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     } else if (state === 'generating') {
       // Redrawing keeps the current picture on screen with a small note over it.
       el.innerHTML = pic
-        ? frame(`<button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下显示按钮，再点一下放大查看"><img src="${esc(pic.preview || pic.url)}" alt="${esc(tag.prompt)}" loading="lazy" decoding="async"></button><span class="sttts-pic-note">${esc(waiting)}<button type="button" data-sttts-pic-action="cancel">取消</button></span>`)
+        ? frame(`<button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下放大查看"><img src="${esc(pic.preview || pic.url)}" alt="${esc(tag.prompt)}" loading="lazy" decoding="async"></button><span class="sttts-pic-note">${esc(waiting)}<button type="button" data-sttts-pic-action="cancel">取消</button></span>`)
         : frame(`<span class="sttts-pic-wait">${esc(waiting)}<br><button type="button" data-sttts-pic-action="cancel">取消</button></span>`);
     } else if (state === 'error') {
       const again = backend.pixaiRecoverable?.(key) && settings().draw.engine === 'pixai';
@@ -729,10 +729,9 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     else act(button.dataset.stttsPicAction, id, message, tag, button);
     return true;
   }
-  /** A tap on a picture shows its button bar at once; a tap while the bar is showing opens the viewer. There is no double tap to wait for. */
+  /** A tap on a picture opens the viewer at once (as in 柏宝绘); the viewer carries the actions. */
   function tap(id, message, tag, source) {
-    if (bars.has(id + ':' + tag.hash)) act('zoom', id, message, tag, source.closest('[data-sttts-pic]')?.querySelector('img') ? source : null);
-    else act('bar', id, message, tag);
+    act('zoom', id, message, tag, source.closest('[data-sttts-pic]')?.querySelector('img') ? source : null);
   }
   function act(action, id, message, tag, source = null) {
     const pic = shown(message, tag.hash);
