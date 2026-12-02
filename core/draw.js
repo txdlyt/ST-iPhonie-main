@@ -30,6 +30,10 @@ import {baibaiDrawPreset, baibaiMessages, baibaiBodies, baibaiOutfits, isBaibai}
 import {OUTFIT_RULE, OUTFIT_RULE_NL, outfitBlock, outfitLines} from './outfits.js';
 
 const primaryRoleRule = draw => draw?.engine === 'nai' && draw.storyNaiRef ? '\n多人配图可在出图块里写一行「主角：名字」，名字取自本张图的角色行。' : '';
+// (fork) The registered looks are put in front of every person by the phone; the planner must not say them again in other words, or the two disagree.
+const LOOKS_RULE = '固定外貌：名单里每个人的固定外貌（年龄、性别、发色发型发长、瞳色、肤色、体型、脸型等）插件每张图都会自动补在最前面。「角色」行里不要再写这些，也不要写它们的同义说法或另一种写法（外貌已有 26 years old 就别再写 26yo，已有 long wavy black hair 就别再写 dark long hair），也不要在「角色」行里再写 1girl、1boy 这类人数词（人数写在场景里）。只有这一格里它确实变了（发型被弄乱、盘起来、湿了……）才写变化的那部分，并另起一行：「去掉：名字｜外貌里被它取代的 tag」（原样照抄外貌里的 tag）。';
+const LOOKS_RULE_NL = '固定外貌：名单里每个人的固定外貌插件每张图都会自动补在最前面。你写这一格的描述时不要再重复年龄、发色发型、瞳色、肤色、体型、脸型，也不要换个说法再写一遍；只写这一格里变了的地方（发型被弄乱、盘起来、湿了……）和动作、表情、衣服、场景。';
+const looksRule = (settings, p) => p && !isBaibai(p) && drawable(settings).some(r => lookOf(settings, r)) ? '\n\n' + (p.natural === true ? LOOKS_RULE_NL : LOOKS_RULE) : '';
 const BLOCK = ['<img>', '画幅：竖 / 横 / 方', '场景：英文 tag', '角色：名字｜这一刻的 tag｜不要出现的 tag｜站位（画面里每个人单独一行，每一行都以「角色：」开头）', '新外貌：名字｜外貌 tag｜外貌的中文描述（只在名单外的新角色第一次出现时写，两份都写）', '</img>'];
 export const PIC_TAG_FORMAT = BLOCK.join('\n');
 export const PLAN_TAG_FORMAT = [BLOCK[0], '位置：P几（这张图放在哪一段后面）', ...BLOCK.slice(1)].join('\n');
@@ -634,7 +638,7 @@ export function drawPromptPlan(settings, preset, only = null) {
     const i = e.injection || p.injection;
     return {
       key: 'sttts.entry.draw.' + String(index).padStart(4, '0'),
-      text: fill(e.text) + (index === entries.length - 1 ? '\n\n' + tail + primaryRoleRule(draw) : ''),
+      text: fill(e.text) + (index === entries.length - 1 ? '\n\n' + tail + primaryRoleRule(draw) + looksRule(settings, p) : ''),
       position: {in_chat: 1, in_prompt: 0, before_prompt: 2}[i.position],
       depth: i.position === 'in_chat' ? Number(i.depth) : 0,
       role: i.position === 'in_chat' ? {system: 0, user: 1, assistant: 2}[i.role] : 0
@@ -667,7 +671,7 @@ export function planRequest(settings, {message, before = [], preset, only = null
   const p = activePreset(settings.draw, preset);
   if (isBaibai(p)) return baibaiRequest(settings, p, {message, before, only, lore, outfits, min});
   const {entries, fill, tail} = ruleText(settings, p, drawFormat(settings, p, true), planContract, only);
-  const system = entries.map(e => fill(e.text)).join('\n\n') + '\n\n' + tail + (p.outfits ? '\n\n' + (p.natural === true ? OUTFIT_RULE_NL : OUTFIT_RULE) : '') + primaryRoleRule(settings.draw);
+  const system = entries.map(e => fill(e.text)).join('\n\n') + '\n\n' + tail + (p.outfits ? '\n\n' + (p.natural === true ? OUTFIT_RULE_NL : OUTFIT_RULE) : '') + primaryRoleRule(settings.draw) + looksRule(settings, p);
   // 世界书: the entries the tavern would turn on for this story (the phone's choice of books), for era, places and looks.
   const ask = promptText(settings.promptRules, 'draw-story', 'planAsk', {'世界书': lore.trim(), '前情': before.map(m => `${m.name}：${m.text}`).join('\n') + (p.outfits ? (before.length ? '\n\n' : '') + outfitBlock(outfits) : ''),
     '正文': paragraphs(message, settings.narration).map((x, i) => `[P${i + 1}] ${x.text}`).join('\n'), '出图数量': countOf(p)});

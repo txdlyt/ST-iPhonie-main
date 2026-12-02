@@ -33,3 +33,11 @@ test('固定着装 is worn only when nothing says what she has on now', () => {
   assert.ok(!promptOf('<img>\n场景：indoors\n角色：小雪｜1girl, towel\n服装：小雪｜towel\n</img>').includes('black suit'));
   assert.ok(promptOf(plain, {outfitNow: [{name: '别人', outfit: 'pajamas'}]}).includes('black suit'));
 });
+
+test('the planner is told not to repeat the registered looks, only when someone has one', async () => {
+  const {planRequest} = await import('../core/draw.js');
+  const text = s => JSON.stringify(planRequest(s, {message: {mes: 'x', name: 'a'}}));
+  assert.ok(text(withRole()).includes('固定外貌：名单里每个人'));
+  const none = freshState(); none.routes = [{name: '小雪'}];
+  assert.ok(!text(none).includes('固定外貌：名单里每个人'));
+});
