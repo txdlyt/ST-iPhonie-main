@@ -1111,13 +1111,13 @@ export function chatApp(ctx) {
   // ---------- 自动回复 (0.9.36, off unless turned on in 聊天设置) ----------
   // A few seconds after the user's last message — and no typing since — the other side answers by itself. Asking for a
   // reply by hand (the bubble, a game) takes its place.
-  const AUTO_WAIT = 4000;
+  const autoWait = () => Number(ctx.win.__stAutoReplyMs) > 0 ? Number(ctx.win.__stAutoReplyMs) : 4000;
   let autoTimer = 0, autoFor = null, asks = 0;
   function scheduleAuto(id) {
     if (!live || api.getState().chat.autoReply !== true || !id) return;
     ctx.win.clearTimeout(autoTimer);
     autoFor = id;
-    autoTimer = ctx.win.setTimeout(() => { const target = autoFor; autoFor = null; if (target && api.getState().chat.autoReply === true && !api.chatTyping?.(target)) requestReply(target); }, AUTO_WAIT);
+    autoTimer = ctx.win.setTimeout(() => { const target = autoFor; autoFor = null; if (target && api.getState().chat.autoReply === true && !api.chatTyping?.(target)) requestReply(target); }, autoWait());
   }
   /** Typing again: the reply waits for the user to stop. */
   const holdAuto = () => { if (autoFor) scheduleAuto(autoFor); };
@@ -2510,8 +2510,11 @@ export function chatApp(ctx) {
       // Down at the newest: nothing waits below. The first unread one in sight: the note pointing up goes.
       if (unseen && box.scrollHeight - box.scrollTop - box.clientHeight < 80) { unseen = 0; box.parentElement?.querySelector('.chat-jump-new')?.remove(); }
       if (unreadMark?.show) {
-        const first = [...box.querySelectorAll('.msg[data-mid]')].find(el => el.dataset.mid === unreadMark.id);
-        if (first && first.getBoundingClientRect().top >= box.getBoundingClientRect().top - 4) { unreadMark.show = false; box.parentElement?.querySelector('.chat-jump-unread')?.remove(); }
+        let first = unreadMark._el;
+        if (!first || !box.contains(first) || first.dataset.mid !== unreadMark.id) {
+          first = unreadMark._el = [...box.querySelectorAll('.msg[data-mid]')].find(el => el.dataset.mid === unreadMark.id) || null;
+        }
+        if (first && first.getBoundingClientRect().top >= box.getBoundingClientRect().top - 4) { unreadMark.show = false; unreadMark._el = null; box.parentElement?.querySelector('.chat-jump-unread')?.remove(); }
       }
     }
     if (!box.classList?.contains('tool-pages')) return;

@@ -386,7 +386,7 @@ export interface VoiceTextOptions { mode: 'translation' | 'original' | 'both'; a
 export interface SyncSettings { enabled: boolean; }
 export interface SyncStatus { enabled: boolean; available: boolean; parts: Record<string, string>; busy: boolean; pending: boolean; error: string; lastAt: number; memoryAt: number;
     remote: { savedAt: number; deviceName: string; device: string } | null; lastResult?: { pulled: string[]; pushed: string[]; merged: string[] }; }
-export interface TextPreset { id: string; name: string; url: string; model: string; temperature: number; maxTokens: number; /** 关掉思考 sends enable_thinking: false and thinking: disabled */ thinking?: 'auto' | 'off'; }
+export interface TextPreset { id: string; name: string; url: string; model: string; temperature: number; maxTokens: number; /** 关掉思考 sends enable_thinking: false and thinking: disabled */ thinking?: 'auto' | 'off'; stream?: boolean; /** Route direct OpenAI-compatible requests through SillyTavern's /proxy/ endpoint. */ proxy?: boolean; /** Route requests through a saved SillyTavern Connection Manager profile id. */ profile?: string; }
 export interface TextSettings { source: 'tavern' | 'custom'; active: string; presets: TextPreset[]; }
 /** 向量模型: an OpenAI-compatible Embeddings API; off = 记忆 searches locally. */
 export interface EmbedSettings { enabled: boolean; url: string; model: string; }
@@ -635,7 +635,7 @@ export interface VoiceList {
     note: string;
 }
 
-export type PhoneApp = 'roles' | 'engines' | 'presets' | 'library' | 'gallery' | 'notes' | 'listen' | 'settings' | 'draw' | 'chat' | 'forum' | 'peek' | 'sounds' | 'assistant' | 'music' | 'picbook' | 'games' | 'paint' | 'vn' | 'logs' | 'indie' | 'ledger' | 'wardrobe' | 'generator' | 'bookshelf' | 'browser';
+export type PhoneApp = 'roles' | 'engines' | 'presets' | 'library' | 'gallery' | 'notes' | 'listen' | 'settings' | 'draw' | 'chat' | 'forum' | 'peek' | 'sounds' | 'assistant' | 'music' | 'picbook' | 'games' | 'paint' | 'vn' | 'logs' | 'indie' | 'ledger' | 'wardrobe' | 'generator' | 'bookshelf' | 'browser' | 'story';
 export type BuiltinWallpaper = 'sky' | 'silver' | 'midnight' | 'rose' | 'sand' | 'aero' | 'fresh' | 'custom';
 /** Look of the whole phone: colours, cards, buttons and icons. Each skin also has a matching wallpaper of the same key. */
 export type PhoneSkin = 'sky' | 'aero' | 'fresh' | 'custom';
@@ -647,6 +647,7 @@ export interface PhoneWidget { id: string; kind: PhoneWidgetKind; size: 's' | 'm
 export interface PhonePreferences {
     widgets: PhoneWidget[];
     wallpaper: Wallpaper;
+    wallpaperNight?: Wallpaper | null;
     icons: Partial<Record<PhoneApp, AppIcon>>;
     iconStyle: 'color' | 'glass' | 'mono';
     /** The colour of 单色 icons; none: grey. */
@@ -737,6 +738,7 @@ export type BackendEvent =
     | { type: 'space'; revision: number; space: ReturnType<BackendAPI['phoneSpace']> }
     | { type: 'games'; revision: number; game: string }
     | { type: 'generator'; revision: number; busy?: string; steer?: GeneratorDirection | null }
+    | { type: 'story'; revision: number; scope?: string; status?: string; busy?: boolean; activated?: boolean }
     | ({ type: 'bedtime'; revision: number } & Partial<ReturnType<BackendAPI['bedtimeStatus']>>);
 
 /** Framework-independent facade. Methods may throw validation/lifecycle errors. */
@@ -1024,7 +1026,7 @@ export interface BackendFacade {
     paintChanged(gone?: string[]): void;
     /** A backup file of the chosen parts, named for saving. Never contains keys. */
     /** parts may include 'keys', which needs `password` (at least 6 characters): the keys are sealed with it. */
-    exportBackup(parts: string[], version?: string, options?: { password?: string }): Promise<{ blob: Blob; name: string }>;
+    exportBackup(parts: string[], version?: string, options?: { password?: string; skipMissing?: boolean }): Promise<{ blob: Blob; name: string; skipped?: { path: string; owner: string }[] }>;
     /** What a backup file holds; rejects when it is not an ST-iPhonie backup. */
     inspectBackup(file: Blob): Promise<{ version: string; createdAt: number; summary: { settings: { roles: number; presets: number } | null; chats: number | null; memories: number | null; assistant: number | null; moments: number | null; notes: number | null; photos: number | null; favorites: number | null; vibes: { vibes: number; groups: number } | null; keys: number | null } }>;
     /** Restores the chosen parts; replace empties those kinds of data first. Returns how many of each came back. */
@@ -1082,7 +1084,7 @@ export interface BackendFacade {
     saveLook(look: Record<string, any>): Promise<boolean>;
     renameLook(id: string, patch: {name: string; author?: string}): Promise<boolean>;
     deleteLook(id: string): Promise<boolean>;
-    lookFiles(id: string): Promise<{wallpaper: Blob | null; icons: Record<string, {blob: Blob; clear: boolean}>} | null>;
+    lookFiles(id: string): Promise<{wallpaper: Blob | null; wallpaperNight?: Blob | null; icons: Record<string, {blob: Blob; clear: boolean}>} | null>;
     libraryStats(): Promise<LibraryStats>;
     /** What this browser gives the site (quota, 0 when it does not say), the share for 本地资料 and for the voice cache, and whether it keeps them when space runs short. */
     storageBudget(): Promise<{ quota: number; library: number; voice: number; persisted: boolean }>;
@@ -1384,7 +1386,7 @@ export interface LatestMessage { id: number; lines: ParsedDialogueLine[]; }
 /** Installed-panel API: facade plus actions that access the current SillyTavern chat. */
 export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     /** The installed bridge supplies its own version; the raw backend facade takes (parts, version, options). */
-    exportBackup(parts: string[], options?: {password?: string}): Promise<{blob: Blob; name: string}>;
+    exportBackup(parts: string[], options?: {password?: string; skipMissing?: boolean}): Promise<{blob: Blob; name: string; skipped?: {path: string; owner: string}[]}>;
     chatReroll(threadId: string): Promise<ChatThread>;
     chatCancel(threadId: string): void;
     callReplay(index: number): Promise<void>;
@@ -1421,6 +1423,8 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     assistantProgress(threadId: string): {id: string; threadId: string; rerollId: string; startedAt: number; phase: 'waiting' | 'thinking' | 'responding' | 'prompting' | 'drawing'; text: string; meta: Partial<AssistantMeta>} | null;
     assistantBusy(threadId: string): boolean;
     assistantCancel(threadId: string): void;
+    /** Saved SillyTavern Connection Manager profiles available for routing custom text presets through the tavern backend. */
+    tavernConnectionProfiles?(): { available: boolean; profiles: Array<{ id: string; name: string; api: string; model: string }> };
     /** 画这张 on an 出图块 card in a reply: draws it as written, into a new reply. */
     assistantDrawBlock(threadId: string, block: string, options?: {allowPaid?: boolean}): Promise<AssistantThread>;
     /** Omit lineIndex to play the whole message. Generation requires an explicit user action. */
@@ -1563,6 +1567,39 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     /** The extension prompts injected now (other plugins'), to pick which hold story memory; name: a known memory plugin. */
     storyExactInfo(preset?: object): Promise<{available: boolean; reason: string; presetName?: string; entries: Array<{id: string; title: string; text: string}>}>;
     storySources(): Array<{ key: string; name: string; chars: number; preview: string; picked: boolean; text?: string; position?: number; depth?: number; role?: number }>;
+    /** 剧情 App (host-story.js): snapshot, activation, summaries, drafts, facts, vector recall, prompt inspection, settings. */
+    storySnapshot?(): Record<string, any>;
+    storyActivate?(mode?: 'global' | 'auto' | 'tagged' | 'manual'): Promise<Record<string, any>>;
+    storyApplyMode?(mode: 'auto' | 'tagged' | 'manual'): Promise<Record<string, any>>;
+    storyDisable?(): Promise<Record<string, any>>;
+    storySaveSettings?(patch: Record<string, any>): Promise<Record<string, any>>;
+    storySavePreset?(options: { id?: string; name?: string; asGlobal?: boolean }): Promise<Record<string, any>>;
+    storyApplyPreset?(options: { id: string; asGlobal?: boolean }): Promise<Record<string, any>>;
+    storyDeletePreset?(id: string): Promise<Record<string, any>>;
+    storyScan?(): Promise<Record<string, any>>;
+    storyPreviewGeneration?(options?: { kind?: 'stage' | 'epic'; targetConfig?: Record<string, any> }): Record<string, any>;
+    storyGenerate?(options?: { kind?: 'stage' | 'epic' | 'turn'; targetConfig?: Record<string, any>; mode?: string; batch?: boolean; from?: number; to?: number; count?: number; range?: string; includeCovered?: boolean; validOnly?: boolean; sourceMode?: string }): Promise<Record<string, any>>;
+    storyFetchModels?(options?: { kind?: 'llm' | 'embedding' | 'rerank'; baseUrl?: string; apiKey?: string; viaTavern?: boolean }): Promise<{ models: string[]; recommended: string[]; notice: string }>;
+    storyBackfill?(options?: { mode?: 'missing' | 'backfill'; range?: string; batchSize?: number }): Promise<Record<string, any>>;
+    storyReviewDraft?(options: { id?: string; action: 'apply' | 'applyAll' | 'discard' | 'discardAll' | 'edit' | 'regenerate'; content?: string }): Promise<Record<string, any>>;
+    storyQueueAction?(options: { action: 'pause' | 'resume' | 'stop' | 'retry' | 'remove' | 'clearFinished'; taskId?: string }): Promise<Record<string, any>>;
+    storyEditSummary?(options: { hash: string; content: string }): Promise<Record<string, any>>;
+    storyDeleteSummary?(options: { hash: string }): Promise<Record<string, any>>;
+    storyUndoSummary?(): Promise<Record<string, any>>;
+    storyHideFloors?(options: { action: 'hideCovered' | 'hideBeforeRecent' | 'restoreAll' | 'restoreAuto' | 'rangeHide' | 'rangeRestore'; preserveRecent?: number; range?: string }): Promise<Record<string, any>>;
+    storyConsolidateFacts?(options?: { deep?: boolean }): Promise<Record<string, any>>;
+    storySaveFactCard?(card: Record<string, any>): Promise<Record<string, any>>;
+    storyDeleteFactCard?(id: string): Promise<Record<string, any>>;
+    storyMergeFactCards?(targetId: string, sourceId: string): Promise<Record<string, any>>;
+    storyResolveFactConflict?(id: string, choice: 'accept' | 'keep'): Promise<Record<string, any>>;
+    storyUndoFacts?(): Promise<Record<string, any>>;
+    storyFactCardHistory?(id: string): Array<Record<string, any>>;
+    storyImportLegacyFacts?(): Promise<Record<string, any>>;
+    storyVectorIndex?(options?: { rebuild?: boolean }): Promise<Record<string, any>>;
+    storyVectorSearch?(query?: string): Promise<{ query: string; hits: Array<Record<string, any>> }>;
+    storyInspectPrompt?(): Record<string, any>;
+    storyExportConfig?(): string;
+    storyImportConfig?(json: string): Promise<Record<string, any>>;
     peekBusy(): boolean;
     /** Draws one album photo of a character's phone with NovelAI; allowPaid when it would cost Anlas. */
     /** index 'wallpaper' draws the wallpaper. */

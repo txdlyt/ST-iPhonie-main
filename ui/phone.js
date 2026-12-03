@@ -24,6 +24,7 @@ import {inertController} from './inert.js';
 const LOADERS = {
   browser: () => import('./browser.js').then(m => m.browserApp),
   bookshelf: () => import('./bookshelf.js').then(m => m.bookshelfApp),
+  story: () => import('./story.js').then(m => m.storyApp),
   roles: () => import('./roles.js').then(m => m.rolesApp), engines: () => import('./engines.js').then(m => m.enginesApp),
   presets: () => import('./presets.js').then(m => m.presetsApp), library: () => import('./media-apps.js').then(m => m.libraryApp),
   gallery: () => import('./gallery.js').then(m => m.galleryApp), notes: () => import('./media-apps.js').then(m => m.notesApp),
@@ -39,6 +40,30 @@ const LOADERS = {
   generator: () => import('./generator.js').then(m => m.generatorApp)
 };
 const FACTORIES = {}, loading = {};
+// App-only stylesheets: omitted from index.html so first paint only waits on the 8 core shell sheets instead of 16.
+// Entries with beforeSkins=true are inserted right before skins.css to preserve skin override cascade order.
+const APP_STYLES = {
+  peek: ['peek-apps.css', true],
+  draw: ['draw-nai.css', true],
+  picbook: ['book.css', true],
+  wardrobe: ['wardrobe.css', true],
+  generator: ['generator.css', true],
+  bookshelf: ['bookshelf.css', false],
+  browser: ['browser.css', false],
+  story: ['story.css', false],
+};
+function ensureAppStyle(doc, name) {
+  const entry = APP_STYLES[name];
+  if (!entry || !doc?.head) return;
+  const [href, beforeSkins] = entry;
+  if (doc.head.querySelector(`link[rel="stylesheet"][href="${href}"]`)) return;
+  const link = doc.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = href;
+  const anchor = beforeSkins ? doc.head.querySelector('link[rel="stylesheet"][href="skins.css"]') : null;
+  if (anchor) anchor.before(link);
+  else doc.head.append(link);
+}
 // After this long without its module, the phone says the tavern is slow (once a page, per app).
 export const SLOW_APP_MS = 8000;
 /** Says once, after ms, that what is waited for is still coming, if check() says it still is. Returns a cancel. */
@@ -78,6 +103,11 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   let wallURL = '';
   const stopDiagnostics = installDiagnostics(win, (...args) => api.reportDiagnostic?.(...args));
   signal.addEventListener('abort', stopDiagnostics, {once: true});
+  win.addEventListener('scroll', () => {
+    if (win.scrollX || win.scrollY) win.scrollTo?.(0, 0);
+    if (doc.documentElement.scrollTop) doc.documentElement.scrollTop = 0;
+    if (doc.documentElement.scrollLeft) doc.documentElement.scrollLeft = 0;
+  }, {signal});
   let today = null;
   const media = win.matchMedia('(prefers-color-scheme: dark)'), motion = win.matchMedia('(prefers-reduced-motion: reduce)');
   let panelVisible = true, active = null, locked = false, sheet = null, disposed = false, wanted = null;
@@ -180,7 +210,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   mount.addEventListener('click', e => {
     if (e.target.closest('[data-toast-close]')) { hideToast(); return; }
     if (toastTap && e.target.closest('.toast')) { const go = toastTap; hideToast(); run(go); }
-  });
+  }, {signal});
   function syncInert() {
     inert.set(home, !!active || locked || !!sheet);
     inert.set(frame, !active || locked || !!sheet);
@@ -268,13 +298,16 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
    */
   function leave(overlay, from = 0) {
     const panel = overlay.querySelector('.sheet');
-    // Only a plain bottom sheet: the control center has its own way out, a pop-over in 画画 sits where it was put.
-    if (motion.matches || overlay.className !== 'overlay' || typeof panel?.animate !== 'function') { overlay.remove(); return; }
+    const isBottom = overlay.className === 'overlay';
+    const isTop = overlay.classList.contains('top') && !overlay.classList.contains('pulling');
+    if (motion.matches || (!isBottom && !isTop) || typeof panel?.animate !== 'function') { overlay.remove(); return; }
     inert.set(overlay, true);
     overlay.classList.replace('overlay', 'overlay-out');
     const gone = () => { inert.set(overlay, false); overlay.remove(); }, h = panel.offsetHeight || 400;
-    overlay.animate([{opacity: 1}, {opacity: 0}], {duration: 240, easing: 'ease-in', fill: 'forwards'});
-    panel.animate([{transform: `translateY(${from}px)`}, {transform: `translateY(${Math.max(140, h * .55)}px)`}], {duration: 240, easing: 'cubic-bezier(.45,0,.8,.55)', fill: 'forwards'}).finished.then(gone, gone);
+    const dur = isTop ? 220 : 240;
+    overlay.animate([{opacity: 1}, {opacity: 0}], {duration: dur, easing: 'ease-in', fill: 'forwards'});
+    const targetY = isTop ? -Math.min(72, Math.max(40, h * .18)) : Math.max(140, h * .55);
+    panel.animate([{transform: `translateY(${from}px)`, opacity: 1}, {transform: `translateY(${targetY}px)`, opacity: isTop ? 0 : 1}], {duration: dur, easing: 'cubic-bezier(.45,0,.8,.55)', fill: 'forwards'}).finished.then(gone, gone);
     win.setTimeout(gone, 500);
   }
   /**
@@ -295,11 +328,12 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
         if (Math.abs(dy) < 6) return;
         if (dy < 0) { g = null; return; }
         g.on = true;
+        g.h = panel.offsetHeight || 400;
         try { head.setPointerCapture(e.pointerId); } catch { /* fine */ }
         panel.style.animation = 'none'; panel.style.transition = 'none';
       }
       g.dy = dy < 0 ? -Math.sqrt(-dy) * 2 : dy;
-      const h = panel.offsetHeight || 400;
+      const h = g.h || 400;
       panel.style.transform = `translateY(${g.dy}px)`;
       overlay.style.backgroundColor = `rgba(10,20,40,${(.36 * (1 - Math.min(1, Math.max(0, g.dy) / h))).toFixed(3)})`;
       if (e.timeStamp > g.last.t) { g.v = (e.clientY - g.last.y) / (e.timeStamp - g.last.t); g.last = {y: e.clientY, t: e.timeStamp}; }
@@ -309,7 +343,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
       const was = g;
       g = null;
       if (!was.on) return;
-      const h = panel.offsetHeight || 400, fresh = e.timeStamp - was.last.t < 90;
+      const h = was.h || panel.offsetHeight || 400, fresh = e.timeStamp - was.last.t < 90;
       if (e.type !== 'pointercancel' && (was.dy > h * .28 || (fresh && was.v > .55 && was.dy > 20))) { d.close(null, {from: was.dy}); return; }
       panel.style.transition = 'transform .5s cubic-bezier(.2,1.25,.3,1)';
       panel.style.transform = '';
@@ -384,6 +418,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   const iconOf = name => home.querySelector(`.app-icon[data-app="${name}"] .icon-tile`);
   function open(name, roleId, from = null) {
     if (!LOADERS[name]) return;
+    ensureAppStyle(doc, name);
     if (!FACTORIES[name]) {
       // Its module has not come yet (a tap in the first moment after the phone opened, or a tavern that answers slowly):
       // it comes, then the app opens, unless another was asked for meanwhile. The icon breathes until then; past a few
@@ -536,10 +571,12 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     let i = 0;
     const next = () => {
       // An app the user is waiting for goes first: on a slow tavern the files queue behind one another.
-      if (wanted && LOADERS[wanted] && !FACTORIES[wanted] && !disposed) { loadApp(wanted).catch(() => {}).finally(() => idle(next)); return; }
-      while (i < order.length && FACTORIES[order[i]]) i++;
+      if (wanted && LOADERS[wanted] && !FACTORIES[wanted] && !disposed) { ensureAppStyle(doc, wanted); loadApp(wanted).catch(() => {}).finally(() => idle(next)); return; }
+      while (i < order.length && FACTORIES[order[i]]) { ensureAppStyle(doc, order[i]); i++; }
       if (disposed || i >= order.length) return;
-      loadApp(order[i++]).catch(() => {}).finally(() => idle(next));
+      const nextApp = order[i++];
+      ensureAppStyle(doc, nextApp);
+      loadApp(nextApp).catch(() => {}).finally(() => idle(next));
     };
     idle(next);
   }
@@ -564,7 +601,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     doc.documentElement.dataset.skin = preferences?.skin || 'sky';
     paintTheme(doc, preferences?.skin === 'custom' ? customTheme(preferences) : null);
   }
-  function previewSide(side) { sidePreview = side; applyThemeMode(); }
+  function previewSide(side) { sidePreview = side; applyThemeMode(); if (preferences) run(() => appearance(preferences)); }
   /** The hue of 单色 icons, or null for grey: 'theme' goes with the colours in use. */
   function monoHue(phone) {
     if (phone.monoHue === 'theme') return wheelHue(phone.skin === 'custom' ? customTheme(phone).day['accent-btn'] : (skins[phone.skin] || skins.sky).preview[2]);
@@ -618,8 +655,9 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     clock();
     renderWidgets();
   }
-  function renderWidgets() {
-    const playing = $('[data-widget=playing]'), cast = $('[data-widget=cast]');
+  function renderWidgets(only = null) {
+    const playing = (!only || only === 'playing') ? $('[data-widget=playing]') : null;
+    const cast = (!only || only === 'cast') ? $('[data-widget=cast]') : null;
     if (playing) {
       const line = playback.line, speaker = playback.speaker, on = ACTIVE_PHASES.includes(playback.phase) && speaker;
       playing.dataset.engine = on ? engineOf(speaker) : 'none';
@@ -690,14 +728,15 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     today?.setList(phone.widgets);
     applyThemeMode();
     const dark = isDark();
-    const key = JSON.stringify([phone.wallpaper, phone.icons, phone.iconStyle, phone.monoHue, phone.skin, phone.skin === 'custom' || phone.wallpaper.key === 'custom' ? phone.customTheme : null, dark, phone.look?.at]);
+    const activeWall = (dark && phone.wallpaperNight) || phone.wallpaper || {kind: 'builtin', key: 'sky'};
+    const key = JSON.stringify([phone.wallpaper, phone.wallpaperNight || null, phone.icons, phone.iconStyle, phone.monoHue, phone.skin, phone.skin === 'custom' || activeWall.key === 'custom' ? phone.customTheme : null, dark, phone.look?.at]);
     const ticket = ++appearanceEpoch;
     if (key === appearanceKey) return;
     // The wallpaper is the photo itself; an icon, a few dozen pixels wide, the photo's small picture (ui/thumbs.js).
     const iconIds = [...new Set(Object.values(phone.icons).filter(x => x?.kind === 'photo').map(x => x.photoId))];
-    const [wall, ...pictures] = await Promise.all([phone.wallpaper.kind === 'photo' ? api.getPhoto(phone.wallpaper.photoId).then(r => r?.blob) : null, ...iconIds.map(id => thumbBlob(api, {id}))]);
+    const [wall, ...pictures] = await Promise.all([activeWall.kind === 'photo' ? api.getPhoto(activeWall.photoId).then(r => r?.blob) : null, ...iconIds.map(id => thumbBlob(api, {id}))]);
     // A theme's pictures are small already, and come out of its file together.
-    const lookIds = [...new Set([phone.wallpaper, ...Object.values(phone.icons)].filter(x => x?.kind === 'look').map(x => x.id))];
+    const lookIds = [...new Set([activeWall, ...Object.values(phone.icons)].filter(x => x?.kind === 'look').map(x => x.id))];
     const lookFiles = new Map(await Promise.all(lookIds.map(async id => [id, await api.lookFiles?.(id).catch(() => null)])));
     if (disposed || ticket !== appearanceEpoch) return;
     const clear = new Set((await Promise.all(iconIds.map(async (id, i) => pictures[i] && await seeThrough(pictures[i]) ? id : null))).filter(Boolean));
@@ -714,11 +753,13 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
       if (file.clear) clearIcons.add(lookIcon(one.id, app));
     }
     if (disposed || ticket !== appearanceEpoch) return;
-    const wallBlob = phone.wallpaper.kind === 'look' ? lookFiles.get(phone.wallpaper.id)?.wallpaper : wall;
+    const wallBlob = activeWall.kind === 'look'
+      ? (dark && phone.wallpaperNight ? lookFiles.get(activeWall.id)?.wallpaperNight : lookFiles.get(activeWall.id)?.wallpaper)
+      : wall;
     wallURL = wallBlob ? win.URL.createObjectURL(wallBlob) : '';
     const photo = wallURL || null;
     // A picture that is not there (its theme was deleted on another device): the theme's own wallpaper.
-    const wallKey = phone.wallpaper.key || phone.skin;
+    const wallKey = activeWall.key || phone.skin;
     const look = wallKey === 'custom' ? customWallpaper(customTheme(phone), dark) : wallpaperLook(wallKey, dark);
     const vars = photo
       ? {'--wall': `linear-gradient(#0000001f,#0000001f),url("${photo}")`, '--wall-size': 'cover', '--wall-pos': 'center', '--wall-ink': '#fff', '--label-halo': '#000'}
@@ -813,7 +854,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     c.querySelector('.ic-avatar').innerHTML = on && state.speaker ? avatar(state.speaker, engineOf(state.speaker), 40) : '';
     if (!on || !state.speaker) closeCard();
     island.setAttribute('aria-label', on ? '查看 ' + state.speaker + ' 的播放状态' : '打开听取');
-    renderWidgets();
+    renderWidgets('playing');
     today?.paint(['playing']);
     for (const el of mount.querySelectorAll('[data-playing-speaker]')) el.textContent = state.speaker || '等待播放';
     for (const el of mount.querySelectorAll('[data-playing-message]')) el.textContent = state.line?.translation || state.message || '点击台词开始';
@@ -939,7 +980,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   // Pulled down from the top of the screen it follows the finger (or mouse) and stays open once pulled far enough;
   // pushed back up the same way it closes.
   function pullTo(d, amount) {
-    d.overlay.classList.add('pulling');
+    d.overlay.classList.add('pulled', 'pulling');
     d.overlay.classList.remove('settling');
     d.overlay.style.setProperty('--pull', String(Math.min(1, Math.max(0, amount))));
   }
@@ -990,9 +1031,10 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
       else if (g.kind === 'close' && dy < -8) pullTo(g.d, 1);
       else return true;
       g.pulling = true;
+      g.h = g.d.overlay.querySelector('.sheet')?.offsetHeight || 400;
     }
     if (!g.d.live) { gesture = null; return false; }
-    const h = g.d.overlay.querySelector('.sheet').offsetHeight || 400;
+    const h = g.h || 400;
     g.amount = g.kind === 'open' ? (dy + 30) / h : 1 + dy / h;
     pullTo(g.d, g.amount);
     return true;
@@ -1041,14 +1083,22 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   // A drag pages the desktop without selecting its labels or dragging images.
   installHomeSwipe($('.home-pages'),{signal});
   // How far 今天 is in (1: all of it): the wallpaper blurs and the dock and dots go, following the finger.
+  let lastHomePage = -1, lastTodayInto = '';
   $('.home-pages').addEventListener('scroll', e => {
     const w = e.target.clientWidth || 1, i = pageNow(), into = today ? Math.min(1, Math.max(0, 1 - e.target.scrollLeft / w)) : 0;
-    mount.querySelectorAll('.dots i').forEach((dot, k) => dot.toggleAttribute('data-on', k === i));
-    home.style.setProperty('--today', into.toFixed(3));
-    home.toggleAttribute('data-today', into > .5);
-    home.toggleAttribute('data-today-in', into > .002);
-    syncStill();
-    if (into < .2 && today?.editing) today.leave();
+    const intoStr = into.toFixed(3);
+    if (i !== lastHomePage) {
+      lastHomePage = i;
+      mount.querySelectorAll('.dots i').forEach((dot, k) => dot.toggleAttribute('data-on', k === i));
+    }
+    if (intoStr !== lastTodayInto) {
+      lastTodayInto = intoStr;
+      home.style.setProperty('--today', intoStr);
+      home.toggleAttribute('data-today', into > .5);
+      home.toggleAttribute('data-today-in', into > .002);
+      syncStill();
+      if (into < .2 && today?.editing) today.leave();
+    }
   }, {signal, passive: true});
   // Mouse and pen through pointer events; fingers through touch events, whose moves can be held back from scrolling.
   mount.addEventListener('pointerdown', e => { if (e.pointerType !== 'touch' && e.button === 0) gestureStart(e.target, e.clientX, e.clientY); }, {signal});
@@ -1120,15 +1170,32 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     if (event.type === 'settings') quietly(() => views.get('chat')?.onChat?.({}));
   });
 
-  // Unread chat messages, shown as a badge on the chat icon.
-  // New 朋友圈 posts and comments by others since the user last opened it.
+  // Unread chat messages & new 朋友圈 posts: patch the chat icon badge in place instead of rebuilding the whole home screen.
+  function updateChatBadge() {
+    const buttons = mount.querySelectorAll('.app-icon[data-app="chat"]');
+    if (!buttons.length) { renderHome(); return; }
+    const count = unread, dot = !unread && fresh;
+    const label = `${APPS.chat.name}${count ? `，${count} 条未读` : dot ? '，有新动态' : ''}`;
+    for (const button of buttons) {
+      button.setAttribute('aria-label', label);
+      let badge = button.querySelector('.app-badge');
+      if (!count && !dot) { badge?.remove(); continue; }
+      if (!badge) {
+        badge = doc.createElement('span');
+        const tile = button.querySelector('.icon-tile');
+        if (tile) tile.after(badge); else button.append(badge);
+      }
+      badge.className = count ? 'badge app-badge' : 'badge app-badge dot';
+      badge.textContent = count ? (count > 99 ? '99+' : String(count)) : '';
+    }
+  }
   function countMoments() {
     win.clearTimeout(freshTimer);
     freshTimer = win.setTimeout(() => run(async () => {
       const n = momentsNew(await api.listMoments(), momentsSeen(win));
       if (disposed || n === fresh) return;
       fresh = n;
-      renderHome();
+      updateChatBadge();
     }), 150);
   }
   function countUnread() {
@@ -1137,7 +1204,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
       const n = await api.chatUnread();
       if (disposed || n === unread) return;
       unread = n;
-      renderHome();
+      updateChatBadge();
     }), 120);
   }
 

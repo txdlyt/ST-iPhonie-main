@@ -1,3 +1,5 @@
+import {models,install,installed,uninstall,hasGpuRuntime,installGpuRuntime} from './comic-models.js';
+import {comicQuality,compareComic} from './comic-quality.js';
 // 书架 (0.9.48; 0.9.49 shelves and categories; 0.9.52 the feel of a real bookshelf): books standing on wooden planks with
 // their boards and side rails, a 继续读 card that also says how long you read today, multi-select for putting several in
 // a category or taking them off at once, paper-like page turns, 书摘 (a held paragraph can be marked) and the character's
@@ -15,6 +17,7 @@ import {openAlbum} from './album-viewer.js';
 import {selectedRange, underline, point, offsetAt} from './reading-range.js';
 import {readingArt} from './reading-art.js';
 import {paperTurn} from './reading-paper.js';
+import {objectURLs} from './object-urls.js';
 
 const ALL = '', RECENT = '\u0001recent', LOOSE = '\u0001loose';
 const IDLE = 120000;   // not reading any more after two minutes without a touch (0.9.52)
@@ -27,9 +30,9 @@ export function bookshelfApp(ctx) {
   let preferenceWrites = Promise.resolve();
   let picking = null, mark = new Set();              // 多选
   let session = null, activeAt = 0;                  // reading time (0.9.52)
-  const urls = new Set(), covers = new Map();
-  const url = blob => { const u = win.URL.createObjectURL(blob); urls.add(u); return u; };
-  const clearURLs = () => { for (const u of urls) win.URL.revokeObjectURL(u); urls.clear(); covers.clear(); };
+  const urls = objectURLs(win), covers = new Map();
+  const url = blob => urls.track(blob);
+  const clearURLs = () => { urls.clear(); covers.clear(); };
   const fail = error => ctx.notify(error.message, {error: true});
   const progress = b => Math.round(((b.position?.chapter || 0) + (b.position?.fraction || 0)) / Math.max(1, b.chapters.length) * 100);
   const $ = sel => (stage || v.root).querySelector(sel);
@@ -40,7 +43,39 @@ export function bookshelfApp(ctx) {
     refreshLayout = () => {};
     leaf?.remove(); leaf = null; turning = false; art.clear();
   }
+  const quality=comicQuality(ctx);
+  const preferenceKey='st-iphonie-reading-defaults';
+  const sharedKeys=new Set('mode rtl theme size line margin font effect ai trim run noise skip device clean limit percent model'.split(' '));
+  const globalPrefs=()=>{try{return JSON.parse(win.localStorage.getItem(preferenceKey))||{};}catch{return {};}};
+  const readerSettings=row=>({...readerDefaults,...row.settings,...(row.settings?.scope==='book'?{}:globalPrefs())});
+  let endCompare;
+  function comparePage(){
+    if(!shownPair)return;
+    endCompare?.();
+    endCompare=compareComic(ctx,shownPair.blob,shownPair.result.blob,album?.root||stage,!!shownPair.result.device,shownPair.result);
+  }
+  let full=false, nativeFull=false, processedURL='', shownPair=null, qualityTicket=0;
+  function clearProcessed(){
+    endCompare?.();endCompare=null;qualityTicket++; shownPair=null;
+    if(processedURL) win.URL.revokeObjectURL(processedURL);
+    processedURL='';
+  }
+  function setFull(value){
+    full=value; doc.documentElement.toggleAttribute('data-reading-full',value);
+    api.panelFull?.(value);
+    if(!value && nativeFull && doc.fullscreenElement) doc.exitFullscreen?.().catch(()=>{});
+    nativeFull=false;
+  }
+  function toggleFull(){
+    setFull(!full);
+    if(full && !win.matchMedia?.('(pointer: coarse)').matches && !/tauri/i.test([win.location.origin,doc.referrer].join(' ')) && doc.documentElement.requestFullscreen) {
+      doc.documentElement.requestFullscreen().then(()=>{nativeFull=true;if(!full)setFull(false);}).catch(()=>{});
+    }
+  }
+  const fullscreenChanged=()=>{if(nativeFull && !doc.fullscreenElement)setFull(false);};
+  doc.addEventListener('fullscreenchange',fullscreenChanged);
   function leave() {
+    if(full)setFull(false);clearProcessed();quality.clear();
     shelfLayout?.disconnect(); shelfLayout = null;
     coverObserver?.disconnect(); coverObserver = null;
     resetPage(); detachSelection(); win.clearTimeout(noteTimer);
@@ -432,9 +467,10 @@ export function bookshelfApp(ctx) {
     let target = book?.id === id ? book : books.find(b => b.id === id);
     if (!target) return;
     const d = ctx.dialog('书架设置', '', {over});
+    d.body.closest('.sheet')?.classList.add('bs-reading-options');
     let tab = initialTab, refreshReader = false;
     const render = () => {
-      const s = {...readerDefaults, ...target.settings}, refs = readingSources(s);
+      const s = readerSettings(target), refs = readingSources(s);
       const mate = target.companion || '';
       const names = [...new Set([mate, ...(api.chatContacts?.() || []).map(c => c.name)].filter(Boolean))];
       const heading = library ? field('当前书籍', select('options-book', target.id, books.map(b => [b.id, b.title])))
@@ -449,7 +485,22 @@ export function bookshelfApp(ctx) {
           + toggle('withStory','酒馆剧情',refs.story,'读取当前酒馆聊天的可见正文，按聊天预设的字数范围截取。')
           + toggle('withHistory','最近私聊',refs.history,'读取你和这位角色的手机私聊，条数跟随聊天预设。'))
         + group('页边批注',toggle('occasionalNotes','偶尔留评',s.occasionalNotes === true) + toggle('annotations','显示已留的批注',s.annotations));
-      const reading = () => group('翻阅', field('阅读方式',select('mode',s.mode,[['pages','左右翻页'],['scroll','上下滚动']]))
+      const imageOptions=()=>target.type!=='comic'?'':group('漫画画面',
+        toggle('trim','自动去白边',s.trim===true)
+        +toggle('ai','本地 AI 超分',s.ai===true, s.mode==='scroll'?'上下滚动时仅裁切白边，切回左右翻页后增强。':'在设备上增强漫画。增强后长按可对比原图。')
+        +(book?.id===target.id ? '<span data-compare-action'+(shownPair?'':' hidden')+'>'+btn('compare-page','对比当前页','text-button')+'</span>' : '')
+        +(s.ai ? '<details class="bs-quality-options"><summary>增强设置 · <span data-quality-status>'+esc(quality.status)+'</span></summary>'
+          +field('处理方式',select('run',s.run||'current',[['current','仅当前页'],['auto','预处理下一页'],['manual','手动增强']]))
+          +field('超分模型',select('model',s.model||'standard',[['standard','Anime4K ×2'],['denoise','Anime4K 降噪 ×2'],...Object.entries(models).map(([id,m])=>[id,m.name])]))
+          +(models[s.model]?'<p>'+models[s.model].info+' · '+(models[s.model].size/1e6).toFixed(1)+' MB · 分块推理，大页自动限制输出尺寸。首次共用运行库 11.2 MB</p><button type="button" data-model-manage="'+s.model+'">管理下载</button>'+(win.navigator.gpu?'<button type="button" data-gpu-runtime hidden>下载 GPU 加速库（21.7 MB）</button>':''):'')
+          +field('降噪强度',input('noise',s.noise??1,'range','min="0" max="4" step="1"'))
+          +toggle('skip','跳过高清原图',s.skip!==false)
+          +field('计算设备',select('device',s.device||'gpu',[['gpu','优先 GPU'],['cpu','CPU 兼容模式']]))
+          +toggle('clean','自动清理增强缓存',s.clean!==false)
+          +field('缓存上限（MB）',select('limit',String(s.limit||64),['32','64','128','256'].map(n=>[n,n])))
+          +field('清理比例（%）',select('percent',String(s.percent||20),['10','20','40'].map(n=>[n,n])))
+          +'<small>本次阅读缓存 '+size(quality.bytes)+'</small>'+btn('clear-quality','清理缓存','text-button')+'</details>' : ''));
+      const reading = () => field('阅读设置适用范围',select('scope',s.scope||'global',[['global','全局默认'],['book','本书单独配置']]))+imageOptions()+ group('翻阅', field('阅读方式',select('mode',s.mode,[['pages','左右翻页'],['scroll','上下滚动']]))
         + (target.type === 'comic' ? toggle('rtl','从右往左翻',s.rtl) : s.mode === 'pages' ? field('翻页效果',select('effect',effectOf(s.effect),[['page','仿真翻页'],['slide','平滑滑动'],['none','直接翻页']])) : ''))
         + group('版面', (target.type === 'comic' ? '' : field('字号',input('size',s.size,'range','min="14" max="30" step="1"'))
           + field('行距',input('line',s.line,'range','min="1.3" max="2.6" step="0.1"'))
@@ -457,9 +508,21 @@ export function bookshelfApp(ctx) {
           + field('字体',select('font',s.font,[['serif','衬线'],['sans-serif','无衬线']])))
           + field('纸张',select('theme',s.theme,[['auto','跟随手机'],['white','白纸'],['cream','米黄'],['green','护眼绿'],['night','夜间']])));
       d.body.innerHTML = `<div class="bs-options">${heading}<div class="bs-options-tabs" role="group" aria-label="设置分类">${tabs}</div>${tab === 'together' ? together() : reading()}</div>`;
+      const manage=d.body.querySelector('[data-model-manage]');
+      const gpuButton=d.body.querySelector('[data-gpu-runtime]');
+      if(gpuButton)Promise.all([installed(s.model),hasGpuRuntime()]).then(([ok,ready])=>{gpuButton.hidden=!ok||ready;}).catch(()=>{});
+      if(manage)installed(manage.dataset.modelManage).then(ok=>{manage.textContent=ok?'已下载 · 删除模型':'下载模型';}).catch(()=>{manage.disabled=true;manage.textContent='当前环境无法保存模型';});
     };
     render();
     d.body.addEventListener('click', e => {
+      if(e.target.closest('[data-action="compare-page"]') && shownPair){d.close();comparePage();}
+      const gpuButton=e.target.closest('[data-gpu-runtime]');
+      if(gpuButton){gpuButton.disabled=true;gpuButton.textContent='下载中…';installGpuRuntime().then(()=>{refreshReader=true;render();}).catch(fail).finally(()=>{gpuButton.disabled=false;gpuButton.textContent='下载 GPU 加速库（21.7 MB）';});}
+      const manage=e.target.closest('[data-model-manage]');
+      if(manage){const id=manage.dataset.modelManage;manage.disabled=true;
+        (async()=>{if(await installed(id)){if(await ctx.confirm('删除模型','删除 '+models[id].name+' 的本地权重？')){quality.clear();await uninstall(id);}}else{manage.textContent='下载中…';await install(id);}
+        refreshReader=true;render();})().catch(fail).finally(()=>{manage.disabled=false;});}
+      if(e.target.closest('[data-action="clear-quality"]')) {quality.clear();render();}
       const button = e.target.closest('[data-options-tab]');
       if (button) { tab = button.dataset.optionsTab; render(); d.body.querySelector(`[data-options-tab="${tab}"]`).focus(); }
     });
@@ -469,16 +532,17 @@ export function bookshelfApp(ctx) {
       if (key === 'options-book') { target = books.find(b=>b.id === el.value); render(); return; }
       const id = target.id;
       const value = el.type === 'checkbox' ? el.checked : el.type === 'range' ? Number(el.value) : el.value;
-      const patch = key === 'mate' ? {companion:value} : {settingsPatch:{[key]:value}};
+      if(sharedKeys.has(key) && target.settings?.scope!=='book')win.localStorage.setItem(preferenceKey,JSON.stringify({...globalPrefs(),[key]:value}));
+      const patch = key === 'mate' ? {companion:value} : {settingsPatch:key==='scope'?{...readerSettings(target),scope:value}:{[key]:value}};
       if (key === 'mate') target.companion = value;
       else target.settings = {...target.settings,[key]:value};
-      if (key === 'mode') render();
+      if (key === 'mode' || key==='model' || key==='ai' || key==='scope') render();
       refreshReader ||= book?.id === id;
       preferenceWrites = preferenceWrites.then(async () => {
         const saved = await api.updateReadingBook(id, patch);
         if (book?.id === id) {
           if (key === 'mate') book.companion = saved.companion;
-          else book.settings = {...book.settings,[key]:saved.settings[key]};
+          else book.settings = readerSettings(saved);
         }
       }).catch(async error => {
         fail(error);
@@ -486,6 +550,15 @@ export function bookshelfApp(ctx) {
         if (saved && target.id === id && d.live) { Object.assign(target,saved); render(); }
       });
     });
+    const unsubscribe=quality.subscribe(message=>{
+      const el=d.body.querySelector('[data-quality-status]');
+      if(el)el.textContent=message;
+      win.requestAnimationFrame(()=>{
+        const action=d.body.querySelector('[data-compare-action]');
+        if(action)action.hidden=!shownPair || book?.id!==target.id;
+      });
+    });
+    d.onClose(unsubscribe);
     d.onClose(() => preferenceWrites.then(() => {
       if (!v.disposed && refreshReader && reader && book?.id === id) return showChapter(book.position.chapter,book.position.fraction);
     }).catch(fail));
@@ -704,7 +777,7 @@ export function bookshelfApp(ctx) {
       else for (let i=h.para;i<=h.endPara && i<blocks.length;i++) underline(blocks[i],i===h.para?h.start:0,i===h.endPara?h.end:Infinity);
     }
   }
-  const STAGE_ACTIONS = {shelf: () => shelf().catch(fail), settings: () => settings(), toc: () => contents(), bookmark: () => bookmark().catch(fail), chat: () => chatPanel()};
+  const STAGE_ACTIONS = {full:toggleFull,shelf: () => shelf().catch(fail), settings: () => settings(), toc: () => contents(), bookmark: () => bookmark().catch(fail), chat: () => chatPanel()};
   function openStage(html) {
     if (!stage) {
       stage = doc.createElement('section');
@@ -745,18 +818,26 @@ export function bookshelfApp(ctx) {
   }
   async function showChapter(index, fraction = 0, didTurn = false) {
     if (!reader || index < 0 || index >= book.chapters.length) return;
-    resetPage(); detachSelection(); win.clearTimeout(noteTimer);
+    quality.stop(); clearProcessed(); resetPage(); detachSelection(); win.clearTimeout(noteTimer);
     const token = ++epoch, a = album; album = null; a?.close(); resize?.disconnect(); clearURLs();
     content = null; blocks = [];
     book.position = {chapter: index, fraction}; const nextChapter = await reader.chapter(index); if (token !== epoch) return; chapter = nextChapter;
     if (book.type === 'comic' && book.settings.mode === 'pages') { stage?.remove(); stage = null; content = null; blocks = []; await comic(index); return; }
     const s = book.settings, hidden = stage?.querySelector('.reading-reader')?.classList.contains('reading-hidden') ?? true;
-    openStage(`<section class="reading-reader${hidden ? ' reading-hidden' : ''}" data-paper="${esc(s.theme)}" data-mode="${esc(s.mode)}" data-effect="${esc(effectOf(s.effect))}" style="--read-size:${s.size}px;--read-line:${s.line};--read-margin:${s.margin}px;--read-font:${s.font}"><header class="reading-bar"><button data-action="shelf" aria-label="返回书架">${icon('back')}</button><span>${esc(book.title)}</span><button data-action="settings" aria-label="阅读设置">${icon('sliders')}</button></header><div class="reading-page" tabindex="0"><article class="reading-content">${chapter.html}</article></div><div class="reading-folio" aria-hidden="true"><span data-folio-title>${esc(book.chapters[index]?.title || '')}</span><span data-folio-page></span></div><footer class="reading-bottom"><small data-reading-count></small><input aria-label="阅读进度" data-reading-progress type="range" min="0" max="100" step="0.01"><nav><button data-action="toc">${icon('book')}目录</button><button data-action="bookmark">${icon('star')}书签</button><button data-action="chat">${icon('chat')}一起看</button></nav></footer></section>`);
+    openStage(`<section class="reading-reader${hidden ? ' reading-hidden' : ''}" data-paper="${esc(s.theme)}" data-mode="${esc(s.mode)}" data-effect="${esc(effectOf(s.effect))}" style="--read-size:${s.size}px;--read-line:${s.line};--read-margin:${s.margin}px;--read-font:${s.font}"><header class="reading-bar"><button data-action="shelf" aria-label="返回书架">${icon('back')}</button><span>${esc(book.title)}</span><button data-action="full" aria-label="切换全屏">${icon('expand')}</button><button data-action="settings" aria-label="阅读设置">${icon('sliders')}</button></header><div class="reading-page" tabindex="0"><article class="reading-content">${chapter.html}</article></div><div class="reading-folio" aria-hidden="true"><span data-folio-title>${esc(book.chapters[index]?.title || '')}</span><span data-folio-page></span></div><footer class="reading-bottom"><small data-reading-count></small><input aria-label="阅读进度" data-reading-progress type="range" min="0" max="100" step="0.01"><nav><button data-action="toc">${icon('book')}目录</button><button data-action="bookmark">${icon('star')}书签</button><button data-action="chat">${icon('chat')}一起看</button></nav></footer></section>`);
     const pane = $('.reading-page'); content = $('.reading-content');
     // Each block gets its number: 书摘 and notes remember where they sit by it (0.9.52).
     blocks = [...content.children];
     blocks.forEach((el, i) => { el.dataset.para = String(i); });
-    for (const img of content.querySelectorAll('[data-book-image]')) { const blob = await reader.image(img.dataset.bookImage); if (token !== epoch) return; if (blob) img.src = url(blob); }
+    for (const img of content.querySelectorAll('[data-book-image]')) { const blob = await reader.image(img.dataset.bookImage); if (token !== epoch) return; if (blob) {
+        img.src=url(blob);
+        if(book.type==='comic' && s.trim) {
+          try{const result=await quality.process(JSON.stringify([book.id,index,'trim']),blob,{trim:true,ai:false});
+            if(token===epoch && !result.skipped){img.src=url(result.blob);shownPair={blob,result};}
+          }catch(error){if(token===epoch)fail(error);}
+        }
+      } }
+    if (token !== epoch) return;
     art.paint(book.id);
     paintMarks(); showNotes();
     await new Promise(resolve => win.requestAnimationFrame(resolve)); if (token !== epoch) return;
@@ -827,13 +908,47 @@ export function bookshelfApp(ctx) {
   }
   async function comic(index) {
     const owner = book.id, ids = book.chapters.map((_, i) => String(i)); if (book.settings.rtl) ids.reverse();
-    album = openAlbum({ctx, host: v.root.closest('.screen') || v.root, ids, index: ids.indexOf(String(index)), preload: true,
+    const source=reader, opts={noise:1,skip:true,...book.settings};
+    const original=async id=>source.image((await source.chapter(Number(id))).images[0]);
+    const process=async(id,ai,ticket,manual)=>{
+      const blob=await original(id);
+      if(!blob || ticket!==qualityTicket || book?.id!==owner || reader!==source) return null;
+      const skip=opts.skip && !manual;
+      const key=JSON.stringify([owner,id,ai,opts.trim,opts.noise,skip,opts.device,opts.model]);
+      const result=await quality.process(key,blob,{...opts,ai,skip});
+      return {blob,result};
+    };
+    async function display(id,img,manual=false){
+      endCompare?.();endCompare=null;
+      const ticket=++qualityTicket;
+      shownPair=null;
+      const ai=opts.ai && (manual || opts.run!=='manual');
+      if(!ai && !opts.trim)return;
+      try{
+        const pair=await process(id,ai,ticket,manual);
+        if(!pair || ticket!==qualityTicket || img.dataset.id!==id || !img.isConnected)return;
+        if(!pair.result.skipped){
+          if(processedURL)win.URL.revokeObjectURL(processedURL);
+          processedURL=win.URL.createObjectURL(pair.result.blob);img.src=processedURL;shownPair=pair;
+        }
+        if(manual && pair.result.skipped)ctx.notify('本页已按设置保留原图');
+        const next=Number(id)+1;
+        if(opts.run==='auto' && ai && next<ids.length && ticket===qualityTicket) {
+          const blob=await original(String(next));
+          if(ticket===qualityTicket && blob)await quality.process(JSON.stringify([owner,String(next),ai,opts.trim,opts.noise,opts.skip,opts.device,opts.model]),blob,{...opts,ai,preload:true});
+        }
+      }catch(error){if(ticket===qualityTicket && error.message!=='已取消')fail(error);}
+    }
+    album = openAlbum({ctx,onDisplay:display, host: v.root.closest('.screen') || v.root, ids, index: ids.indexOf(String(index)), preload: true,
       load: async id => { const c = await reader.chapter(Number(id)), blob = await reader.image(c.images[0]); return blob ? {blob, name: book.chapters[Number(id)].title} : null; },
       onPage: id => { const n = Number(id); activeAt = Date.now(); book.position = {chapter: n, fraction: 0}; page = n; pages = book.chapters.length; paintRibbon(); const range=album?.root.querySelector('.reading-comic-progress'); if(range) range.value=String(n); reader.chapter(n).then(c => { if (book?.id !== owner || book.position.chapter !== n) return; chapter = c; savePosition(0, true).catch(fail); }); },
       onPullDown: () => bookmark().catch(fail),
-      onHold: () => chatPanel('这一页漫画'), onClose: () => { if (album) { album = null; if (book?.settings.mode === 'scroll') showChapter(book.position.chapter, book.position.fraction).catch(fail); else shelf().catch(fail); } },
-      actions: [{key: 'toc', icon: 'book', label: '目录', run: contents}, {key: 'bookmark', icon: 'star', label: '书签', run: bookmark}, {key: 'chat', icon: 'chat', label: '一起看', run: () => chatPanel()}, {key: 'settings', icon: 'sliders', label: '设置', run: settings}]});
-    album.root.setAttribute('aria-label', book.title); album.root.querySelector('[data-av=close]').setAttribute('aria-label', '返回书架');
+      onHold: () => shownPair ? comparePage() : chatPanel('这一页漫画'), onClose: () => { if (album) { album = null; if (book?.settings.mode === 'scroll') showChapter(book.position.chapter, book.position.fraction).catch(fail); else shelf().catch(fail); } },
+      actions: [{key:'full',icon:'expand',label:'全屏',labelOn:'退出全屏',on:()=>full,run:toggleFull},
+        ...(opts.ai && opts.run==='manual'?[{key:'enhance',more:true,icon:'spark',label:'增强当前页',run:id=>display(id,album.root.querySelector('[data-slot="1"] img'),true)}]:[]),
+        ...(opts.trim||opts.ai?[{key:'compare',more:true,icon:'sliders',label:'对比原图',run:()=>shownPair?comparePage():ctx.notify(quality.status)}]:[]),
+        {key: 'toc',more:true, icon: 'book', label: '目录', run: contents}, {key: 'bookmark', more:true, icon: 'star', label: '书签', run: bookmark}, {key: 'chat', icon: 'chat', label: '一起看', run: () => chatPanel()}, {key: 'settings', icon: 'sliders', label: '设置', run: settings}]});
+    album.root.classList.add('reading-comic');album.root.setAttribute('aria-label', book.title); album.root.querySelector('[data-av=close]').setAttribute('aria-label', '返回书架');
     const slider = doc.createElement('input'); slider.type = 'range'; slider.min = '0'; slider.max = String(book.chapters.length - 1); slider.value = String(index); slider.setAttribute('aria-label', '漫画进度'); slider.className = 'reading-comic-progress'; slider.onchange = () => showChapter(Number(slider.value)).catch(fail); album.root.querySelector('.album-bar').before(slider); paintRibbon(); showNotes();
   }
   async function turn(step) {
@@ -885,7 +1000,7 @@ export function bookshelfApp(ctx) {
   }
   async function open(id) {
     leave(); const token = epoch; await preferenceWrites; if (token !== epoch) return; const next = await api.getReadingBook(id); if (token !== epoch) return; book = next; if (!book) return shelf();
-    book.settings = {...readerDefaults, ...book.settings}; book.stats = normalizeStats(book.stats);
+    book.settings = readerSettings(book); book.stats = normalizeStats(book.stats);
     book = {...book, ...(await api.updateReadingBook(id, {settings: book.settings}))}; if (token !== epoch) return;
     book.highlights = normalizeHighlights(book.highlights); book.annotations = normalizeAnnotations(book.annotations);
     const f = await api.readingBookFile(id); if (token !== epoch) return; if (!f?.blob) throw Error('原书文件不在这台设备上，请重新导入');
@@ -913,7 +1028,7 @@ export function bookshelfApp(ctx) {
   v.on('click', '[data-shelf]', el => { filter = el.dataset.shelf; shelf().catch(fail); });
   v.on('click', '[data-action]', el => ({import: importFiles, 'manage-categories':manageCategories, 'pick-start': () => { picking = 'pick'; mark.clear(); shelf().catch(fail); }, 'pick-done': () => { picking = null; mark.clear(); shelf().catch(fail); }, 'pick-shelf': shelfPicked, 'pick-delete': deletePicked, shelf: () => shelf().catch(fail)})[el.dataset.action]?.());
   v.back = () => { if (!book && filter!==ALL && !picking) { filter=ALL; shelf().catch(fail); return true; } if (!book) return false; shelf().catch(fail); return true; }; v.refresh = () => { if (!book) shelf().catch(fail); }; v.edit = id => open(id).catch(fail);
-  const dispose = v.dispose; v.dispose = () => { leave(); art.dispose(); dispose(); };
+  const dispose = v.dispose; v.dispose = () => { doc.removeEventListener('fullscreenchange',fullscreenChanged); leave(); art.dispose(); dispose(); };
   // A temporary system overlay hides the document without navigating away.
   v.suspend = () => {
     const stats=flushRead(); session=null;

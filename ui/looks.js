@@ -11,6 +11,7 @@ import {themePicture} from '../core/thumbnail.js';
 import {cleanTheme} from '../core/theme-colors.js';
 import {LOOK_MOST, WALLPAPER_FIT, ICON_FIT, readLookFile, writeLookFile, exportLook, lookParts, lookPatch, wholeLook, wornLook, lookKept, defaultLookPatch} from '../core/looks.js';
 import {lookShot} from './look-shot.js';
+import {objectURLs} from './object-urls.js';
 
 const HELP = '把现在手机的配色、壁纸和图标存成一套，随时一点就换回来。也能导出成一个文件发给别人，对方在这里导入就是同一套。\n版本不一样也能用：图标是按 App 认的，不是按位置。对方这个版本没有的 App，图标先留着，更新插件后自动用上；主题里没做的 App 用默认图标。\n点开一个主题，配色、壁纸、图标三个按钮可以点掉：只换或者只导出其中几样。\n换主题前，没存过的样子会自动存一份，不会丢。\n存下来的图片会缩小，拍摄地点、出图参数这些不会带上。想自己做：解压导出的文件，把 icons 里的图换掉再压缩回 zip，里面的 README.txt 写了怎么命名。\n左滑一行能改名、导出和删除，右滑能多选。';
 const FILE_TYPES = '.zip,application/zip,application/x-zip-compressed,.json,application/json';
@@ -38,12 +39,12 @@ function notesOf(look) {
 }
 
 export function looksPage({ctx, v}) {
-  const {api, win, doc} = ctx;
-  let left = true, phone = null, list = [], urls = [], swipe = null;
+  const {api, win, doc} = ctx, urls = objectURLs(win);
+  let left = true, phone = null, list = [], swipe = null;
   const live = fn => (...args) => { if (!left) return fn(...args); };
   const newId = () => `looks:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-  const urlOf = blob => { const url = win.URL.createObjectURL(blob); urls.push(url); return url; };
-  const letGo = () => { for (const url of urls) win.URL.revokeObjectURL(url); urls = []; };
+  const urlOf = blob => urls.track(blob);
+  const letGo = () => urls.clear();
   async function pluginVersion() {
     try { return (await (await win.fetch(new URL('../manifest.json', import.meta.url))).json())?.version || ''; } catch { return ''; }
   }
@@ -53,12 +54,19 @@ export function looksPage({ctx, v}) {
   async function sourceOf(now) {
     const inLook = new Map(), fromLook = async id => { if (!inLook.has(id)) inLook.set(id, await api.lookFiles(id).catch(() => null)); return inLook.get(id); };
     const fromPhoto = async id => (await api.getPhoto(id).catch(() => null))?.blob || null;
-    const colors = now.skin === 'custom' || now.wallpaper.key === 'custom' ? cleanTheme(now.customTheme) : null, wall = now.wallpaper;
+    const colors = now.skin === 'custom' || now.wallpaper.key === 'custom' || now.wallpaperNight?.key === 'custom' ? cleanTheme(now.customTheme) : null, wall = now.wallpaper, wallNight = now.wallpaperNight;
     const source = {skin: now.skin, iconStyle: now.iconStyle, monoHue: now.monoHue ?? null, icons: {}, ...(colors ? {customTheme: colors} : {})};
     if (wall.kind === 'builtin') source.wallpaper = {key: wall.key};
     else {
       const blob = wall.kind === 'photo' ? await fromPhoto(wall.photoId) : (await fromLook(wall.id))?.wallpaper;
       source.wallpaper = blob ? {blob, done: wall.kind === 'look'} : {key: now.skin};
+    }
+    if (wallNight) {
+      if (wallNight.kind === 'builtin') source.wallpaperNight = {key: wallNight.key};
+      else {
+        const blob = wallNight.kind === 'photo' ? await fromPhoto(wallNight.photoId) : (await fromLook(wallNight.id))?.wallpaperNight;
+        if (blob) source.wallpaperNight = {blob, done: wallNight.kind === 'look'};
+      }
     }
     for (const [app, one] of Object.entries(now.icons)) {
       if (one.kind === 'glyph') { if (one.key !== 'default') source.icons[app] = {glyph: one.key}; continue; }
@@ -70,11 +78,17 @@ export function looksPage({ctx, v}) {
   /** A theme ready to keep: its pictures fitted, the small picture for the list, its file. redraw: pictures of one's own go in drawn anew; from a file, only when too big. */
   async function makeLook(source, {id = newId(), name, author = '', at = Date.now(), made = Date.now(), own = false, redraw = true}) {
     const files = [], shown = {wallpaper: null, icons: {}}, icons = {};
-    let wallpaper = source.wallpaper?.key ? {key: source.wallpaper.key} : undefined, skipped = source.skipped || 0;
+    let wallpaper = source.wallpaper?.key ? {key: source.wallpaper.key} : undefined, wallpaperNight = source.wallpaperNight?.key ? {key: source.wallpaperNight.key} : undefined, skipped = source.skipped || 0;
     if (source.wallpaper?.blob) {
       try {
         const {blob} = await themePicture(win, source.wallpaper.blob, {...WALLPAPER_FIT, redraw: redraw && !source.wallpaper.done}), file = `wallpaper.${EXT[blob.type] || 'png'}`;
         files.push({path: file, blob}); shown.wallpaper = blob; wallpaper = {file};
+      } catch { skipped++; }
+    }
+    if (source.wallpaperNight?.blob) {
+      try {
+        const {blob} = await themePicture(win, source.wallpaperNight.blob, {...WALLPAPER_FIT, redraw: redraw && !source.wallpaperNight.done}), file = `wallpaper-night.${EXT[blob.type] || 'png'}`;
+        files.push({path: file, blob}); wallpaperNight = {file};
       } catch { skipped++; }
     }
     for (const [app, one] of Object.entries(source.icons || {})) {
@@ -85,7 +99,7 @@ export function looksPage({ctx, v}) {
         icons[app] = {file, ...(clear ? {clear: true} : {})};
       } catch { skipped++; }
     }
-    const look = {id, kind: 'look', at, updatedAt: Date.now(), made, name, author, ...(own ? {own} : {}), ...(source.skin ? {skin: source.skin} : {}), ...(source.customTheme ? {customTheme: source.customTheme} : {}), ...(wallpaper ? {wallpaper} : {}), ...(source.iconStyle ? {iconStyle: source.iconStyle, monoHue: source.monoHue ?? null} : {}), icons};
+    const look = {id, kind: 'look', at, updatedAt: Date.now(), made, name, author, ...(own ? {own} : {}), ...(source.skin ? {skin: source.skin} : {}), ...(source.customTheme ? {customTheme: source.customTheme} : {}), ...(wallpaper ? {wallpaper} : {}), ...(wallpaperNight ? {wallpaperNight} : {}), ...(source.iconStyle ? {iconStyle: source.iconStyle, monoHue: source.monoHue ?? null} : {}), icons};
     const thumb = await lookShot(win, look, shown).catch(() => null);
     if (thumb) files.push({path: `preview.${EXT[thumb.type] || 'png'}`, blob: thumb});
     const blob = await writeLookFile(look, files, {version: await pluginVersion(), names: APP_NAMES});

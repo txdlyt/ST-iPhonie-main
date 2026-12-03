@@ -17,7 +17,7 @@ import { buildPeekRequest, cleanPeek, peekId } from './peek.js';
 import { languageCode } from './languages.js';
 import { normalizeMoments, buildMomentsRequest } from './moments.js';
 import { normalizeCalls, buildCallRequest } from './call.js';
-import { normalizeText, activeText, customRequest, listModels, streamText, asMessages, tavernTextRequest, answerRoom, TEXT_PRESET_ID } from './llm.js';
+import { normalizeText, activeText, customRequest, tavernProfileRequest, listModels, streamText, asMessages, tavernTextRequest, answerRoom, TEXT_PRESET_ID } from './llm.js';
 import { normalizeEmbed, embedReady, embedTexts } from './embed.js';
 import { bookId, emptyBook, cleanBook, removeNode, pruneBook } from './memory.js';
 import { normalizeMemoryBooks, normalizeAssistantThreads } from './data-transfer.js';
@@ -361,8 +361,31 @@ export class TTSBackend {
         this.emit('games', { game });
         return true;
     }
+    /** Human-readable owner label for each tavern file referenced by vn.cast, vn.moves, draw.styles and routes. */
+    vnFileOwner(path) {
+        const owners = [];
+        const has = value => value && castFiles(value).includes(path);
+        for (const [name, entry] of Object.entries(this.settings.vn?.cast || {})) {
+            if (!has(entry)) continue;
+            const model = (entry?.models || []).find(m => has(m));
+            if (model) { const tag = model.title || model.file || ''; owners.push(`角色「${name}」的模型${tag ? `「${tag}」` : ''}`); continue; }
+            const outfit = (entry?.outfits || []).find(o => has(o));
+            if (outfit) { owners.push(`角色「${name}」形象「${outfit.label || '未命名'}」的立绘`); continue; }
+            owners.push(`角色「${name}」的${/user\/files\//.test(path) ? '模型' : '立绘'}`);
+        }
+        for (const move of Array.isArray(this.settings.vn?.moves) ? this.settings.vn.moves : Object.values(this.settings.vn?.moves || {})) {
+            if (has(move)) owners.push(`视觉小说动作「${move?.name || move?.label || '自定义动作'}」`);
+        }
+        for (const style of this.settings.draw?.styles || []) {
+            if (style?.cover && has(style.cover)) owners.push(`画风「${style.name || '未命名'}」的效果图`);
+        }
+        for (const route of this.settings.routes || []) {
+            if (route?.ref && has(route.ref)) owners.push(`角色「${route.name || '未命名'}」的参考图`);
+        }
+        return owners.length ? [...new Set(owners)].join('、') : `文件 ${path}`;
+    }
     /** A backup file of the chosen parts (core/backup.js BACKUP_PARTS). Keys and the account scope are never written. */
-    async exportBackup(parts = Object.keys(BACKUP_PARTS), version = '', { password = '' } = {}) {
+    async exportBackup(parts = Object.keys(BACKUP_PARTS), version = '', { password = '', skipMissing = false } = {}) {
         this.assertOpen();
         const want = [...new Set(parts)].filter(part => BACKUP_PARTS[part]);
         if (!want.length) throw Error('请至少选一项要备份的内容');
@@ -380,23 +403,32 @@ export class TTSBackend {
         const assistant = want.includes('assistant') ? await this.exportAssistantThreads() : null;
         // The 视觉小说's 立绘 and 模型 are files in the tavern; the settings only name them. A backup carries the files.
         let vnFiles = null;
+        const skipped = [];
         if (want.includes('vnFiles')) {
             const paths = castFiles([this.settings.vn.cast, this.settings.vn.moves, this.settings.draw.styles.map(s => s.cover || null), this.settings.routes.map(r => r.ref || null)]);
             if (paths.length && !this.syncFiles?.readPath) throw Error('要在酒馆里打开小手机，才能把视觉小说的立绘和模型放进备份（不要的话把这一项关掉）');
             vnFiles = [];
+            const missing = [];
             for (const path of paths) {
                 let blob;
-                try { blob = await this.syncFiles.readPath(path); } catch (error) { throw Error(`备份没有完成：读不到文件 ${path}（${message(error)}）`); }
-                if (!blob) throw Error(`备份没有完成：文件 ${path} 已不在酒馆里，请补回文件，或取消备份立绘和模型`);
+                try { blob = await this.syncFiles.readPath(path); } catch (error) { throw Error(`备份没有完成：读不到${this.vnFileOwner(path)}（${path}，${message(error)}）`); }
+                if (!blob) { missing.push({ path, owner: this.vnFileOwner(path) }); continue; }
                 vnFiles.push({ path, blob });
             }
+            if (missing.length && !skipMissing) {
+                const detail = missing.length === 1
+                    ? `${missing[0].owner}（${missing[0].path}）已不在酒馆里，请补回或清理该条目，或跳过缺失文件继续备份`
+                    : `有 ${missing.length} 个立绘或模型文件已不在酒馆里（${missing.slice(0, 3).map(m => m.owner).join('、')}${missing.length > 3 ? ' 等' : ''}），请补回或跳过缺失文件继续备份`;
+                throw Object.assign(Error(`备份没有完成：${detail}`), { code: 'MISSING_VN_FILES', missingFiles: missing });
+            }
+            skipped.push(...missing);
         }
         const rows = {};
         for (const part of want) if (ROW_PARTS.includes(part)) rows[part] = await this.partRows(part);
         if (want.includes('photos')) rows.albums = await this.partRows('albums');
         const blob = await writeBackup({ version, settings, library, chats, moments, keys, vibeGroups, memories, assistant, vnFiles, rows });
         const day = new Date(), pad = n => String(n).padStart(2, '0');
-        return { blob, name: `ST-iPhonie 备份 ${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}` };
+        return { blob, name: `ST-iPhonie 备份 ${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`, ...(skipped.length ? { skipped } : {}) };
     }
     /** What a backup file holds, to show before restoring. */
     async inspectBackup(file) {
@@ -1279,7 +1311,7 @@ export class TTSBackend {
         const p = patch && typeof patch === 'object' ? patch : {};
         const text = normalizeText({ ...this.settings.text, ...Object.fromEntries(['source', 'active', 'presets'].filter(key => key in p).map(key => [key, clone(p[key])])) });
         const active = text.presets.find(x => x.id === text.active);
-        for (const key of ['name', 'url', 'model', 'temperature', 'maxTokens', 'thinking']) if (key in p) active[key] = p[key];
+        for (const key of ['name', 'url', 'model', 'temperature', 'maxTokens', 'thinking', 'stream', 'proxy', 'profile']) if (key in p) active[key] = p[key];
         return normalizeText(text);
     }
     saveText(patch) {
@@ -1309,7 +1341,7 @@ export class TTSBackend {
     }
     async generateText(context, { use = 'other', signal, connection = '', ...request }) {
         const text = this.textFor(connection);
-        const job = this.requestLog.run('文字模型', {source: text.source, model: text.model, ...request}, () => this.generateTextRaw(context, {...request, background: ['moments','forum'].includes(use)}, signal, use === 'chat', text));
+        const job = this.requestLog.run('文字模型', {source: text.source, model: text.model, ...(text.proxy ? {proxy: true} : {}), ...(text.profile ? {profile: text.profile} : {}), ...request}, () => this.generateTextRaw(context, {...request, background: ['moments','forum'].includes(use)}, signal, use === 'chat', text));
         // A model that never answers must not keep a reply "being voiced / drawn" for ever: after this long the request is given up
         // (the state is freed and the floor can be tried again).
         let timer, result;
@@ -1321,7 +1353,10 @@ export class TTSBackend {
         return answer;
     }
     async generateTextRaw(context, request, signal, details = false, text = activeText(this.settings.text)) {
-        if (text.source === 'custom') return customRequest({ text, key: this.textKeys.get(text.id) || '', prompt: request.prompt, responseLength: request.responseLength, fetch: this.textFetch, signal, details });
+        if (text.source === 'custom') {
+            if (text.profile) return tavernProfileRequest({ context, text, prompt: request.prompt, responseLength: request.responseLength, signal, details });
+            return customRequest({ text, key: this.textKeys.get(text.id) || '', prompt: request.prompt, responseLength: request.responseLength, fetch: this.textFetch, signal, details });
+        }
         if (!context?.generateRaw) throw Error('当前酒馆版本不支持后台生成');
         const valid = this.spaceGuard(), visit = this.space;
         return (this.textTasks ||= new TextTasks()).run(() => this.generateTavernText(context, request), {signal, background: request.background === true, valid: () => !this.closed && this.space === visit && valid()});
@@ -1484,7 +1519,7 @@ export class TTSBackend {
         this.emit('memory', { threadId, reset: true, persisted: true });
     }
     /** Model ids of the custom API (also a free connection check). `draft`: options not saved yet. */
-    textModels(draft) { const text = activeText(this.textWith(draft)); return listModels({ text, key: this.textKeys.get(text.id) || '' }); }
+    textModels(draft) { const text = activeText(this.textWith(draft)); return listModels({ text, key: this.textKeys.get(text.id) || '', fetch: this.textFetch }); }
 
     // ---------- Drawing ----------
     /** Throws while pictures of these engines (all of them when none is named) are drawing or waiting. */
@@ -3525,7 +3560,7 @@ export class TTSBackend {
     /** A theme the phone is showing pictures of stays until another is put on. */
     async deleteLook(id) {
         const phone = await this.library.getPhone();
-        if ([phone.wallpaper, ...Object.values(phone.icons)].some(one => one?.kind === 'look' && one.id === id)) throw Error('手机现在正在用这个主题，先换一个再删');
+        if ([phone.wallpaper, phone.wallpaperNight, ...Object.values(phone.icons)].some(one => one?.kind === 'look' && one.id === id)) throw Error('手机现在正在用这个主题，先换一个再删');
         this.noteGone('looks', [id]);
         await this.appsMutate('looks', () => this.apps.remove(id));
         return true;
@@ -3557,7 +3592,7 @@ export class TTSBackend {
         this.assertOpen();
         const [photos,albums,phone]=await Promise.all([this.library.listPhotos(),this.listAlbums(),this.getPhone()]);
         const chat=this.settings.chat||{},shown=a=>a?.kind==='photo'?a.photoId:null;
-        const keep=new Set([...albums.flatMap(a=>a.photos||[]),shown(phone.wallpaper),...Object.values(phone.icons||{}).map(shown),...Object.values(chat.avatars||{}).map(shown),chat.profile?.backgroundPhoto].filter(Boolean));
+        const keep=new Set([...albums.flatMap(a=>a.photos||[]),shown(phone.wallpaper),shown(phone.wallpaperNight),...Object.values(phone.icons||{}).map(shown),...Object.values(chat.avatars||{}).map(shown),chat.profile?.backgroundPhoto].filter(Boolean));
         for (const id of await this.appPhotoIds()) keep.add(id);
         const rows=photos.filter(p=>!keep.has(p.id));
         return {photos:rows.map(({id,name,size})=>({id,name,size})),count:rows.length,bytes:rows.reduce((n,p)=>n+(p.size||0),0),kept:photos.length-rows.length};
@@ -4162,7 +4197,7 @@ export class TTSBackend {
         this.assertOpen();
         const phone = await this.getPhone(), chat = this.getState().chat || {};
         const shown = a => a?.kind === 'photo' ? a.photoId : null;
-        const used = new Set([shown(phone.wallpaper), ...Object.values(phone.icons || {}).map(shown), ...Object.values(chat.avatars || {}).map(shown), chat.profile?.backgroundPhoto].filter(Boolean));
+        const used = new Set([shown(phone.wallpaper), shown(phone.wallpaperNight), ...Object.values(phone.icons || {}).map(shown), ...Object.values(chat.avatars || {}).map(shown), chat.profile?.backgroundPhoto].filter(Boolean));
         const before = Date.now() - Math.max(0, Number(days) || 0) * 864e5;
         const rows = (await this.library.listPhotos()).filter(r => r.type === 'image/png' && !r.packed && r.packTried !== r.size && !used.has(r.id) && (!days || (r.createdAt || 0) <= before));
         return { photos: rows.map(({ id, name, size }) => ({ id, name, size })), count: rows.length, bytes: rows.reduce((n, r) => n + (r.size || 0), 0) };
