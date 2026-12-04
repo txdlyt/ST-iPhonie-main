@@ -771,10 +771,26 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     if (action === 'zoom' && pic) {
       let viewer; const swipe=message.swipe_id;
       const list = versionsOf(stored(message, tag.hash));
-      // Paging in the viewer also changes which version the chat shows.
-      const pick = i => { if (i !== shown(message, tag.hash)?.index) { keep(message, tag.hash, list, i); saveSoon(); scheduleRender(); } };
+      // Paging in the viewer also changes which version the chat shows. (fork) Only the stored index moves while paging; saving the
+      // chat and redrawing the picture behind the viewer wait until the viewer closes (30 s at the latest), not once per flip.
+      let paged = 0, watch = null;
+      const flush = () => { clearTimeout(paged); paged = 0; watch?.disconnect(); watch = null; saveSoon(); scheduleRender(); };
+      const pick = i => {
+        if (i === shown(message, tag.hash)?.index) return;
+        keep(message, tag.hash, list, i);
+        clearTimeout(paged); paged = setTimeout(flush, 30000);
+        watch ||= new MutationObserver(() => { if (!document.querySelector('.sttts-viewer')) flush(); });
+        watch.observe(document.body, {childList: true});
+      };
+      // (fork) The versions next to the one shown are fetched once it has loaded, so ‹ › finds them already there.
+      const warmed = new Set();
+      const warm = i => {
+        const now = document.querySelector('.sttts-viewer img');
+        const go = () => { for (const j of [i + 1, i - 1]) { const u = list[j]?.url; if (u && !warmed.has(u)) { warmed.add(u); new Image().src = u; } } };
+        if (now && !(now.complete && now.naturalWidth)) now.addEventListener('load', go, {once: true}); else go();
+      };
       Promise.all([viewerCode(), Promise.resolve(backend.favoritePhotoIds?.()).catch(() => null)]).then(([{openImageViewer}, ids]) => (hearts = new Set(ids || []), viewer=openImageViewer({doc: document, from: source?.querySelector?.('img') || source,
-        gallery: {items: list.map(v => ({src: v.url, alt: tag.prompt, info: pictureInfo(v, tag)})), index: pic.index, onIndex: pick},
+        gallery: {items: list.map(v => ({src: v.url, alt: tag.prompt, info: pictureInfo(v, tag)})), index: pic.index, onIndex: i => { pick(i); warm(i); }},
         actions: [
           {label: i => list[i].photoId && hearts.has(list[i].photoId) ? '♥ 已收藏' : '♡ 收藏', run: i => toggleHeart(message, tag, list, i).then(() => false, error => { notice(error.message); return false; })},
           downloadAction(document, downloadPick(list), notice),
