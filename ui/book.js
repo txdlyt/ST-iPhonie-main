@@ -216,12 +216,49 @@ export function bookApp(ctx) {
     };
   }
   // ---------- making ----------
-  function progress(title, done, total, note = '', preview = '') {
+  let progressPreview = null;
+  function progress(title, done, total, note = '', {drawing = false, preview = ''} = {}) {
     if (view !== 'making') return;
-    v.draw(heading('正在做绘本', '', 'Making')
-      + `<div class="bk-progress">${preview ? `<img class="bk-preview" src="${esc(preview)}" alt="">` : ''}<b>${esc(title)}</b><div class="bk-bar"><i style="width:${total ? Math.round(done / total * 100) : 5}%"></i></div><small>${esc(note)}</small></div>
-        <p class="hint">做好的部分随时存着：中途停下，之后在书里点「⋯ → 补画缺的图」接着画。</p>
-        <div class="actions"><button type="button" class="secondary" data-action="bk-stop">停下</button></div>`);
+    let box = v.root.querySelector('.bk-progress');
+    if (!box) {
+      retireProgressPreview();
+      v.draw(heading('正在做绘本', '', 'Making')
+        + `<div class="bk-progress">${drawing ? '<div class="bk-preview-slot" aria-hidden="true"></div>' : ''}<b></b><div class="bk-bar"><i></i></div><small></small></div>
+          <p class="hint">做好的部分随时存着：中途停下，之后在书里点「⋯ → 补画缺的图」接着画。</p>
+          <div class="actions"><button type="button" class="secondary" data-action="bk-stop">停下</button></div>`);
+      box = v.root.querySelector('.bk-progress');
+    }
+    box.querySelector('b').textContent = title;
+    box.querySelector('.bk-bar i').style.width = (total ? Math.round(done / total * 100) : 5) + '%';
+    box.querySelector('small').textContent = note;
+    const slot = box.querySelector('.bk-preview-slot');
+    if (!slot || !preview || progressPreview?.url === preview) return;
+    retireProgressPreview();
+    if (slot.firstElementChild?.getAttribute('src') === preview) return;
+    const image = ctx.doc.createElement('img');
+    image.className = 'bk-preview';
+    image.alt = '';
+    const pending = progressPreview = {url:preview, image};
+    const doneDecoding = ok => {
+      if (progressPreview !== pending) return;
+      progressPreview = null;
+      if (ok && !v.disposed && view === 'making' && slot.isConnected) slot.replaceChildren(image);
+    };
+    if (typeof image.decode === 'function') {
+      image.src = preview;
+      image.decode().then(()=>doneDecoding(true),()=>doneDecoding(false));
+    } else {
+      image.onload = () => doneDecoding(true);
+      image.onerror = () => doneDecoding(false);
+      image.src = preview;
+    }
+  }
+  function retireProgressPreview() {
+    if (!progressPreview) return;
+    const {image} = progressPreview;
+    progressPreview = null;
+    image.onload = image.onerror = null;
+    image.removeAttribute('src');
   }
   /**
    * Spreads without the pictures they were planned with (只用正文的图 / 不要插图): the story's own pictures kept; a
@@ -312,7 +349,7 @@ export function bookApp(ctx) {
     if (view !== 'review' || job) return;
     const id = book.id, me = job = {stop:false};
     view = 'making';
-    progress('准备画插图', 0, missingPictures(book, book.mode === 'story').length);
+    progress('准备画插图', 0, missingPictures(book, book.mode === 'story').length, '', {drawing:true});
     try { await drawMissing(me, {all:book.mode === 'story'}); }
     finally {
       if (job === me) job = null;
@@ -329,12 +366,17 @@ export function bookApp(ctx) {
     let done = 0, failed = 0, last = '', why = '';
     for (const item of todo) {
       if (me.stop || book?.id !== targetId) break;
-      if (view === 'making') progress('画插图', done, todo.length, `第 ${done + failed + 1} 张，共 ${todo.length} 张${item.sheet ? '' : '（封面）'}${failed ? `；${failed} 张没画成` : ''}`, last);
+      if (view === 'making') progress('画插图', done, todo.length, `第 ${done + failed + 1} 张，共 ${todo.length} 张${item.sheet ? '' : '（封面）'}${failed ? `；${failed} 张没画成` : ''}`, {drawing:true, preview:last});
       try {
         const pic = await drawShot(item.sheet, item.k, {owner: await api.getBook(targetId)});
         done++;
         last = await picUrl(pic);
-      } catch (error) { failed++; why = error.message; if (error.code === 'PAID') break; }
+      } catch (error) {
+        failed++; why = error.message;
+        // The cell keeps its place and its size; the book's own 补画 action goes on it, so it can be tried again there.
+        if (book?.id === targetId) reader?.failed?.(item.sheet, item.k, error.message);
+        if (error.code === 'PAID') break;
+      }
     }
     if (failed) ctx.notify(`有 ${failed} 张图没画成${why ? `（${why}）` : ''}，之后可以在书里点「⋯ → 补画缺的图」再试`, {error: true});
     return done;
@@ -391,7 +433,7 @@ export function bookApp(ctx) {
     if (!latest || place(latest) !== expected) throw Error('绘本已改动，生成的图已保存在相册');
     Object.assign(slotOf(n, k, latest), s);
     const saved = await api.saveBook(latest, {preserveReaders: true});
-    if (book?.id === target.id) { book = saved; reader?.changed(book, n); }
+    if (book?.id === target.id) { book = saved; await reader?.painted(book, n, k); }
     return s.picture;
   }
 
@@ -406,7 +448,8 @@ export function bookApp(ctx) {
     v.draw('<div class="bk-reading" data-bk-host></div>');
     v.root.classList.add('book-mode');
     reader = mountBookReader({doc: ctx.doc, root: v.root.querySelector('[data-bk-host]'), book, picture: picUrl, sprite, read: (lines, onLine) => api.bookRead(lines, onLine), sound: api.bookSound ? (kind, name) => api.bookSound(kind, name) : null, stop: () => api.stop?.(), at, two: true, draft: true,
-      onClose: () => shelf(), onFull: api.bookStage ? n => full(n) : null, onMenu: n => sheetMenu(n), onPage: n => { at = n; }, notify: (text, error) => ctx.notify(text, {error}), visible: () => ctx.visible?.('picbook') !== false && !ctx.doc.querySelector('.overlay .sheet'), escape: false});
+      onClose: () => shelf(), onFull: api.bookStage ? n => full(n) : null, onMenu: n => sheetMenu(n), onPage: n => { at = n; }, notify: (text, error) => ctx.notify(text, {error}), visible: () => ctx.visible?.('picbook') !== false && !ctx.doc.querySelector('.overlay .sheet'), escape: false,
+      onRetry: (n, k) => redraw(n, k)});
   }
   async function full(n) {
     try { if (reader?.reading) reader.setReading(false); await api.bookStage(book.id, n); }
@@ -484,7 +527,7 @@ export function bookApp(ctx) {
     const k = await menu(ctx, title, [0, 1].map(k => ({key: String(k), icon: 'image', label: k ? '右边那张' : '左边那张', note: s.pictures[k]?.picture ? (s.pictures[k].prompt || '已有图').slice(0, 40) : '还没有图'})));
     return k == null ? null : Number(k);
   }
-  async function drawWithNote(all = false) { const targetId = book.id, me = {stop: false}; ctx.notify('开始画，画好一张放一张'); const n = await drawMissing(job = me, {all}); if (job === me) job = null; if (book?.id === targetId) await reader?.refresh(book); if (n) ctx.notify(`画好了 ${n} 张`); }
+  async function drawWithNote(all = false) { const targetId = book.id, me = {stop: false}; ctx.notify('开始画，画好一张放一张'); const n = await drawMissing(job = me, {all}); if (job === me) job = null; if (book?.id === targetId) reader?.sync(book); if (n) ctx.notify(`画好了 ${n} 张`); }
   function pickBlob() {
     return new Promise(resolve => import('./draw-images.js').then(m => m.pickPicture(ctx, api, '给这一面选一张图')).then(resolve, () => resolve(null)));
   }
@@ -639,7 +682,7 @@ export function bookApp(ctx) {
           slotOf(n, k, owner).people = d.body.querySelector('[data-bk-people]').checked;
           slotOf(n, k, owner).who = [...d.body.querySelectorAll('[data-bk-who][aria-pressed=true]')].map(x => x.dataset.bkWho).slice(0, BOOK_LIMIT.who);
           await drawShot(n, k, {owner, prompt: d.body.querySelector('[data-bk-prompt]').value.trim()});
-          d.close(); if (book?.id === owner.id) await reader?.refresh(book);
+          d.close();
         } catch (error) { b.disabled = false; b.textContent = '再试一次'; ctx.notify(error.message, {error: true}); }
       });
     });
@@ -784,7 +827,7 @@ export function bookApp(ctx) {
   v.leave = () => { bedtime.leave(); if (reader?.reading) reader.setReading(false); };
   v.refresh = () => { if (view === 'shelf') shelf(); else if (view === 'bedtime') bedtime.open(); };
   const dispose = v.dispose;
-  v.dispose = () => { bedtime.dispose(); leaveReader(); if (job) job.stop = true; for (const u of photoUrls.values()) ctx.win.URL.revokeObjectURL(u); dispose(); };
+  v.dispose = () => { retireProgressPreview(); bedtime.dispose(); leaveReader(); if (job) job.stop = true; for (const u of photoUrls.values()) ctx.win.URL.revokeObjectURL(u); dispose(); };
   shelf();
   return v;
 }

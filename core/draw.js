@@ -32,7 +32,7 @@ import {OUTFIT_RULE, OUTFIT_RULE_NL, outfitBlock, outfitLines} from './outfits.j
 
 const primaryRoleRule = draw => draw?.engine === 'nai' && draw.storyNaiRef ? '\n多人配图可在出图块里写一行「主角：名字」，名字取自本张图的角色行。' : '';
 // (fork) The registered looks are put in front of every person by the phone; the planner must not say them again in other words, or the two disagree.
-const LOOKS_RULE = '固定外貌：名单里每个人的固定外貌（年龄、性别、发色发型发长、瞳色、肤色、体型、脸型等）插件每张图都会自动补在最前面。「角色」行里不要再写这些，也不要写它们的同义说法或另一种写法（外貌已有 26 years old 就别再写 26yo，已有 long wavy black hair 就别再写 dark long hair），也不要在「角色」行里再写 1girl、1boy 这类人数词（人数写在场景里）。';
+const LOOKS_RULE = '固定外貌：名单里每个人的固定外貌（年龄、性别、发色发型发长、瞳色、肤色、体型、脸型等）插件每张图都会自动补在最前面。「角色」行里不要再写这些，也不要写它们的同义说法或另一种写法（外貌已有 26 years old 就别再写 26yo，已有 long wavy black hair 就别再写 dark long hair），也不要在「角色」行里再写 1girl、1boy 这类人数词（人数写在场景里）。只有这一格里它确实变了（发型被弄乱、盘起来、湿了……）才写变化的那部分，并另起一行：「去掉：名字｜外貌里被它取代的 tag」（原样照抄外貌里的 tag）。';
 const LOOKS_RULE_NL = '固定外貌：名单里每个人的固定外貌插件每张图都会自动补在最前面。你写这一格的描述时不要再重复年龄、发色发型、瞳色、肤色、体型、脸型，也不要换个说法再写一遍；只写这一格里变了的地方（发型被弄乱、盘起来、湿了……）和动作、表情、衣服、场景。';
 const looksRule = (settings, p) => p && !isBaibai(p) && drawable(settings).some(r => lookOf(settings, r)) ? '\n\n' + (p.natural === true ? LOOKS_RULE_NL : LOOKS_RULE) : '';
 const BLOCK = ['<img>', '画幅：竖 / 横 / 方', '场景：英文 tag', '角色：名字｜这一刻的 tag｜不要出现的 tag｜站位（画面里每个人单独一行，每一行都以「角色：」开头）', '新外貌：名字｜外貌 tag｜外貌的中文描述（只在名单外的新角色第一次出现时写，两份都写）', '</img>'];
