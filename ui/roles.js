@@ -1,11 +1,11 @@
-import {createView, esc, engines, btn, field, input, select, textArea, heading, help, groupTitle, plate, avatar, languageField, languageName, typedLanguages} from './common.js';
+import {createView, esc, engines, btn, field, input, select, textArea, heading, help, groupTitle, plate, avatar, toggle, languageField, languageName, typedLanguages} from './common.js';
 import {swipeRow, mountSwipeList} from './swipe-list.js';
 import {layerSort} from './layer-sort.js';
 import {layerTree, arrangeRows} from '../core/layers.js';
 import {lookTest, lookOf} from '../core/draw.js';
 import {roleSpeechSpeed} from '../core/parameters.js';
 import {openCustomCatalog, modelPicker} from './custom-catalog.js';
-import {voiceModelControl, chooseVoiceModel} from './voice-model-picker.js';
+import {voiceModelControl, chooseVoiceModel, readVoiceModelChoices} from './voice-model-picker.js';
 import {voiceFromLink, customSetOf, customParams, customSlots} from '../core/custom-voice.js';
 import {pickPicture} from './draw-images.js';
 import {VOICE_GENDERS, VOICE_AGES, poolLine, poolKey, readPoolFile, poolFile, guessVoice} from '../core/auto-voice.js';
@@ -141,7 +141,7 @@ export function rolesApp(ctx) {
     swipe = mountSwipeList(list, {ctx,
       hint: '点一下改，按住可以拖动排序；左滑：试听、改、删除；右滑：多选、建组、合并；点组：展开或收起',
       mouseHint: '点一下改，按住可以拖动排序；⋯ 或右键：试听、改、删除；Ctrl / ⌘ 点：多选、建组、合并；点组：展开或收起',
-      sort: {start: (row, point) => query || filter ? null : sort.lift(row, point)},
+      sort: {start: (row, point, picked) => query || filter ? null : sort.lift(row, point, picked)},
       onTap: id => { if (id.startsWith('g:')) sort.toggle(id.slice(2)); },
       onAction: async (key, id) => {
         try {
@@ -286,6 +286,8 @@ export function rolesApp(ctx) {
         </div></details>
         <details data-group="role-persona"><summary>角色资料<small class="fold-note">${r.persona?.trim() ? r.persona.trim().length + ' 字' : '没写（读角色卡）'}</small></summary><div class="fold-body">${field('角色资料', textArea('persona', r.persona || '', 'rows="4" maxlength="4000" placeholder="例如：Hina，17 岁，学生会会长，嘴硬心软，和小春是青梅竹马"'), '聊天、论坛、朋友圈、查手机和电话写这个人时用的资料：身份、性格、说话方式、和谁是什么关系。\n\n酒馆里有这个人的角色卡时，不写也会读角色卡；写了就用这里的。没出场过、也没有角色卡的人（比如只在别的卡里出现的），在这里写几句，模型就不用凭空猜了。世界书照常按名字去找，最近的剧情也一直会带上。')}</div></details>
         <details data-group="role-look"><summary>外貌<small class="fold-note">${esc(lookNote(r))}${r.negative?.trim() ? ' · 有固定负面' : ''}${r.ref ? ' · 有参考图' : ''}${outfitFor(r.name) ? ' · 穿着：' + esc(outfitFor(r.name).slice(0, 18)) : ''}</small></summary><div class="fold-body">${field('外貌 tag', textArea('appearance', r.appearance || '', 'class="code" rows="3" placeholder="例如 1girl, long silver hair, blue eyes, slender"'), '这个角色入画时会自动补上这些 tag，让长相保持一致。写英文 danbooru tag，逗号分隔，只写不会变的特征：1girl 或 1boy、发型发色、瞳色、体型、显眼的特征；衣服、表情、动作让模型按剧情写。已有作品里的角色，把识别 tag 放最前，比如 hatsune miku (vocaloid)。\n\n新角色第一次入画时，模型写的外貌会自动填到这里，可以随时改。')}
+          ${toggle('storyAppearance', '外貌随剧情变化', r.storyAppearance === true, '默认关闭。开启后，正文配图会跟随剧情明确写出的发色、发长、发型、瞳色、体态和孕态变化。变化沿用在当前聊天的后续配图，角色页里保存的固定 tag 会保留。衣服和配饰仍在衣柜管理。漏掉变化时，可以重新规划对应的正文配图。固定参考图仍可能影响画出来的样子。')}
+
           ${field('固定着装 tag', textArea('outfitFixed', r.outfitFixed || '', 'class="code" rows="2" maxlength="600" placeholder="例如 black suit, white shirt, red tie"'), '这个角色平时穿的衣服，英文 tag。只在没有别的信息说他这一刻穿什么时才带：这个聊天里记着的当前服装、这张图的「服装」行、衣柜里穿着的，任何一个有了，这一栏就不带。\n\n建议把衣服从上面的「外貌 tag」挪到这里，外貌 tag 只留长相身材。')}
           ${field('外貌 自然语言', textArea('appearanceNl', r.appearanceNl || '', 'rows="3" maxlength="1500" placeholder="例如 四十二岁女性，黑色长发松散地挽在脑后，皮肤白皙，身材丰腴"'), '出图预设打开「出图块用自然语言」时，入画用这一栏；没打开就用上面的外貌 tag。两栏都写最省事，换预设不用改角色。\n\n用自然语言写，只写不会变的特征：年龄和性别、发型发色、瞳色、体型、肤色；衣服、表情、动作让模型按剧情写。哪一栏留空，就退回用另一栏。\n\n新角色第一次入画时，模型写的外貌会按当前预设的写法，自动填到对应的一栏。')}
           ${field('固定负面', textArea('negative', r.negative || '', 'class="code" rows="2" maxlength="1000" placeholder="例如 glasses, short hair, freckles"'), '这个角色每次入画都不要出现的 tag，写总被画错的地方。\n\nNovelAI V4 以后这是这个人自己的负面；V3 和 ComfyUI 没有分人的负面，会合进整张图的。多人同框时，性别和人数类的词会自动去掉，不然会把别人也压掉。GPT 生图不读负面。')}
@@ -416,7 +418,7 @@ export function rolesApp(ctx) {
       swipe = mountSwipeList(list, {ctx,
         hint: '点一下编辑，按住可以拖动排序；左滑：试听、删除；右滑：多选、建组、导出；点组：展开或收起',
         mouseHint: '点一下编辑，按住可以拖动排序；⋯ 或右键：试听、删除；Ctrl / ⌘ 点：多选、建组、导出；点组：展开或收起',
-        sort: {start: (row, point) => query.trim() ? null : poolSort.lift(row, point)},
+        sort: {start: (row, point, picked) => query.trim() ? null : poolSort.lift(row, point, picked)},
         onTap: id => {
           if (id.startsWith('g:')) { poolSort.toggle(id.slice(2)); return; }
           const pool = favorites(), index = pool.findIndex(v => poolKey(v) === id);
@@ -610,7 +612,10 @@ export function rolesApp(ctx) {
     if (text === was) return;
     try { if (text) api.outfitSave(name, text); else api.outfitDelete(name); } catch (error) { ctx.notify(error.message, {error: true}); }
   }
-  v.on('input', '[data-field]', el => {
+  v.on('change', '[data-field=storyAppearance]', el => {
+    if (current) { current.storyAppearance = el.checked; changed(); }
+  });
+  v.on('input', '[data-field]:not([type=checkbox])', el => {
     if (!current) return;
     if (el.dataset.field === 'outfitNow') { outfitDraft = el.value; changed(); return; }
     current[el.dataset.field] = el.value;
@@ -646,8 +651,9 @@ export function rolesApp(ctx) {
       case 'choose-voice-model': {
         if (!current || current.engine === 'custom') break;
         const target = current, engine = target.engine, connection = api.getState().connections[engine];
-        const result = await api.voiceModels(engine, connection, false);
-        if (v.disposed || current !== target || target.engine !== engine) break;
+        const result = await v.busy(el, () => readVoiceModelChoices(api, engine, connection));
+        if (!result || v.disposed || current !== target || target.engine !== engine || api.getState().connections[engine]?.channel !== connection.channel) break;
+        if (result.note) ctx.notify(result.note);
         const picked = await chooseVoiceModel(ctx, result.models, target.model || '', '跟随引擎 · ' + connection.model);
         if (picked === null || v.disposed || current !== target || target.engine !== engine) break;
         target.model = picked;
@@ -658,9 +664,15 @@ export function rolesApp(ctx) {
       case 'add-role': create(); break;
       case 'role-filter': filter = filter === el.dataset.key ? '' : el.dataset.key; swipe?.done(); for (const b of v.root.querySelectorAll('[data-action=role-filter]')) b.setAttribute('aria-pressed', String(b.dataset.key === filter)); paintRows(); break;
       case 'role-try': await tryLook(el); break;
-      case 'role-ref-pick': { const blob = await pickPicture(ctx, api, '选一张参考图'); if (blob) await putRef(el, blob); break; }
+      case 'role-ref-pick': { const target = current, blob = await pickPicture(ctx, api, '选一张参考图'); if (blob && current === target && !v.disposed) await putRef(el, blob); break; }
       case 'role-ref-tried': if (tried?.blob) await putRef(el, tried.blob); break;
-      case 'role-ref-clear': if (current?.id) { api.clearRoleRef(current.id); delete current.ref; render(); ctx.notify('参考图去掉了'); } break;
+      case 'role-ref-clear': {
+        const target = current;
+        if (target?.id && await ctx.confirm('移除这张角色参考图？', '以后为这个角色出图时，将不会再用这张参考图。') && !v.disposed && current === target) {
+          api.clearRoleRef(target.id); delete target.ref; render(); ctx.notify('参考图去掉了');
+        }
+        break;
+      }
       case 'edit-role': edit(el.dataset.id); break;
       case 'route-engine':
         current = api.switchRouteEngine(current, el.dataset.engine);
@@ -763,10 +775,12 @@ export function rolesApp(ctx) {
       'GPT 画到这个人时，会照着这张图画脸、发型、身材和平常的衣服；画风、动作和场景还是按提示词。正文配图、聊天照片、朋友圈、查手机和绘本都会带上，没放图的人和以前一样。\n\n每多带一张图，GPT 画这张的费用就多一点。中转要支持改图接口（/images/edits），不支持时这张先不带参考图照常画；GPT 的地址是酒馆转发（/proxy/ 开头）或者模型是 dall-e-3 时也带不了。NovelAI 正文配图也可以用这张图。在「设置 → 正文 → 正文出图」开启「使用 NovelAI 角色参考图」，穿搭按剧情画。\n\n图存在酒馆里：同一个酒馆的每台设备都能用，删掉相册里的原图它也还在。');
   }
   async function putRef(el, blob) {
-    const id = current?.id;
+    const target = current, id = target?.id;
     if (!id) return;
     await v.busy(el, async () => {
       try {
+        if (target.ref && !await ctx.confirm('替换角色参考图？', '新图片会取代这个角色目前使用的参考图。')) return;
+        if (current !== target || v.disposed) return;
         const ref = await api.setRoleRef(id, blob);
         if (current?.id === id) { current.ref = ref; render(); }
         ctx.notify('参考图放好了');

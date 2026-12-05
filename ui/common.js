@@ -17,7 +17,7 @@ export const field = (label, control, info = '') => `<div class="field"><span>${
 export const input = (key, value = '', type = 'text', attrs = '') => `<input data-field="${esc(key)}" aria-label="${esc(key)}" type="${type}" value="${esc(value)}" ${attrs}>`;
 export const select = (key, value, choices, attrs = '') => `<span class="select"><select data-field="${esc(key)}" aria-label="${esc(key)}" ${attrs}>${choices.map(([v, t, disabled]) => `<option value="${esc(v)}" ${String(value) === String(v) ? 'selected' : ''} ${disabled ? 'disabled' : ''}>${esc(t)}</option>`).join('')}</select></span>`;
 export const textArea = (key, value, attrs = '') => `<textarea data-field="${esc(key)}" aria-label="${esc(key)}" ${/\brows=/.test(attrs) ? '' : 'rows="5" '}${attrs}>${esc(value)}</textarea>`;
-export const toggle = (key, label, value, info = '') => `<div class="setting-row"><span class="switch-label">${esc(label)}${info ? help(info) : ''}</span><input class="switch" aria-label="${esc(label)}" type="checkbox" data-field="${esc(key)}" ${value ? 'checked' : ''}></div>`;
+export const toggle = (key, label, value, info = '', {disabled = false} = {}) => `<div class="setting-row"><span class="switch-label">${esc(label)}${info ? help(info) : ''}</span><input class="switch" aria-label="${esc(label)}" type="checkbox" data-field="${esc(key)}" ${value ? 'checked' : ''}${disabled ? ' disabled' : ''}></div>`;
 export const empty = (title, detail = '', art = 'music') => `<div class="empty">${icon(art)}<h2>${esc(title)}</h2>${detail ? `<p>${esc(detail)}</p>` : ''}</div>`;
 
 // Page title: small English eyebrow, a big title with a marker underline, and optional actions.
@@ -72,7 +72,8 @@ export function createView(ctx, name) {
   root.dataset.app = name;
   const controller = new ctx.win.AbortController();
   const failed = error => { try { ctx.api.reportDiagnostic?.('应用 · ' + name, error); } catch {} ctx.notify(error.message, {error: true, logged: true}); };
-  let disposed = false, backAt = 0;
+  let disposed = false, backAt = 0, drawnPath = [];
+  const parentPositions = new Map();
   // ---------- motion between drawings of the page ----------
   const motionOn = () => typeof root.animate === 'function' && !ctx.win.matchMedia?.('(prefers-reduced-motion: reduce)').matches && root.isConnected;
   root.addEventListener('click', e => { if (e.target.closest?.(BACKWARD)) backAt = Date.now(); }, {capture: true, signal: controller.signal});
@@ -108,23 +109,41 @@ export function createView(ctx, name) {
   const view = {
     root,
     back: null,
+    // Apps with subpages can supply the current path, from the list to its active child.
+    pagePath: null,
     refresh() {},
     dispose() { disposed = true; controller.abort(); },
     get disposed() { return disposed; },
     // Replaces the view content while keeping scroll position, open <details> groups and the scroll of inner lists
     // marked data-keep-scroll.
-    draw(html) {
-      const y = root.scrollTop, doc = root.ownerDocument, active = root.contains(doc.activeElement) ? doc.activeElement : null;
+    draw(html, restore) {
+      const path = view.pagePath?.() ?? [];
+      let shared = 0;
+      while (shared < Math.min(path.length, drawnPath.length) && path[shared] === drawnPath[shared]) shared++;
+      const samePage = shared === drawnPath.length && shared === path.length;
+      const position = {
+        top: root.scrollTop,
+        opened: [...root.querySelectorAll('details[open]')].map(el => el.dataset.group),
+        inner: new Map([...root.querySelectorAll('[data-keep-scroll]')].map(el => [el.dataset.keepScroll, el.scrollTop])),
+      };
+      if (!samePage) {
+        if (shared === drawnPath.length) parentPositions.set(shared, position);
+        drawnPath = path;
+      }
+      const saved = samePage ? position : shared === path.length ? parentPositions.get(shared) : null;
+      if (!samePage) for (const depth of parentPositions.keys()) if (depth > shared || depth === path.length) parentPositions.delete(depth);
+      const doc = root.ownerDocument, active = samePage && root.contains(doc.activeElement) ? doc.activeElement : null;
       // The box being typed in stays the one with the cursor (a field saved when left redraws the page).
       const focus = active?.dataset.field ? `[data-field="${active.dataset.field}"]` : active?.dataset.param ? `[data-param="${active.dataset.param}"]` : '';
-      const opened = [...root.querySelectorAll('details[open]')].map(el => el.dataset.group);
-      const inner = new Map([...root.querySelectorAll('[data-keep-scroll]')].map(el => [el.dataset.keepScroll, el.scrollTop]));
       const before = motionOn() ? measure() : null, title = before ? titleOf(root) : '';
       root.innerHTML = html;
+      restore?.(root);
       if (before) settleMotion(before, title);
-      for (const el of root.querySelectorAll('details')) if (opened.includes(el.dataset.group)) el.open = true;
-      for (const el of root.querySelectorAll('[data-keep-scroll]')) if (inner.has(el.dataset.keepScroll)) el.scrollTop = inner.get(el.dataset.keepScroll);
-      root.scrollTop = y;
+      if (saved) {
+        for (const el of root.querySelectorAll('details')) if (saved.opened.includes(el.dataset.group)) el.open = true;
+        for (const el of root.querySelectorAll('[data-keep-scroll]')) if (saved.inner.has(el.dataset.keepScroll)) el.scrollTop = saved.inner.get(el.dataset.keepScroll);
+      }
+      root.scrollTop = saved?.top ?? 0;
       const again = focus && root.querySelector(focus);
       if (again && again !== doc.activeElement) { again.focus({preventScroll: true}); if (/^(text|url|search|password)$/.test(again.type) || again.tagName === 'TEXTAREA') try { again.setSelectionRange(again.value.length, again.value.length); } catch { /* not a text box */ } }
     },

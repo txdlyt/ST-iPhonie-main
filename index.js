@@ -45,7 +45,7 @@ import { createBedtimeHost } from './host-bedtime.js';
 let bedtimeHost = null, stopChatClock = null;
 import { createSongHost } from './host-song.js';
 import { createStoryHost } from './host-story.js';
-const RUNTIME_VERSION='1.0.44';
+const RUNTIME_VERSION='1.0.52';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -359,7 +359,15 @@ function unknown(name){if(isPlaceholderRole(name)){player.stop('请在台词中�
 // dragged by its top bar, comes in three sizes, and stays where it was left. On a phone it is full screen as before.
 // Sizes: a share of the window's height, at most this tall, so 小/中/大 differ on any screen.
 const PANEL_KEY='st-iphonie-panel',PANEL_SIZES={s:[600,.7],m:[740,.85],l:[880,1]},PANEL_NAMES={s:'小',m:'中',l:'大'};
-const fullScreen=()=>matchMedia('(pointer: coarse) and (max-width: 540px), (max-width: 360px)').matches;
+function appleTouch() {
+ const nav = globalThis.navigator;
+ return nav?.maxTouchPoints > 1 && /Mac|iPad|iPhone/i.test(`${nav.platform} ${nav.userAgent}`);
+}
+function iosTavern() {
+ const platform = globalThis.__TAURITAVERN_HOST__?.platform;
+ return platform ? platform === 'ios' : !!(globalThis.__TAURITAVERN__ || globalThis.__TAURI_RUNNING__) && appleTouch();
+}
+const fullScreen=()=>matchMedia('(pointer: coarse) and (max-width: 540px), (max-width: 360px)').matches || (appleTouch() || iosTavern()) && innerWidth <= 540;
 let place=(()=>{try{return JSON.parse(localStorage.getItem(PANEL_KEY)||'null')||{};}catch{return {};}})(),drag=null;
 const keepPlace=()=>{try{localStorage.setItem(PANEL_KEY,JSON.stringify(place));}catch{}};
 // The phone inside is always laid out at one design size and scaled to the chosen size, so a small phone is the same
@@ -369,15 +377,87 @@ const DESIGN_H=760,DESIGN_W=Math.round((DESIGN_H-54)*390/844+18);
 // Leave pinch zoom to the browser instead of shrinking the phone to cancel the user's zoom.
 function panelBounds(){const v=globalThis.window?.visualViewport,use=v&&Math.abs((v.scale||1)-1)<.01&&v.width>0&&v.height>0;
  return use?{left:Math.max(0,Math.round(v.offsetLeft||0)),top:Math.max(0,Math.round(v.offsetTop||0)),width:Math.round(v.width),height:Math.round(v.height)}:{left:0,top:0,width:Math.round(innerWidth),height:Math.round(innerHeight)};}
-function syncPanelTheme(){if(!panel?.dataset)return;const t=typeof settings!=='undefined'&&settings?.theme;if(t==='dark'||t==='light')panel.dataset.theme=t;else delete panel.dataset.theme;}
+function syncPanelTheme(){
+ if(!panel?.dataset)return;
+ const theme=typeof settings!=='undefined'&&settings?.theme;
+ const next=theme==='dark'||theme==='light'?theme:undefined;
+ if(panel.dataset.theme===next)return;
+ if(next)panel.dataset.theme=next;else delete panel.dataset.theme;
+}
 // 画画 全屏: the floating phone opens up to the whole window (the phone inside drops its frame), until asked back.
 let panelExpanded=false;
 function panelFull(on){panelExpanded=!!on&&!!panel?.classList.contains('floating');placePanel();return panelExpanded;}
-function placePanel(){if(!panel)return;const float=!fullScreen();panel.classList.toggle('floating',float);if(!float)panelExpanded=false;panel.classList.toggle('expanded',panelExpanded);syncPanelTheme();if(!float||panelExpanded){if(!float&&panel.open&&(globalThis.window?.scrollX||globalThis.window?.scrollY))try{globalThis.window.scrollTo?.(0,0);}catch{}const b=panelBounds();for(const k of ['left','top','width','height']){const next=b[k]+'px';if(panel.style[k]!==next)panel.style[k]=next;}if(frame)for(const k of ['width','height','transform'])frame.style.removeProperty(k);return;}
- const [most,share]=PANEL_SIZES[place.size]||PANEL_SIZES.m,h=Math.round(Math.min(most,(innerHeight-16)*share)),scale=h/DESIGN_H,w=Math.round(DESIGN_W*scale);
- if(frame)Object.assign(frame.style,{width:DESIGN_W+'px',height:DESIGN_H+'px',transform:`scale(${scale})`});
- const x=Math.min(Math.max(8,place.x??innerWidth-w-24),Math.max(8,innerWidth-w-8)),y=Math.min(Math.max(8,place.y??(innerHeight-h)/2),Math.max(8,innerHeight-h-8));
- Object.assign(panel.style,{width:w+'px',height:h+'px',left:Math.round(x)+'px',top:Math.round(y)+'px'});}
+// TT resizes the native WebView on docked keyboard changes. Its window background tracks the whole
+// native window, including on split-screen and Stage Manager. Older TT builds can use the screen size.
+function tavernWindowHeight(width) {
+ const style = document.getElementById?.('bg1')?.style;
+ const hostWidth = parseFloat(style?.getPropertyValue('--tt-window-width'));
+ const hostHeight = parseFloat(style?.getPropertyValue('--tt-window-height'));
+ if (Math.abs(hostWidth - width) <= 32 && hostHeight > 0) return hostHeight;
+ const win = globalThis.window, screen = win?.screen;
+ if (!(screen?.width > 0 && screen.height > 0)) return DESIGN_H;
+ const short = Math.min(screen.width, screen.height), long = Math.max(screen.width, screen.height);
+ const orientation = screen.orientation?.type;
+ const landscape = orientation ? orientation.startsWith('landscape')
+  : Number.isFinite(win.orientation) ? Math.abs(win.orientation) === 90
+  : screen.width > screen.height || width > short + 32;
+ return landscape ? short : long;
+}
+// A touch keyboard can shrink innerHeight as well as visualViewport on some tablet hosts.
+let floatingRest = null, floatingKeyboard = false;
+function panelEditing() {
+ try {
+  return !!frame?.contentDocument?.activeElement?.matches(
+   'textarea:not([readonly],:disabled), input:is([type=text],[type=search],[type=url],[type=email],[type=password],[type=tel],[type=number],:not([type])):not([readonly],:disabled), [contenteditable]:not([contenteditable=false])');
+ } catch { return false; }
+}
+function floatingRoom(bounds) {
+ const width = Math.round(innerWidth), height = Math.round(innerHeight);
+ const visibleHeight = Math.min(height, bounds.height);
+ if (iosTavern()) return {...bounds, height:visibleHeight, fitHeight:tavernWindowHeight(width)};
+ if (!(matchMedia('(pointer: coarse)').matches || appleTouch())) return {left:0, top:0, width, height, fitHeight:height};
+ const editing = panelEditing();
+ const layoutHeight = Math.max(height, bounds.height, document.documentElement?.clientHeight || 0);
+ if (!floatingRest || Math.abs(floatingRest.width - width) > 32) {
+  floatingRest = {width, height:layoutHeight}; floatingKeyboard = false;
+ }
+ const fullHeight = Math.max(layoutHeight, floatingRest.height);
+ floatingKeyboard = (editing || floatingKeyboard) && fullHeight - visibleHeight > (floatingKeyboard ? 34 : 65);
+ if (!editing && !floatingKeyboard) floatingRest = {width, height:layoutHeight};
+ return floatingKeyboard ? {...bounds, height:visibleHeight, fitHeight:fullHeight} : {left:0, top:0, width, height, fitHeight:editing ? fullHeight : height};
+}
+function placePanel() {
+ if (!panel) return;
+ const float = !fullScreen();
+ panel.classList.toggle('floating', float);
+ if (!float) panelExpanded = false;
+ panel.classList.toggle('expanded', panelExpanded);
+ syncPanelTheme();
+ const bounds = panelBounds();
+ if (!float || panelExpanded) {
+  // The browser can briefly pan the layout viewport to keep the active editor in reach.
+  // Fighting that pan while it is moving makes the keyboard and panel bounce.
+  if (!float && panel.open && (window.scrollX || window.scrollY) && !panelEditing()) try { window.scrollTo?.(0, 0); } catch {}
+  for (const k of ['left','top','width','height']) {
+   const next = bounds[k] + 'px';
+   if (panel.style[k] !== next) panel.style[k] = next;
+  }
+  if (frame) for (const k of ['width','height','transform']) if (frame.style[k]) frame.style.removeProperty(k);
+  return;
+ }
+ const room = floatingRoom(bounds);
+ const [most, share] = PANEL_SIZES[place.size] || PANEL_SIZES.m;
+ const fitted = Math.round(Math.min(most, (room.fitHeight - 16) * share));
+ const scale = fitted / DESIGN_H, w = Math.round(DESIGN_W * scale);
+ const h = Math.min(fitted, room.height - 16);
+ const x = Math.min(Math.max(room.left + 8, place.x ?? room.left + room.width - w - 24), Math.max(room.left + 8, room.left + room.width - w - 8));
+ const y = Math.min(Math.max(room.top + 8, place.y ?? room.top + (room.height - h) / 2), Math.max(room.top + 8, room.top + room.height - h - 8));
+ const set = (el, styles) => {
+  for (const [key, value] of Object.entries(styles)) if (el.style[key] !== value) el.style[key] = value;
+ };
+ if (frame) set(frame, {width:DESIGN_W + 'px', height:Math.round(h / scale) + 'px', transform:'scale(' + scale + ')'});
+ set(panel, {width:w + 'px', height:h + 'px', left:Math.round(x) + 'px', top:Math.round(y) + 'px'});
+}
 /** Dragging from the phone's top bar (inside the frame), in screen coordinates so the moving frame does not matter. */
 function panelDrag(phase,sx,sy){if(!panel?.classList.contains('floating')||panelExpanded)return false;
  if(phase==='start'){const r=panel.getBoundingClientRect(),x=Number.isFinite(parseFloat(panel.style.left))?parseFloat(panel.style.left):r.left,y=Number.isFinite(parseFloat(panel.style.top))?parseFloat(panel.style.top):r.top,w=parseFloat(panel.style.width)||r.width,h=parseFloat(panel.style.height)||r.height;drag={sx,sy,x,y,w,h,dx:0,dy:0};}
@@ -402,6 +482,7 @@ function settlePanelLayout(){for(const id of panelLayoutTimers)clearTimeout(id);
  panelLayoutTimers=[180,500].map(ms=>setTimeout(()=>idle?idle(check,{timeout:400}):check(),ms));}
 function watchPanelLayout(on){const w=globalThis.window,method=on?'addEventListener':'removeEventListener';if(on)panelViewport=w?.visualViewport;
  w?.[method]?.('resize',queuePanelLayout);for(const type of ['orientationchange','pageshow','focus'])w?.[method]?.(type,restorePanelLayout);
+ if(!on||iosTavern())w?.[method]?.('tt-window-changed',queuePanelLayout);
  document[method]('visibilitychange',restorePanelLayout);for(const type of ['resize','scroll'])panelViewport?.[method]?.(type,queuePanelLayout);
  if(!on){cancelAnimationFrame(panelLayoutRaf);panelLayoutRaf=0;for(const id of panelLayoutTimers)clearTimeout(id);panelLayoutTimers=[];panelViewport=null;}}
 // The phone's dialog and frame: made on the first opening, or a moment before it when the entry is brought out.
@@ -413,7 +494,14 @@ function createPanel(){panel=document.createElement('dialog');
  }
  panel.id='sttts-panel';panel.setAttribute('aria-label','ST-iPhonie');panel.setAttribute('role','dialog');frame=document.createElement('iframe');frame.title='ST-iPhonie';frame.allow='microphone; on-device-speech-recognition; fullscreen';frame.src=new URL('ui/index.html',base).href;
  // Made ahead and still closed: the phone is told it is not on screen yet, so opening it comes in the usual way.
- frame.addEventListener('load',()=>{try{listenTouches(frame.contentWindow);}catch{}if(!panel?.open)try{frame.contentWindow?.stTtsPanelVisibility?.(false);}catch{}});
+ frame.addEventListener('load',()=>{
+  try{
+   const win=frame.contentWindow;
+   listenTouches(win);
+   win.addEventListener('focusout',queuePanelLayout);
+   if(!panel?.open)win.stTtsPanelVisibility?.(false);
+  }catch{}
+ });
  panel.append(frame);panel.addEventListener('close',()=>{bedtimeHost?.stop();setTimeout(syncBack,0);floating?.cover(false);frame?.contentWindow?.stTtsPanelVisibility?.(false);if(panelExpanded){panelExpanded=false;placePanel();}callIsland?.refresh();musicIsland?.refresh();voiceIsland?.refresh();});panel.addEventListener('cancel',()=>{if(['playing','generating'].includes(player.phase))player.toggle();});document.body.append(panel);}
 // The entry was brought out (its first tap): the phone is likely next, so its page loads now, once the entry has
 // moved and the page is idle, and the tap that opens it finds it ready (loading it then held the phone back ~0.5 s).
@@ -713,7 +801,14 @@ function mountEntry(){const mount=document.querySelector('#extensions_settings')
 // The tavern's 魔法棒 menu (left of the input) gets a 小手机 item too: a way in without the floating ball or the extensions panel.
 // The menu is made when the tavern starts; an extension enabled before that waits for it a little.
 function mountWand(tries=0){if(!active||document.querySelector('#sttts-wand-entry'))return;const menu=document.querySelector('#extensionsMenu');if(!menu){if(tries<40)setTimeout(()=>mountWand(tries+1),500);return;}const item=document.createElement('div');item.id='sttts-wand-entry';item.className='list-group-item flex-container flexGap5';item.title='打开 ST-iPhonie 小手机';item.innerHTML='<div class="fa-solid fa-mobile-screen-button extensionsMenuExtensionButton"></div><span>小手机</span>';item.addEventListener('click',()=>openPanel());menu.append(item);}
-function syncFloating(){if(!active)return;if(!settings.general.floatingEnabled){floating?.destroy();floating=null;return;}if(floating){floating.applyTheme();floating.animate();return;}floating=new FloatingPlayer({openSettings:()=>openPanel(),prepare:()=>preparePanel(),position:settings.floating,savePosition:p=>{settings.floating=p;persist(settings);},levels:()=>player.sink.levels(),loudness:()=>player.sink.loudness?.()??0,theme:()=>settings.theme,motion:()=>settings.general.waveformEnabled});floating.update({phase:player.phase,message:player.message,engine:player.engine,speaker:player.speaker});}
+function syncFloating(){
+ if(!active)return;
+ if(!settings.general.floatingEnabled){floating?.destroy();floating=null;return;}
+ if(floating){floating.applyTheme();floating.animate();return;}
+ floating=new FloatingPlayer({openSettings:()=>openPanel(),prepare:()=>preparePanel(),position:settings.floating,savePosition:p=>{settings.floating=p;persist(settings);},levels:()=>player.sink.levels(),loudness:()=>player.sink.loudness?.()??0,theme:()=>settings.theme,motion:()=>settings.general.waveformEnabled});
+ floating.cover(!!panel?.open&&!panel.classList.contains('floating'));
+ floating.update({phase:player.phase,message:player.message,engine:player.engine,speaker:player.speaker});
+}
 async function enableInternal(){if(active || window.frameElement?.hasAttribute('data-stip-tavern'))return;const ctx=context();// generateRaw joined the context in 1.13.2, which also ignores minimum_client_version: this keeps older taverns out.
  if(!ctx?.setExtensionPrompt||!ctx.generateRaw||!(ctx.messageFormatter?.addHook||ctx.messageFormatting)||!ctx.updateMessageBlock||!ctx.eventSource?.on||!ctx.eventSource?.removeListener||!ctx.eventTypes||!ctx.extensionSettings||!ctx.saveSettingsDebounced){notice('ST-iPhonie 需要 SillyTavern 1.13.2 或更新版本');return;}if(!globalThis.crypto?.getRandomValues||!globalThis.crypto?.randomUUID){notice('当前浏览器缺少随机数功能，请更新浏览器');return;}if(!globalThis.AudioContext){notice('当前浏览器没有网页音频（Web Audio）功能，不能播放语音；iPhone 需要 iOS 14.5 或更新');return;}speech=browserSpeech(window);backend=new TTSBackend({settings:ctx.extensionSettings[NAMESPACE],soundPack:new URL('sounds/',base).href,persist:storeSettings,notify:notice,change:status,unknown,speech,comfyPictures});stopDiagnostics?.();stopDiagnostics=installDiagnostics(window,(...args)=>backend?.reportDiagnostic(...args),{source:'小手机主页面',owned:text=>text.includes(base.href)});storyWork?.dispose();storyWork=storyIdle(window);settings=backend.settings;player=backend.player;chatIdentityHost=chatSaveHost({doc:document});chatIdentity=createChatSaveIdentity({context,card:openCard,readHeader:chatIdentityHost.readHeader,readPeers:chatIdentityHost.readPeers,chooseLegacy:chatIdentityHost.chooseLegacy,ready:()=>refreshSpace(),error:e=>{if(e?.code!=='CHAT_IDENTITY_CANCELLED')notice(e.message);}});pictures=createPictureHost({outfitChanged:(id,found)=>{wardrobeHost?.outfitsFound(id,found).catch(()=>{});},context,redrawMessage,settings:seen,backend,marker,scheduleRender,notice,voice:voicePlan,speakers,voiced:id=>prepareReply(id,voiceAhead([context()?.chat?.[id]])),wardrobeTags:()=>wardrobeHost?.clothingTags?.()||null,phone:{wanted:()=>!!chats?.phoneAfter(),rule:()=>chats.phoneAfterPlan(),deliver:id=>chats.deliver(id)},openDraw:payload=>{pendingDraw=payload;openPanel();frame?.contentWindow?.stTtsOpenDraw?.();}});globalThis.stIphonie=publicApi({pictures,backend,open:app=>{pendingApp=app||null;openPanel();if(app)frame?.contentWindow?.stTtsOpenApp?.();},ask:async(title,text)=>{const c=SillyTavern.getContext?.();if(typeof c?.callGenericPopup!=='function')return globalThis.confirm(`${title}\n\n${text}`);const box=document.createElement('div');const h=document.createElement('h3');h.textContent=title;const p=document.createElement('p');p.textContent=text;box.append(h,p);return await c.callGenericPopup(box,c.POPUP_TYPE.CONFIRM)===c.POPUP_RESULT.AFFIRMATIVE;}});registerDrawCommand(ctx,()=>globalThis.stIphonie||null,notice);memoryHost=createMemoryHost({context,settings:()=>({...seen(),promptRules:settings.promptRules}),backend,notice});voiceHost=createVoiceHost({context,settings:seen,backend,saidBy});soundHost=createSoundHost({context,settings:seen,backend,notice});callHost=createCallHost({context,settings:seen,backend,notice,ringing,memory:memoryHost});callIsland=createCallIsland({status:()=>callHost.status(),phoneOpen:()=>!!panel?.open,open:()=>openPanel(),hangup:c=>c.state==='ringing'&&c.dir==='in'?callHost.decline():callHost.hangup(),say:text=>callHost.say(text),reply:()=>callHost.reply(),avatar:name=>{const ch=context()?.characters?.find(x=>x?.name===name);return ch?.avatar&&ch.avatar!=='none'?'/thumbnail?type=avatar&file='+encodeURIComponent(ch.avatar):'';}});backend.subscribe(e=>{if(e?.type==='call')callIsland?.refresh(e.call);});const tavernPic=name=>{const ch=context()?.characters?.find(x=>x?.name===name);return ch?.avatar&&ch.avatar!=='none'?'/thumbnail?type=avatar&file='+encodeURIComponent(ch.avatar):'';};msgIsland=createMessageIsland({load:id=>backend.getChatThread(id),phoneOpen:()=>!!panel?.open,openChat:id=>{pendingThread=id;openPanel();frame?.contentWindow?.stTtsOpenThread?.();},send:(id,text)=>backend.chatMutate(id,()=>backend.chats.append(id,[{from:'me',kind:'text',text}],{read:true})),ask:id=>chats.reply(id),read:id=>backend.chatMutate(id,()=>backend.chats.markRead(id)),avatar:tavernPic,label:name=>settings?.chat?.remarks?.[name]||name});// 动态小窗: what is new in 朋友圈 while the phone is away; a tap opens the phone on 动态.
  noteIsland=createNoteIsland({phoneOpen:()=>!!panel?.open,open:()=>{pendingApp='chat:moments';openPanel();frame?.contentWindow?.stTtsOpenApp?.();},avatar:tavernPic,label:name=>settings?.chat?.remarks?.[name]||name});momentsWatch=watchMoments({backend,notify:notes=>noteIsland?.show(notes)});

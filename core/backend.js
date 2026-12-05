@@ -21,14 +21,14 @@ import { normalizeText, activeText, customRequest, tavernProfileRequest, listMod
 import { normalizeEmbed, embedReady, embedTexts } from './embed.js';
 import { bookId, emptyBook, cleanBook, removeNode, pruneBook } from './memory.js';
 import { normalizeMemoryBooks, normalizeAssistantThreads } from './data-transfer.js';
-import { normalizeSync, runSync, removeSync, joinGone, SYNC_PARTS } from './sync.js';
+import { normalizeSync, runSync, removeSync, joinGone, SYNC_PARTS, photoFile, partFile } from './sync.js';
 import { normalizePool } from './auto-voice.js';
 import { normalizeSounds, soundRow, readPack, missingKey, soundName, packRows, parseLinkLines, PACK_FORMAT, SOUND_LIMITS, SOUND_KINDS, normalizeSfx, SFX_MODELS, SFX_FORMATS, SFX_LIMITS } from './sounds.js';
 import { normalizeHost, uploadImage, testHost, hostReady, hostLinks } from './image-host.js';
 import { normalizeTagger, reachableFromHttps } from './tagger.js';
 import { normalizeComic } from './comic-settings.js';
 import { decodeMono, encodeWav } from './audio-join.js';
-import { BACKUP_PARTS, PART_STORES, ROW_PARTS, fieldsOf, writeBackup, readBackup, rowJSON, withBlobs, sealKeys, openKeys } from './backup.js';
+import { BACKUP_PARTS, PART_STORES, ROW_PARTS, fieldsOf, writeBackup, readBackup, rowJSON, withBlobs, sealKeys, openKeys, backupPhotoRows } from './backup.js';
 import { lookPictures, lookThumb } from './looks.js';
 import { DRAWN_SOURCES, FAVORITES, ALBUM_LIMITS, albumName, albumsInOrder } from './albums.js';
 import { paintStore } from './paint-store.js';
@@ -389,8 +389,29 @@ export class TTSBackend {
         this.assertOpen();
         const want = [...new Set(parts)].filter(part => BACKUP_PARTS[part]);
         if (!want.length) throw Error('请至少选一项要备份的内容');
-        const stores = want.flatMap(part => PART_STORES[part]);
+        const stores = want.flatMap(part => PART_STORES[part]).filter(store => store !== 'photos');
         const library = stores.length ? await this.library.exportRows(stores) : {};
+        if (want.includes('photos')) {
+            const files = this.settings.sync.enabled && this.syncFiles;
+            let manifest;
+            const recover = async row => {
+                if (!files?.read) return null;
+                try {
+                    manifest ??= Promise.resolve(files.read(partFile('photos'))).then(text => JSON.parse(text));
+                    const entries = await manifest;
+                    // Imported IDs can collide after filename sanitization. Accept only a unique, matching revision.
+                    const name = photoFile(row);
+                    const matches = entries.filter(entry => photoFile(entry) === name);
+                    const other = matches[0];
+                    if (matches.length !== 1 || !['id','type','size','createdAt','updatedAt'].every(key => row[key] === other[key])) return null;
+                    const file = await files.read(name, {blob: true});
+                    if (!file || !row.size || file.size !== row.size) return null;
+                    const bytes = new Uint8Array(await file.arrayBuffer());
+                    return bytes.length === row.size ? bytes : null;
+                } catch { return null; }
+            };
+            library.photos = backupPhotoRows(this.library, recover);
+        }
         let settings = null;
         if (want.includes('settings')) { settings = this.getState(); delete settings.scope; delete settings.floating; }
         const chats = want.includes('chats') ? await this.chats.exportThreads() : null, moments = want.includes('moments') ? await this.moments.exportPosts() : null;
@@ -425,7 +446,9 @@ export class TTSBackend {
         }
         const rows = {};
         for (const part of want) if (ROW_PARTS.includes(part)) rows[part] = await this.partRows(part);
-        if (want.includes('photos')) rows.albums = await this.partRows('albums');
+        if (want.includes('photos')) rows.albums = await this.partRows('albums').catch(error => {
+            throw Error('备份没有完成：无法读取相簿和收藏清单（' + (error.name || '读取异常') + '）');
+        });
         const blob = await writeBackup({ version, settings, library, chats, moments, keys, vibeGroups, memories, assistant, vnFiles, rows });
         const day = new Date(), pad = n => String(n).padStart(2, '0');
         return { blob, name: `ST-iPhonie 备份 ${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`, ...(skipped.length ? { skipped } : {}) };
@@ -795,6 +818,10 @@ export class TTSBackend {
         else delete patch.relay;
         if (engine === 'fish' && 'relayApi' in patch) { if (!['fish', 'openai'].includes(patch.relayApi)) throw Error('中转接口格式无效'); this.balances.delete('fish'); }
         else if (engine !== 'fish') delete patch.relayApi;
+        // The billing channel: only the two there are. Leaving it out keeps whatever was saved (none = the old
+        // behaviour), so an old configuration is not changed by an upgrade.
+        if (engine === 'fish' && 'channel' in patch) { if (!['api', 'subscription'].includes(patch.channel)) throw Error('计费通道无效'); }
+        else if (engine !== 'fish') delete patch.channel;
         delete patch.configs;
         const next = this.getState();
         next.connections[engine] = { ...next.connections[engine], ...patch, params: { ...next.connections[engine].params, ...clone(patch.params || {}) } };
@@ -1999,7 +2026,11 @@ export class TTSBackend {
     addPixaiRef(ref) { if (ref && typeof ref.image === 'string' && ref.image && this.pixaiRefs.length < 3) this.pixaiRefs.push({ image: ref.image, preview: typeof ref.preview === 'string' ? ref.preview : '' }); }
     removePixaiRef(index) { this.pixaiRefs = this.pixaiRefs.filter((_, n) => n !== index); }
     getPixaiRefs() { return this.pixaiRefs.map(x => ({ preview: x.preview })); }
-    async comfyCatalog(url) { this.assertOpen(); return comfyCatalog({ fetch: this.imageFetch, headers: this.tavernHeaders(), url: comfyUrl(url ?? this.settings.draw.comfy.url) }); }
+    async comfyCatalog(url) {
+        this.assertOpen();
+        const c = this.settings.draw.comfy;
+        return comfyCatalog({ fetch: this.imageFetch, headers: this.tavernHeaders(), url: comfyUrl(url ?? c.url), transport: c.loraTransport });
+    }
     async comfyClips({transport, signal} = {}) { this.assertOpen(); const c = this.settings.draw.comfy; return comfyClips({fetch: this.imageFetch, url: c.url, transport: transport ?? c.loraTransport, signal}); }
     async comfyLoras({transport, signal} = {}) { this.assertOpen(); const c = this.settings.draw.comfy; return comfyLoras({fetch: this.imageFetch, url: c.url, transport: transport ?? c.loraTransport, signal}); }
     async comfyWorkflows() { this.assertOpen(); return tavernWorkflows({ fetch: this.imageFetch, headers: this.tavernHeaders() }); }
@@ -4328,6 +4359,25 @@ export class TTSBackend {
         // Models only on Fish's own /v1/tts: without a relay they go through the tavern's proxy, which must be on.
         const native = engine === 'fish' && TTSParameters.fishBase(current) === FISH_API ? catalog.models.filter(m => TTSParameters.fishNative({ ...current, model: m.id })).map(m => m.id) : [];
         catalog.modelNote = native.length && tauriTavern() ? `${native.join('、')} 现在只在 Fish 自己的接口上，网页不能直接调用。TauriTavern 现在还没有酒馆的转发功能，要在下面的「中转」里填一个 Fish 格式的中转才能用这个模型；TauriTavern 以后加上转发，或者 Fish 把它放进网页能用的接口，就不用中转了。` : native.length ? `${native.join('、')} 现在只在 Fish 自己的接口上，网页不能直接调用，要借酒馆转发：在酒馆的 config.yaml 里把 enableCorsProxy 改成 true，然后重启酒馆（用中转的不用改）。Fish 把它放进网页能用的接口以后会自动直连。` : '';
+        // Which models the subscription's credits cover is Fish's own say, read from its tool schema — not the API's
+        // list, which says nothing about credits. With no list published we say so instead of guessing, and only a
+        // model the service itself declares as the default is shown as one.
+        if (engine === 'fish') {
+            const connected = !!this.providers.fishMcp?.status().connected;
+            const channel = TTSParameters.fishChannel(current, connected);
+            const speech = connected ? this.providers.fishMcp.speechModels() : {known: false, models: [], declared: ''};
+            catalog.channel = channel;
+            catalog.channelChosen = current.channel === 'api' || current.channel === 'subscription';
+            catalog.subscriptionModels = speech;
+            if (channel === 'subscription') {
+                catalog.models = speech.known
+                    ? catalog.models.map(m => ({...m, supported: speech.models.includes(m.id), reason: speech.models.includes(m.id) ? '' : 'Fish 的订阅工具没有列出这个模型，订阅积分不能保证用它'}))
+                    : catalog.models;
+                catalog.modelNote = speech.known
+                    ? `订阅积分目前只保证这些模型：${speech.models.join('、')}。Fish 以后增减模型，点模型旁的箭头就能刷新，不需要小手机发版。`
+                    : '订阅支持的模型未确认：Fish 的订阅工具没有公布模型列表，小手机无法确认订阅积分能用哪些模型。选中的模型会照发，Fish 不接受时会报错；点模型旁的箭头可以再问一次。';
+            }
+        }
         catalog.groups = catalog.groups.map(group => ({ ...group, fields: group.fields.map(field => ({
             ...field, ...(field.type === 'select' ? { options: TTSParameters.allowed(engine, field, current) } : {}),
             unavailable: TTSParameters.unavailable(engine, field, current),
@@ -4563,6 +4613,7 @@ export class TTSBackend {
             voices: (engine, connection, query) => { engineCheck(engine); return this.providers.voices(engine, connection || this.settings.connections[engine], query); },
             previewRequest: (engine, connection, route, line) => { const request = this.player.buildVoiceRequest(engine, connection || this.settings.connections[engine], route, line); if (request.body.provider?.options?.['fish-audio']?.references) for (const ref of request.body.provider.options['fish-audio'].references) ref.audio = '[本地参考音频]'; if (request.body.audio?.voice?.startsWith?.('data:')) request.body.audio.voice = '[本地克隆样本：' + route.voice + ']'; return request; },
             fishSubscriptionStatus: () => this.providers.fishMcp.status(), fishSubscriptionConnect: () => this.providers.fishMcp.connect(), fishSubscriptionResume: () => this.providers.fishMcp.resume(), fishSubscriptionCompleteManual: text => this.providers.fishMcp.completeManual(text), fishSubscriptionTrace: () => this.providers.fishMcp.trace(), fishSubscriptionDisconnect: () => this.providers.fishMcp.disconnect(), fishSubscriptionBalance: () => this.providers.fishMcp.balance(), fishSubscriptionCredits: refresh => this.providers.fishMcp.credits(refresh),
+            fishSpeechModels: () => this.providers.fishMcp.speechModels(), fishSpeechModelsLoad: () => this.providers.fishMcp.loadSpeechModels(), fishSpeechModelsRefresh: () => this.providers.fishMcp.refreshSpeechModels(),
             status: () => this.player.snapshot(), subscribe: listener => this.subscribe(listener), levels: () => this.player.sink.levels(),
             pendingRole: () => this.player.pending, stop: () => this.player.stop(), toggle: () => this.player.toggle(), resume: () => this.player.continuePending(),
             customSetList: () => this.customSetList(), saveCustomSet: patch => this.saveCustomSet(clone(patch || {})), selectCustomSet: id => this.selectCustomSet(String(id)), deleteCustomSet: id => this.deleteCustomSet(String(id)),

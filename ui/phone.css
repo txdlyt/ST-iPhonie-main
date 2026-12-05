@@ -109,6 +109,8 @@ button[aria-pressed=true] small,.primary small{color:inherit;opacity:.85}
 .stage-bar .stage-actions{display:flex;align-items:center;gap:6px}
 .stage-bar .close{width:36px;height:36px;display:grid;place-items:center;border-radius:50%;color:var(--ink2)}
 .device{position:relative;flex:1;min-height:0;aspect-ratio:390/844;max-width:100%;border-radius:52px;padding:9px;background:linear-gradient(135deg,#f7f8fb,#b9bec8 30%,#eef0f4 52%,#9ea4ae 78%,#e3e6eb);box-shadow:0 0 0 1px #8c929c,0 24px 50px -20px rgba(20,40,80,.45)}
+/* The floating iframe already sets the width; a shorter viewport must not narrow its shell. */
+:root[data-floating] .device{width:100%;aspect-ratio:auto}
 :root[data-theme=dark] .device{background:linear-gradient(135deg,#3a3f4a,#15181f 35%,#2c313b 60%,#101217);box-shadow:0 0 0 1px #3b4150,0 24px 50px -20px #000}
 .power-key{position:absolute;right:-4px;top:22%;width:4px;height:62px;border-radius:0 4px 4px 0;background:#a4a9b1}
 .screen{position:relative;contain:layout;height:100%;border-radius:43px;overflow:hidden;isolation:isolate;background:var(--bg)}
@@ -203,6 +205,8 @@ button[aria-pressed=true] small,.primary small{color:inherit;opacity:.85}
 .app-icon.slot .app-label{opacity:.8}
 .slot-note{text-align:center;font-size:12px;font-weight:700;padding:14px 20px 0;opacity:.85}
 .dots{display:flex;gap:7px;justify-content:center;padding:8px 0 10px;flex-shrink:0}
+/* A width transition lays the row out again; with only a handful of dots that costs nothing, and scaleX would
+   stretch the dot over its neighbour (transform does not move the dots after it). Kept as width. */
 .dots i{width:7px;height:7px;border-radius:50%;background:currentColor;opacity:.3;transition:width .25s,opacity .25s}
 .dots i[data-on]{opacity:.9;width:18px;border-radius:4px}
 .phone-dock{margin:0 12px 24px;padding:12px 4px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-radius:32px;flex-shrink:0;background:rgba(255,255,255,.36);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.55)}
@@ -217,6 +221,21 @@ button[aria-pressed=true] small,.primary small{color:inherit;opacity:.85}
 .nav-button{width:44px;height:44px;display:grid;place-items:center;border-radius:50%;color:var(--accent-ink)}
 .nav-button svg{width:24px;height:24px}
 .app-content{flex:1;min-height:0;position:relative}
+/* A docked tablet keyboard can leave only a few hundred pixels above it. Keep the navigation
+   and input targets full size, and use the space reserved for decorative chrome for the app. */
+@media (max-height:440px){
+  :root[data-floating] .screen[data-view=app] :is(.statusbar,.island:not([data-active]),.home-indicator){display:none}
+  :root[data-floating] .screen[data-view=app] .island[data-active]{top:5px}
+  :root[data-floating] .app-nav{height:44px;padding-top:0}
+  :root[data-floating] .chat-thread .th-head{padding-block:2px 4px}
+  :root[data-floating] .chat-thread .msgs{padding-block:6px 8px}
+  :root[data-floating] .chat-thread .composer{padding-block:6px 8px}
+}
+@media (max-height:340px){
+  /* Keep the back and home buttons in the chat. The host's drag bar returns with the taller window. */
+  :root[data-floating] .stage:has(.screen[data-view=app] .view.chat-mode:not([hidden])){padding-bottom:4px}
+  :root[data-floating] .stage:has(.screen[data-view=app] .view.chat-mode:not([hidden])) > .stage-bar{display:none}
+}
 .view{position:absolute;inset:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;padding:0 16px 40px;scrollbar-width:none}
 .view::-webkit-scrollbar{display:none}
 /* Assistant keeps its composer in reach; generated HTML stays inside its own frame. */
@@ -347,9 +366,10 @@ button[aria-pressed=true] small,.primary small{color:inherit;opacity:.85}
 .setting-row>.switch-label>.info{vertical-align:middle;margin-left:6px}
 .setting-row small{font-weight:600}
 .switch{appearance:none;-webkit-appearance:none;width:50px;height:30px;border-radius:999px;background:var(--line);position:relative;flex-shrink:0;cursor:pointer;margin:0;transition:background .2s}
-.switch:after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;box-shadow:0 2px 4px rgba(0,0,0,.2);transition:transform .25s cubic-bezier(.3,1.4,.5,1)}
+.switch:after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;box-shadow:0 2px 4px rgba(0,0,0,.2);transition:transform .25s cubic-bezier(.3,1.4,.5,1),width .12s ease-out}
 .switch:checked{background:var(--e-btn,var(--accent-btn))}
 .switch:checked:after{transform:translateX(20px)}
+[data-app=settings] [data-field=storyTools]:disabled{opacity:.55;cursor:default}
 .info{width:22px;height:22px;min-width:22px;border-radius:50%;border:1.5px solid var(--ink2);color:var(--ink2);font:italic 700 12px Georgia,serif;display:inline-grid;place-items:center;position:relative;padding:0}
 .info:before{content:"";position:absolute;inset:-11px}
 .primary,.secondary,.danger{min-height:46px;padding:10px 20px;border-radius:999px;font-size:15px;font-weight:800;display:inline-flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;transition:transform .12s,box-shadow .12s}
@@ -430,6 +450,8 @@ details>div{padding-bottom:10px}
 
 /* ---------- Sheets, toast, lock ---------- */
 .overlay,.overlay-out{position:absolute;inset:0;z-index:60;display:flex;align-items:flex-end;padding:10px 10px 22px;background:rgba(10,20,40,.36);animation:fade .2s}
+.sheet-drag-shade{position:absolute;inset:0;pointer-events:none}
+.sheet-drag-shade + .sheet{position:relative}
 .overlay-out,.overlay-out .sheet{animation:none;pointer-events:none}
 .overlay[data-over],.overlay-out[data-over]{background:rgba(10,20,40,.22)}
 .overlay.reading-chat-overlay,.overlay.reading-chat-overlay .sheet{animation:none}
@@ -1087,7 +1109,7 @@ details>div{padding-bottom:10px}
 .qq-tabs button:active .qq-tab-ico{transform:scale(.86);transition-duration:.08s}
 .cc-toggle .bubble{transition:transform .38s cubic-bezier(.3,1.7,.45,1),background .2s,color .2s}
 .cc-toggle:active .bubble{transform:scale(.88);transition-duration:.08s}
-.segmented button{transition:background .25s,color .25s,box-shadow .25s,transform .35s cubic-bezier(.3,1.7,.45,1)}
+.segmented button{transition:transform .35s cubic-bezier(.3,1.7,.45,1)}
 .segmented button:active{transform:scale(.95)}
 .switch:active:after{width:30px}
 .switch:checked:active:after{transform:translateX(14px)}
@@ -1669,8 +1691,10 @@ button.moment-note{color:var(--accent-ink);text-decoration:underline;text-underl
 .pp-blank svg{width:24px;height:24px;justify-self:center}
 .pp-blank em{font-style:normal;font-size:11px;line-height:1.35;color:#fff;text-shadow:0 1px 4px rgba(0,0,0,.25);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .pp-w-photo .pp-blank em{display:none}
-.pp-wait{position:absolute;inset:0;background:linear-gradient(110deg,transparent 30%,rgba(255,255,255,.55) 50%,transparent 70%) 0 0/200% 100%;animation:pp-shimmer 1.4s linear infinite}
-@keyframes pp-shimmer{to{background-position:-200% 0}}
+/* The light passes over on the compositor (translateX) rather than repainting a background every frame; .pp-shot clips it. */
+.pp-wait{position:absolute;inset:0;overflow:hidden}
+.pp-wait::after{content:"";position:absolute;inset:0;background:linear-gradient(110deg,transparent 30%,rgba(255,255,255,.55) 50%,transparent 70%);transform:translateX(-100%);animation:pp-shimmer 1.4s ease-in-out infinite}
+@keyframes pp-shimmer{to{transform:translateX(100%)}}
 .pp-viewer{--pp-bg:#000;color:#fff}
 .pp-viewer .pp-bar{background:rgba(20,20,20,.85);border-color:rgba(255,255,255,.08)}
 .pp-viewer .pp-bar>b{color:#fff}
@@ -2858,6 +2882,28 @@ summary:has(.fold-note):after{margin-left:8px;flex-shrink:0}
 .pl-list{display:flex;flex-direction:column;gap:6px}
 .pl-row{position:relative;border-radius:16px;overflow:hidden;background:var(--danger-soft)}
 .pl-row.dragging{z-index:3;box-shadow:0 12px 26px -10px rgba(0,0,0,.45);transition:none}
+.pl-row.drag-member{visibility:hidden}
+.pl-row.dragging[data-drag-count]{overflow:visible}
+.pl-row.dragging[data-drag-count] .pl-main{border-radius:inherit}
+.pl-row.dragging[data-drag-count] .pl-under{visibility:hidden}
+.pl-row.dragging[data-drag-count]::after,.sw-row.lifted[data-drag-count]::after{content:attr(data-drag-count);position:absolute;inset:5px 5px auto auto;display:grid;place-items:center;min-width:19px;height:19px;padding:0 4px;border-radius:999px;background:var(--accent-btn);color:var(--on-accent);font-size:11px;font-weight:700;pointer-events:none}
+/* A fixed-size edge under the moving face, so selecting more rows adds no moving layers. */
+.pl-row.dragging[data-drag-count] .pl-main::after,.sw-row.lifted[data-drag-count] .sw-main::after{
+  content:'';position:absolute;top:100%;inset-inline:9px;height:5px;box-sizing:border-box;
+  border:1px solid var(--line);border-top:0;border-radius:0 0 8px 8px;background:var(--card2);pointer-events:none
+}
+.pl-row.dragging[data-drag-count]:not([data-drag-count="2"]) .pl-main::after,.sw-row.lifted[data-drag-count]:not([data-drag-count="2"]) .sw-main::after{
+  box-shadow:0 4px 0 -1px var(--card2),0 5px 0 -1px var(--line)
+}
+@media (prefers-reduced-motion:no-preference){
+  .pl-row.dragging[data-drag-count] .pl-main::after,.sw-row.lifted[data-drag-count] .sw-main::after{animation:drag-edge-lift .16s cubic-bezier(.2,.8,.25,1) both}
+  @keyframes drag-edge-lift{from{opacity:0;transform:translateY(-3px) scaleX(.96)}to{opacity:1;transform:none}}
+}
+.pl-list [data-layer-drop="before"]{box-shadow:inset 0 2px var(--accent)}
+.pl-list [data-layer-drop="after"]{box-shadow:inset 0 -2px var(--accent)}
+.pl-list [data-layer-drop="inside"]{box-shadow:inset 0 0 0 2px var(--accent)}
+.pl-row[data-layer-drop="before"] .pl-main{box-shadow:inset 0 2px var(--accent)}
+.pl-row[data-layer-drop="after"] .pl-main{box-shadow:inset 0 -2px var(--accent)}
 .pl-under{position:absolute;inset:0 0 0 auto;display:flex}
 .pl-under button{width:56px;font-size:12.5px;font-weight:800;color:#fff;background:#8a93a6}
 .pl-under button:nth-child(2){background:#3a9cf0}
@@ -3078,10 +3124,14 @@ summary:has(.fold-note):after{margin-left:8px;flex-shrink:0}
 @media (prefers-reduced-motion:reduce){.sw-main,.sw-act,.sw-check,.sw-check svg{transition:none}.sw-bar,.sw-chosen .sw-check{animation:none}}
 @media (prefers-reduced-motion:reduce){.view[data-app=gallery] .photo-grid button,.album-pick button,.album-card{transition:none}.select-bar,.album-more,.album-bar button.pop svg,.canvas-heart.pop svg{animation:none}}
 /* 分段: the fill carried from the old button to the new one (ui/motion.js); the buttons stay over it. */
-.segmented{position:relative}
-.segmented button{position:relative;z-index:1}
+.segmented,.size-chips,.draw-count{position:relative}
+.segmented button,.size-chips button,.draw-count button{position:relative;z-index:1}
+.size-chips{isolation:isolate}
+.size-chips button:not([aria-pressed=true]):not(:disabled){z-index:auto;background:transparent;box-shadow:none}
+.size-chips button:not([aria-pressed=true]):not(:disabled)::before{content:'';position:absolute;inset:0;z-index:-2;border-radius:inherit;background:var(--card);box-shadow:inset 0 0 0 2px var(--line);pointer-events:none}
+.size-chips>.seg-pill{z-index:-1}
 .seg-pill{position:absolute;z-index:0;pointer-events:none;transform-origin:left center}
-.segmented button.seg-arriving{background:transparent!important;border-color:transparent!important;box-shadow:none!important;transition:color .2s,transform .35s cubic-bezier(.3,1.7,.45,1)}
+.size-chips button.seg-arriving,.segmented button.seg-arriving,.draw-count button.seg-arriving{background:transparent!important;border-color:transparent!important;box-shadow:none!important}
 /* Decorated bubbles move only on the last few messages: dozens of moving bubbles would cost a phone every frame. The
    last six are marked by chat.js (data-recent): :nth-last-child() made the browser restyle every message whenever a row
    came or went at the end (the typing dots, each new message). */

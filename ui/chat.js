@@ -99,6 +99,27 @@ export function chatApp(ctx) {
   let mode = 'list', tab = 'msgs', search = '', searching = false, profileOf = '', threadId = null, thread = null, selecting = null, pickFor = 'bring', contactDraft = null, epoch = 0, stick = false;
   let unreadTotal = 0, freshMoments = 0;
   let panel = null, quote = null;
+  const distanceFromEnd = list => list.scrollHeight - list.scrollTop - list.clientHeight;
+  let sizedList = null, listHeight = 0;
+  const listResize = typeof ctx.win.ResizeObserver === 'function' ? new ctx.win.ResizeObserver(([{target}]) => {
+    if (target !== sizedList || !target.isConnected) return;
+    const height = target.clientHeight;
+    if (!height || height === listHeight) return;
+    // Compare with the previous viewport height. After the keyboard shrinks it, the same
+    // scroll position already appears to be far from the end.
+    if (listHeight) {
+      const end = target.scrollHeight;
+      if (end - target.scrollTop - listHeight <= 2) target.scrollTop = end;
+    }
+    listHeight = height;
+  }) : null;
+  function watchMessageList(list) {
+    if (!listResize || list === sizedList) return;
+    listResize.disconnect();
+    sizedList = list;
+    listHeight = list?.clientHeight ?? 0;
+    if (list) listResize.observe(list);
+  }
   const drafts = new Map(), live = typeof api.chatReply === 'function';
   // 草稿: what was typed and not sent stays with its chat in this browser, over a reload or the phone closed and opened.
   const scope = api.getState().scope || 'local', draftKey = id => `st-iphonie-chat-draft:${scope}:${id}`;
@@ -665,7 +686,7 @@ export function chatApp(ctx) {
     // 旁观群 (0.9.35): the user is not in it. A private chat shows how the other one is now (状态, 0.9.35).
     const sub = group ? (thread.watch ? `${thread.members.length} 人 · 你不在群里` : `${thread.members.length} 人 · ${voiced} 人能发语音`) : '';
     const dmStatus = group ? null : contactStatus(api.getState().chat.statusOf?.[ownKey(thread.members[0])], {lastAt: thread.messages.findLast(m => m.from === thread.members[0])?.at || 0});
-    const bring = pendingBring(), scroller = v.root.querySelector('.msgs'), atBottom = !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+    const bring = pendingBring(), scroller = v.root.querySelector('.msgs'), atBottom = !scroller || distanceFromEnd(scroller) < 80;
     const focused = ctx.doc.activeElement?.dataset?.field === 'draft' && v.root.contains(ctx.doc.activeElement);
     track(thread.messages);
     const list = thread.messages.filter(m => !pace.hidden.has(m.id)), waiting = pace.queue[0];
@@ -730,6 +751,7 @@ export function chatApp(ctx) {
         : !group && thread.blocked ? '' : thread.watch ? watchBarHTML() : composerHTML()}
     </div>`, rowsWanted);
     const msgs = v.root.querySelector('.msgs');
+    watchMessageList(msgs);
     if (scene) syncMotion(v.root, ctx.win);
     // The 表情 panel drawn with the page: its categories and the sections not drawn yet (0.9.47).
     const composer = v.root.querySelector('.composer-wrap');
@@ -869,7 +891,7 @@ export function chatApp(ctx) {
   function syncPanel() {
     const wrap = v.root.querySelector('.composer-wrap');
     if (!wrap) return;
-    const msgs = v.root.querySelector('.msgs'), atBottom = msgs && msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 80;
+    const msgs = v.root.querySelector('.msgs'), atBottom = msgs && distanceFromEnd(msgs) < 80;
     const old = wrap.querySelector('.chat-panel');
     old?.remove();
     if (panel) {
@@ -1074,13 +1096,13 @@ export function chatApp(ctx) {
     syncSpace();
     conversationSwipe?.dispose();conversationSwipe=null;
     const ticket = ++epoch;
-    if (api.phoneSpace?.().pending) { v.root.classList.remove('chat-mode', 'qq-mode'); return v.draw(empty('正在等待酒馆聊天', '聊天标识尚未就绪，暂不显示其他聊天的内容。加载完成后会自动跟随；若仍未恢复，请重新打开这段酒馆聊天。', 'chat')); }
+    if (api.phoneSpace?.().pending) { watchMessageList(null); v.root.classList.remove('chat-mode', 'qq-mode'); return v.draw(empty('正在等待酒馆聊天', '聊天标识尚未就绪，暂不显示其他聊天的内容。加载完成后会自动跟随；若仍未恢复，请重新打开这段酒馆聊天。', 'chat')); }
     if (shownMode === 'list' && mode !== 'list') left = {tab, top: v.root.scrollTop};
     const back = shownMode !== 'list' && mode === 'list' && left?.tab === tab ? left.top : null;
     shownMode = mode;
     v.root.classList.toggle('chat-mode', mode === 'thread');
     v.root.classList.toggle('qq-mode', mode === 'list');
-    if (mode !== 'thread') { petsLayer.detach();  }
+    if (mode !== 'thread') { watchMessageList(null); petsLayer.detach(); }
     if (mode === 'thread') return renderThread(ticket, again);
     if (mode === 'profile') return renderProfile(ticket);
     if (mode === 'me') return renderMe();
@@ -1590,11 +1612,13 @@ export function chatApp(ctx) {
       redraw();
     };
     const swipe = mountSwipeList(stickerList, {ctx, bulk:[removeAction],
-      onAction:(_key, name) => {
-        try { remove([name]); } catch (error) { ctx.notify(error.message, {error:true}); }
+      onAction:async (_key, name) => {
+        try {
+          if (await ctx.confirm(`删除表情包「${name}」？`, '聊天里发过的还在。', {over: true}) && d.live) remove([name]);
+        } catch (error) { ctx.notify(error.message, {error:true}); }
       },
       onBulk:async (_key, names) => {
-        if (await ctx.confirm(`删除 ${names.length} 个表情包？`, '聊天里发过的还在。', {over:true})) remove(names);
+        if (await ctx.confirm(`删除 ${names.length} 个表情包？`, '聊天里发过的还在。', {over:true}) && d.live) remove(names);
       }});
     d.onClose(() => swipe.dispose());
     paintStickers(d.body);
@@ -1629,8 +1653,9 @@ export function chatApp(ctx) {
             const box = d.body.querySelector('[data-field=sticker-text]'), found = parseStickers(box.value);
             if (!found.length) throw Error('没认出表情包：要写成「名字」紧跟「http 开头的图片网址」');
             const before = new Set(list().map(s => s.name));
-            api.saveChatOptions({stickers: [...list(), ...found]});
             const fresh = found.filter(s => !before.has(s.name)).length;
+            if (fresh < found.length && (!await ctx.confirm('覆盖同名表情包？', `已有的 ${found.length - fresh} 个同名表情包会换成这次导入的图片。`, {over: true}) || !d.live)) break;
+            api.saveChatOptions({stickers: [...list(), ...found]});
             box.value = ''; redraw();
             ctx.notify(`导入了 ${found.length} 个表情包${found.length - fresh ? `（${found.length - fresh} 个同名的换成了新的）` : ''}`);
             break;
@@ -1784,7 +1809,7 @@ export function chatApp(ctx) {
       'gift-new': () => { d.close(); editGift(null); },
       'gift-edit': b => { d.close(); editGift(api.wallet().gifts.find(g => g.id === b.dataset.id)); },
       'gift-delete': async b => {
-        if (!b.dataset.armed) { b.dataset.armed = '1'; b.textContent = '再点删除'; setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = '删除'; } }, 3000); return; }
+        if (!await ctx.confirm('删除这份自制礼物？', '礼物会从商城的自制礼物列表移除。', {over: true}) || !d.live) return;
         api.deleteGift(b.dataset.id); draw();
       }
     });
@@ -2050,11 +2075,17 @@ export function chatApp(ctx) {
       edit: () => { d.close(); editMessage(m); },
       copy: async () => { d.close(); ctx.notify(await copyText(ctx.win, m.kind === 'voice' ? m.text : m.kind === 'web' ? m.page?.url || quoteText(m) : quoteText(m)) ? '已复制' : '这个浏览器不让复制，可以长按文字手动复制'); },
       recall: async () => {
+        const id = threadId;
+        if (!await ctx.confirm('撤回这条消息？', '原消息会换成一条撤回提示。', {over: true}) || !d.live || threadId !== id) return;
         d.close();
         if (m.kind === 'text') recalled.set(m.id, m.text);
-        await api.updateChatMessage(threadId, m.id, {recall: true});
+        await api.updateChatMessage(id, m.id, {recall: true});
       },
-      delete: async () => { d.close(); await api.deleteChatMessages(threadId, [m.id]); },
+      delete: async () => {
+        const id = threadId;
+        if (!await ctx.confirm('删除这条消息？', '这条消息会从当前聊天记录中移除。', {over: true}) || !d.live || threadId !== id) return;
+        d.close(); await api.deleteChatMessages(id, [m.id]);
+      },
       // Picking like 带进剧情: this one first, then tap others or drag the bars (到最早 / 到最新 take in all on that side).
       'pick-delete': () => { d.close(); selecting = new Set(LINE_KINDS.includes(m.kind) ? [] : [m.id]); pickFor = 'delete'; panel = null; quote = null; render(); },
       reroll: async () => { d.close(); await reroll(); }
@@ -2084,7 +2115,12 @@ export function chatApp(ctx) {
     if (api.chatReroll) return requestReply(threadId, true);
     const list = thread.messages, cut = list.findLastIndex(m => m.from === 'me' && m.kind !== 'system');
     const drop = list.slice(cut + 1).filter(m => m.from !== 'me').map(m => m.id);
-    if (drop.length) await api.deleteChatMessages(threadId, drop);
+    if (drop.length) {
+      const id = threadId;
+      if (!await ctx.confirm('重新回复这一轮？', '当前这一轮的旧回复会先从聊天记录中删除。') || threadId !== id || v.disposed) return;
+      await api.deleteChatMessages(id, drop);
+      if (threadId !== id || v.disposed) return;
+    }
     requestReply();
   }
   /** 发起私聊: one row per contact; 发起群聊 (group): tick who comes in, a name if wanted. */
@@ -2312,7 +2348,10 @@ export function chatApp(ctx) {
         if (list.length >= 6) { ctx.notify('最多 6 个：先点掉一个'); return; }
         api.saveChatOptions({quickReactions: [...list, emoji]}); paint();
       },
-      'qr-reset': () => { api.saveChatOptions({quickReactions: [...REACTIONS]}); paint(); }
+      'qr-reset': async () => {
+        if (!await ctx.confirm('恢复默认回应？', '你选过的常用回应会换成默认的 6 个。', {over: true}) || !d.live) return;
+        api.saveChatOptions({quickReactions: [...REACTIONS]}); paint();
+      }
     }, {over: true});
     function paint() {
       if (!d.live) return;
@@ -3046,7 +3085,7 @@ export function chatApp(ctx) {
     mode = 'list'; tab = 'msgs'; threadId = thread = null; selecting = quote = panel = contactDraft = null;
     search = ''; searching = false; hits = jump = null; knownThreads = []; unreadTotal = freshMoments = 0;
     drawn.thread = null; older = unreadMark = null; unseen = 0; left = null; rowCache.clear(); searchStatuses.clear(); petsLayer.detach(); moments.dispose(); moments.only('');
-    v.root.classList.remove('chat-mode'); v.draw('');
+    watchMessageList(null); v.root.classList.remove('chat-mode'); v.draw('');
     for (const d of [...dialogs]) d.close();
     return true;
   }
@@ -3078,7 +3117,7 @@ export function chatApp(ctx) {
   /** 动态, from the tavern page's 动态小窗. */
   v.showMoments = () => { mode = 'list'; tab = 'moments'; threadId = null; search = ''; moments.only(''); v.root.scrollTop = 0; render(); };
   const dispose = v.dispose;
-  v.dispose = () => { recordingSheet?.close(); stopRecordingPlayback(); conversationSwipe?.dispose(); stopSpace?.(); ctx.win.clearTimeout(hitTimer); ctx.win.clearTimeout(autoTimer); ctx.win.clearTimeout(pace.timer); moments.dispose(); photoURLs.dispose(); bubbleURLs.dispose(); dispose(); };
+  v.dispose = () => { watchMessageList(null); recordingSheet?.close(); stopRecordingPlayback(); conversationSwipe?.dispose(); stopSpace?.(); ctx.win.clearTimeout(hitTimer); ctx.win.clearTimeout(autoTimer); ctx.win.clearTimeout(pace.timer); moments.dispose(); photoURLs.dispose(); bubbleURLs.dispose(); dispose(); };
   render();
   return v;
 }

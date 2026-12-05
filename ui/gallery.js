@@ -31,6 +31,7 @@ export function galleryApp(ctx) {
   // tab: 图库 or 相簿; place: inside a 相簿 ({kind: 'album', id}) or a source ({kind: 'source', key}); selecting: the photos
   // ticked (null when not choosing); shown: the ids in the grid, in order; viewer: the photo open full screen.
   let ownHeart = 0, epoch = 0, tab = 'all', place = null, selecting = null, shown = [], viewer = null, rows = [], byId = new Map(), sources = null, albums = [], hearts = new Set(), gestureAt = 0, drawn = '';
+  v.pagePath = () => place ? [tab, place] : [tab];
   const urlFor = (id, blob) => urls.put(id, blob);
   const importButton = `<label class="chip-button file-button">${icon('import')}导入<input type="file" data-photo-files multiple accept="${IMPORT_TYPES}" aria-label="导入照片"></label>`;
   const photoFile = async id => { const photo = await api.getPhoto(id); if (!photo) throw Error('这张照片已经不在了'); return {source: photo.blob, name: photo.name}; };
@@ -418,7 +419,7 @@ export function galleryApp(ctx) {
   v.root.addEventListener('contextmenu', e => { if (lifted) e.preventDefault(); });
 
   v.back = () => {
-    if (viewer) { viewer.close(); return true; }
+    if (viewer) { viewer.requestClose(); return true; }
     if (selecting) { leaveChoosing(); return true; }
     if (place) { place = null; tab = 'albums'; render().catch(e => ctx.notify(e.message)); return true; }
     return false;
@@ -443,11 +444,11 @@ export function galleryApp(ctx) {
         openPhoto(el.dataset.id, (el.querySelector('img') || el).getBoundingClientRect()); break;
       case 'reload-album': await render(); break;
       case 'reload-page': globalThis.location?.reload(); break; // a store the browser hangs on often only answers again after the page is reloaded
-      case 'album-tab': if (tab !== el.dataset.tab) { tab = el.dataset.tab; selecting = null; await render(); v.root.scrollTop = 0; } break;
-      case 'open-album': place = {kind: 'album', id: el.dataset.albumId}; selecting = null; await render(); v.root.scrollTop = 0; break;
-      case 'open-source': place = {kind: 'source', key: el.dataset.key}; selecting = null; await render(); v.root.scrollTop = 0; break;
+      case 'album-tab': if (tab !== el.dataset.tab) { tab = el.dataset.tab; selecting = null; await render(); } break;
+      case 'open-album': place = {kind: 'album', id: el.dataset.albumId}; selecting = null; await render(); break;
+      case 'open-source': place = {kind: 'source', key: el.dataset.key}; selecting = null; await render(); break;
       case 'album-new':
-        nameSheet('新建相簿', '', async name => { const made = await api.saveAlbum({name}); place = {kind: 'album', id: made.id}; await render(); v.root.scrollTop = 0; });
+        nameSheet('新建相簿', '', async name => { const made = await api.saveAlbum({name}); place = {kind: 'album', id: made.id}; await render(); });
         break;
       case 'album-add': { const album = albumNow(); if (album) await addPhotos(album); break; }
       case 'album-export': { const list = here(); if (list.length) exportSheet(list, albumNow()?.name || sourceNow()?.label || '相册'); break; }
