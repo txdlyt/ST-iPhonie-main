@@ -1,6 +1,5 @@
 import {storyDrawSource, storyRefCandidates} from './core/draw.js';
 import {replacePicture,storyPickerContext} from './ui/replace-picture.js';
-import {makePreview} from './core/thumbnail.js';
 import {replyBody, replyRevision} from './core/reply-revision.js';
 import {storyScope, skippedRanges, mapStory, cleanBody, cleanSkip, NARRATION_BODY, NARRATION_SKIP} from './core/story-scope.js';
 // In-chat pictures: fills the placeholders left by <img>…</img> tags, generates them with NovelAI,
@@ -71,7 +70,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   // picture after DOUBLE_TAP unless a second tap comes first. A slower second tap lands where the picture was before
   // it changed size, so one inside the old spot within SLOW_TAP still counts: the fold is put back and the viewer opens.
   let first = null;
-  const DOUBLE_TAP = 400, SLOW_TAP = 800;
+  const DOUBLE_TAP = 300, SLOW_TAP = 800; // (fork) 300 ms, as long as the phone's own double tap (was 400)
 
   const stored = (message, hash) => message?.extra?.sttts_pics?.[hash] || null;
   /** The version on screen, with its position: {…version, index, count}; null when there is none. */
@@ -136,39 +135,6 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   }
   /** A version's preview file goes with it; a preview that cannot be deleted is no reason to keep the version. */
   const removePreview = version => version?.preview ? removeFile(version.preview).catch(() => {}) : Promise.resolve();
-  /** The 720px preview of a picture, uploaded beside it as `<stamp>-v`: what the chat shows, so the full picture is only
-   *  downloaded when it is opened. '' when the picture itself would do, or the preview could not be made or uploaded. */
-  async function uploadPreview(blob, stamp, folder) {
-    try {
-      const made = await makePreview(blob);
-      return made && !made.same && made.blob ? await upload(made.blob, stamp + '-v', folder) : '';
-    } catch { return ''; }
-  }
-  // Pictures made before previews existed get theirs the first time they are on screen: one at a time, once per session.
-  const previewTried = new Set();
-  let previewChain = Promise.resolve();
-  function backfillPreview(id, message, tag, img) {
-    const url = shown(message, tag.hash)?.url, found = /user\/images\/([^/]+)\/(st-iphonie-\d+)\.[a-z0-9]+$/i.exec(String(url || ''));
-    if (!found || previewTried.has(url)) return;
-    previewTried.add(url);
-    const run = () => { previewChain = previewChain.then(async () => {
-      try {
-        const version = versionsOf(stored(message, tag.hash)).find(v => v.url === url);
-        if (!version || version.preview) return;
-        // The picture was just downloaded to be shown: the browser's own copy answers (nothing is fetched twice).
-        const response = await fetch(url, {cache: 'force-cache'});
-        if (!response.ok) return;
-        const preview = await uploadPreview(await response.blob(), found[2], decodeURIComponent(found[1]));
-        if (!preview) return;
-        const now = versionsOf(stored(context().chat?.[id] === message ? message : null, tag.hash)).find(v => v.url === url);
-        if (!now) { await removeFile(preview).catch(() => {}); return; } // the chat or the picture changed meanwhile
-        now.preview = preview;
-        saveSoon();
-      } catch { /* the full picture keeps being shown */ }
-    }); };
-    if (img?.complete && img.naturalWidth) run(); else img?.addEventListener('load', run, {once: true});
-  }
-
   /** Asks before spending Anlas (or paying for a GPT picture). Returns 'free', 'paid' or false (declined, or no key). params: the picture's, when they are its own; who: the other plugin asking. */
   async function allowed(interactive, params, who = '', refs = [], batchNote = '') {
     if (!backend.drawReady()) { if (interactive) notice(backend.drawMissing() + '，请在小手机的引擎卡包里填写'); return false; }
@@ -263,12 +229,12 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     scheduleRender();
     try {
       const result = await backend.generateImage({...inputs, refs: plan.refs, allowPaid: permission === 'paid', valid: current, name: 'chat', key, label: '正文图片 · ' + tag.prompt.slice(0, 24)});
-      const stamp = 'st-iphonie-' + Date.now(), url = await upload(result.blob, stamp), preview = await uploadPreview(result.blob, stamp);
+      const stamp = 'st-iphonie-' + Date.now(), url = await upload(result.blob, stamp);
       // Only store the picture when the same message is still there with this tag.
       const now = context().chat[id];
       if (now === message && now.swipe_id === swipe && parsePictures(now.mes).some(t => t.hash === tag.hash)) {
         const list = versionsOf(stored(now, tag.hash));
-        list.push({url, photoId: result.photoId, seed: result.seed, width: result.params.width, height: result.params.height, model: result.params.model, steps: result.params.steps, style: result.style, ...(preview ? {preview} : {}), prompt: tag.prompt, characters: inputs.names, referenceRole: plan.name, at: Date.now()});
+        list.push({url, photoId: result.photoId, seed: result.seed, width: result.params.width, height: result.params.height, model: result.params.model, steps: result.params.steps, style: result.style, prompt: tag.prompt, characters: inputs.names, referenceRole: plan.name, at: Date.now()});
         keep(now, tag.hash, list, list.length - 1);
         await context().saveChat();
         if (settings().general.hideStoryWaves) redrawMessage(id, now);
@@ -693,18 +659,17 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       // The 砂糖生图 card, folded: only its bar, with one button that says what it is (the plugin's own words).
       el.innerHTML = `<span class="sttts-pic-card" data-collapsed="true"><span class="sttts-pic-ctl"><button type="button" class="sttts-pic-btn" data-sttts-pic-action="tap" aria-label="展开图片，双击放大查看"><span class="sttts-pic-fold-mark" aria-hidden="true">▸</span>图片已收起${pic.count > 1 ? ` · ${pic.count} 个版本` : ''} · 点一下展开</button></span></span>`;
     } else if (state === 'done') {
-      el.innerHTML = `<span class="sttts-pic-card" data-collapsed="false"><span class="sttts-pic-body"><button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下收起，双击放大查看${pic.count > 1 ? `（${pic.count} 个版本）` : ''}、参数和操作"><img src="${esc(pic.preview || pic.url)}" alt="${esc(tag.prompt)}" loading="lazy" decoding="async"></button></span></span>`;
+      el.innerHTML = `<span class="sttts-pic-card" data-collapsed="false"><span class="sttts-pic-body"><button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下收起，双击放大查看${pic.count > 1 ? `（${pic.count} 个版本）` : ''}、参数和操作"><img src="${esc(pic.url)}" alt="${esc(tag.prompt)}" loading="lazy" decoding="async"></button></span></span>`;
       // Folding and opening again brings back the same <img> (already decoded) instead of a new one.
       const fresh = el.querySelector('.sttts-pic-zoom img'), kept = el.stttsImg;
-      if (kept && kept.getAttribute('src') === (pic.preview || pic.url) && kept.complete && kept.naturalWidth) fresh.replaceWith(kept); else el.stttsImg = fresh;
+      if (kept && kept.getAttribute('src') === (pic.url) && kept.complete && kept.naturalWidth) fresh.replaceWith(kept); else el.stttsImg = fresh;
       el.stttsOpen = pic.url + '|' + pic.count;
-      if (!pic.preview) backfillPreview(id, message, tag, el.querySelector('.sttts-pic-zoom img'));
     } else if (state === 'removed') {
       el.innerHTML = `<span class="sttts-pic-removed">图片已删除<button type="button" data-sttts-pic-action="draw">重新生成</button></span>`;
     } else if (state === 'generating') {
       // Redrawing keeps the current picture on screen with a small note over it.
       el.innerHTML = pic
-        ? frame(`<button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下收起，双击放大查看"><img src="${esc(pic.preview || pic.url)}" alt="${esc(tag.prompt)}" loading="lazy" decoding="async"></button><span class="sttts-pic-note">${esc(waiting)}<button type="button" data-sttts-pic-action="cancel">取消</button></span>`)
+        ? frame(`<button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下收起，双击放大查看"><img src="${esc(pic.url)}" alt="${esc(tag.prompt)}" loading="lazy" decoding="async"></button><span class="sttts-pic-note">${esc(waiting)}<button type="button" data-sttts-pic-action="cancel">取消</button></span>`)
         : frame(`<span class="sttts-pic-wait">${esc(waiting)}<br><button type="button" data-sttts-pic-action="cancel">取消</button></span>`);
     } else if (state === 'error') {
       const again = backend.pixaiRecoverable?.(key) && settings().draw.engine === 'pixai';
@@ -755,14 +720,21 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     else act(button.dataset.stttsPicAction, id, message, tag, button);
     return true;
   }
-  /** (fork) One tap folds or unfolds at once, with no waiting to see whether a second tap follows. A second tap on the same spot
-   *  within SLOW_TAP puts it back (lateSecondTap) and opens the viewer. */
+  /** One tap folds or unfolds after DOUBLE_TAP, unless a second tap comes first: that opens the viewer and nothing folds. */
   function tap(id, message, tag, source) {
     const key = id + ':' + tag.hash;
-    viewerCode().catch(() => {}); // the viewer's code is on the phone by the time a second tap comes
-    const t = first = {key, id, message, tag, was: folds.get(key) ?? settings().draw.fold, at: Date.now(), rect: source.getBoundingClientRect?.(), done: true};
-    act(t.was ? 'unfold' : 'fold', id, message, tag);
+    viewerCode().catch(() => {}); // (fork) the viewer's code is on the phone by the time a second tap comes
+    if (first && !first.done && first.key === key) {
+      clearTimeout(first.timer);
+      first = null;
+      act('zoom', id, message, tag, source.closest('[data-sttts-pic]')?.querySelector('img') ? source : null);
+      return;
+    }
+    if (first && !first.done) { clearTimeout(first.timer); toggle(first); }
+    const t = first = {key, id, message, tag, was: folds.get(key) ?? settings().draw.fold, at: Date.now(), rect: source.getBoundingClientRect?.(), done: false};
+    t.timer = setTimeout(() => toggle(t), DOUBLE_TAP);
   }
+  function toggle(t) { t.done = true; act(t.was ? 'unfold' : 'fold', t.id, t.message, t.tag); }
   /** A second tap that came after the picture already folded or unfolded, on the spot where it was tapped first. */
   function lateSecondTap(event) {
     const t = first, r = t?.rect, x = event.clientX, y = event.clientY;
@@ -811,19 +783,10 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         watch.observe(document.body, {childList: true});
       };
       // (fork) The versions next to the one shown are fetched once it has loaded, so ‹ › finds them already there.
-      const warmed = new Set();
-      const warm = i => {
-        const now = document.querySelector('.sttts-viewer img');
-        // The small preview of the versions next to this one is decoded now, so ‹ › shows them at once; a version without a preview
-        // is fetched whole once this one has loaded.
-        for (const j of [i + 1, i - 1]) { const u = list[j]?.preview; if (u && !warmed.has(u)) { warmed.add(u); const image = new Image(); image.src = u; image.decode?.().catch(() => {}); } }
-        const go = () => { for (const j of [i + 1, i - 1]) { const u = list[j] && !list[j].preview ? list[j].url : ''; if (u && !warmed.has(u)) { warmed.add(u); new Image().src = u; } } };
-        if (now && !(now.complete && now.naturalWidth)) now.addEventListener('load', go, {once: true}); else go();
-      };
       // (fork) The viewer opens as soon as its code is there; the list of 收藏 only changes the heart on its button when it arrives.
       Promise.resolve(backend.favoritePhotoIds?.()).catch(() => null).then(ids => { hearts = new Set(ids || []); viewer?.refresh?.(); });
       viewerCode().then(({openImageViewer}) => (viewer=openImageViewer({doc: document, from: source?.querySelector?.('img') || source,
-        gallery: {items: list.map(v => ({src: v.url, preview: v.preview || '', alt: tag.prompt, info: pictureInfo(v, tag)})), index: pic.index, onIndex: i => { pick(i); warm(i); }},
+        gallery: {items: list.map(v => ({src: v.url, alt: tag.prompt, info: pictureInfo(v, tag)})), index: pic.index, onIndex: pick},
         actions: [
           {label: i => list[i].photoId && hearts.has(list[i].photoId) ? '♥ 已收藏' : '♡ 收藏', run: i => toggleHeart(message, tag, list, i).then(() => false, error => { notice(error.message); return false; })},
           downloadAction(document, downloadPick(list), notice),
@@ -835,13 +798,12 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
           {label:'替换图片',run:()=>replacePicture(storyPickerContext(document,notice),backend.api(),()=>viewer.close(),async photoId=>{
             const photo=await backend.library.getPhoto(photoId);
             if(!photo?.blob) throw Error('图片已不存在');
-            const stamp='st-iphonie-'+Date.now(),url=await upload(photo.blob,stamp),preview=await uploadPreview(photo.blob,stamp);
+            const stamp='st-iphonie-'+Date.now(),url=await upload(photo.blob,stamp);
             if(context().chat[id]!==message || message.swipe_id!==swipe || !parsePictures(message.mes).some(t=>t.hash===tag.hash)) {
               await removeFile(url).catch(()=>{});
-              if(preview) await removeFile(preview).catch(()=>{});
               throw Error('正文已变化，请重新打开插图');
             }
-            const versions=[...versionsOf(stored(message,tag.hash)),{url,...(preview?{preview}:{}),photoId,at:Date.now(),prompt:tag.prompt}];
+            const versions=[...versionsOf(stored(message,tag.hash)),{url,photoId,at:Date.now(),prompt:tag.prompt}];
             const previous=stored(message,tag.hash);
             keep(message,tag.hash,versions,versions.length-1);
             const changed=stored(message,tag.hash);
@@ -1060,12 +1022,12 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       if (!permission || !current()) return;
       const result=await backend.generateImage({...inputs,refs:plan.refs,valid:current,allowPaid:permission==='paid',name:'chat',key:'selection:'+snap.id+':'+end,label:'选段生图 · '+text.slice(0,24)});
       if(!valid()){notice('正文已变化，生成的图片已保留在相册，没有插入旧位置');return;}
-      const stamp='st-iphonie-'+Date.now(),url=await upload(result.blob,stamp),preview=await uploadPreview(result.blob,stamp);
+      const stamp='st-iphonie-'+Date.now(),url=await upload(result.blob,stamp);
       if(!valid()){notice('正文已变化，生成的图片已保留在相册，没有插入旧位置');return;}
       const previous=structuredClone(message.extra?.sttts_pics||{}),pics={...previous};
       for(const t of old)delete pics[t.hash];
       for(const t of old){const next=tags.find(n=>n.start===t.start+(t.start>=end?addition.length:0));if(next && previous[t.hash])pics[next.hash]=previous[t.hash];}
-      pics[tag.hash]={versions:[{url,...(preview?{preview}:{}),photoId:result.photoId,seed:result.seed,width:result.params.width,height:result.params.height,model:result.params.model,style:result.style,prompt:tag.prompt,characters:inputs.names,referenceRole:plan.name,at:Date.now()}],index:0};
+      pics[tag.hash]={versions:[{url,photoId:result.photoId,seed:result.seed,width:result.params.width,height:result.params.height,model:result.params.model,style:result.style,prompt:tag.prompt,characters:inputs.names,referenceRole:plan.name,at:Date.now()}],index:0};
       message.mes=raw;message.extra??={};message.extra.sttts_pics=pics;
       if(Array.isArray(message.swipes))message.swipes[message.swipe_id??0]=raw;
       try{await context().saveChat();}catch(error){
