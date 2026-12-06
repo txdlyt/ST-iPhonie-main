@@ -56,7 +56,7 @@ const infoHTML = info => Array.isArray(info)
  * from: the element the picture was shown in (its size and place are where the viewer starts).
  * info: details shown under the 参数 button, as [[label, value]] rows or plain text.
  * caption: words shown over the bottom of the picture (what a chat photo shows); a tap hides them with the bars.
- * gallery: {items: [{src, alt, info, caption}], index, onIndex?(i)} to page through versions with ‹ ›.
+ * gallery: {items: [{src, alt, info, caption, preview?}], index, onIndex?(i)} to page through versions with ‹ ›.
  * actions: [{label, danger?, run(index)}] extra buttons; `run` may return a promise; the viewer closes after an
  * action unless it returns false. label: words, or label(index) for words that follow the picture shown (收藏 / 已收藏).
  */
@@ -169,10 +169,41 @@ export function openImageViewer({doc = document, src, alt = '', actions = [], fr
     const prev = root.querySelector('[data-v=prev]'), next = root.querySelector('[data-v=next]');
     if (prev) prev.disabled = index === 0;
     if (next) next.disabled = index === items.length - 1;
-    if (img.getAttribute('src') !== item.src) img.src = item.src;
+    // (fork) A picture that has a small preview (the one the chat shows, already on the phone) opens on that at once, and is
+    // swapped for the full picture as soon as it has been loaded and decoded: no black screen while the big file comes.
+    swap = null;
+    if (item.preview && item.preview !== item.src && !readyFull.has(item.src)) {
+      if (img.getAttribute('src') !== item.preview) img.src = item.preview;
+      upgrade(item, index);
+    } else if (img.getAttribute('src') !== item.src) img.src = item.src;
     gallery?.onIndex?.(index);
   }
-  img.addEventListener('load', () => reset());
+  const readyFull = new Set();
+  let swap = null;
+  /** Loads the full picture off screen; when it is ready and still wanted, puts it where the preview is, at the same size. */
+  function upgrade(item, at) {
+    const full = new win.Image();
+    full.src = item.src;
+    const ready = () => {
+      readyFull.add(item.src);
+      if (closed || index !== at || img.getAttribute('src') === item.src) return;
+      swap = img.complete && img.naturalWidth ? {w: nat().w} : null;
+      img.src = item.src;
+    };
+    (full.decode ? full.decode() : new Promise((ok, no) => { full.onload = ok; full.onerror = no; })).then(ready, () => { if (!closed && index === at) img.src = item.src; });
+  }
+  img.addEventListener('load', () => {
+    if (swap) {
+      // Same picture, more pixels: the size on screen stays, and so does any zoom.
+      const k = swap.w / nat().w;
+      swap = null;
+      s *= k;
+      measure();
+      apply();
+      return;
+    }
+    reset();
+  });
   show(index);
   if (img.complete && img.naturalWidth) reset();
 
@@ -336,5 +367,5 @@ export function openImageViewer({doc = document, src, alt = '', actions = [], fr
   });
   root.dataset.chrome = 'on';
   root.querySelector('[data-v=close]').focus({preventScroll: true});
-  return {close, get scale() { return s; }, get index() { return index; }};
+  return {close, refresh: paintActions, get scale() { return s; }, get index() { return index; }};
 }

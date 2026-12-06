@@ -719,8 +719,11 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
 
   /** Fills every picture placeholder in the rendered chat. The tavern's sanitizer renames classes in messages
    *  (sttts-pic becomes custom-sttts-pic), so placeholders are found by their data attributes. */
-  function decorate(currentMessage) {
-    for (const element of document.querySelectorAll('#chat .mes[mesid]')) {
+  let lastCurrent = null;
+  function decorate(currentMessage, only = null) {
+    lastCurrent = currentMessage;
+    const elements = only ? [...only].map(id => document.querySelector(`#chat .mes[mesid="${id}"]`)).filter(Boolean) : document.querySelectorAll('#chat .mes[mesid]');
+    for (const element of elements) {
       const placeholders = element.querySelectorAll('[data-sttts-pic]');
       if (!placeholders.length) continue;
       const id = Number(element.getAttribute('mesid')), message = context().chat[id];
@@ -733,6 +736,10 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       }
     }
   }
+
+  /** (fork) Redraws the pictures of one message at once. Folding, paging and closing the viewer change nothing else, so they no longer
+   *  wait for (and no longer redo) the whole chat's render. */
+  function paint(id) { if (lastCurrent) decorate(lastCurrent, new Set([id])); else scheduleRender(); }
 
   /** Handles clicks inside picture blocks. Returns true when the click was ours. */
   function click(event) {
@@ -748,20 +755,14 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     else act(button.dataset.stttsPicAction, id, message, tag, button);
     return true;
   }
-  /** One tap folds or unfolds; a second tap within DOUBLE_TAP opens the viewer instead. */
+  /** (fork) One tap folds or unfolds at once, with no waiting to see whether a second tap follows. A second tap on the same spot
+   *  within SLOW_TAP puts it back (lateSecondTap) and opens the viewer. */
   function tap(id, message, tag, source) {
     const key = id + ':' + tag.hash;
-    if (first && !first.done && first.key === key) {
-      clearTimeout(first.timer);
-      first = null;
-      act('zoom', id, message, tag, source.closest('[data-sttts-pic]')?.querySelector('img') ? source : null);
-      return;
-    }
-    if (first && !first.done) { clearTimeout(first.timer); toggle(first); }
-    const t = first = {key, id, message, tag, was: folds.get(key) ?? settings().draw.fold, at: Date.now(), rect: source.getBoundingClientRect?.(), done: false};
-    t.timer = setTimeout(() => toggle(t), DOUBLE_TAP);
+    viewerCode().catch(() => {}); // the viewer's code is on the phone by the time a second tap comes
+    const t = first = {key, id, message, tag, was: folds.get(key) ?? settings().draw.fold, at: Date.now(), rect: source.getBoundingClientRect?.(), done: true};
+    act(t.was ? 'unfold' : 'fold', id, message, tag);
   }
-  function toggle(t) { t.done = true; act(t.was ? 'unfold' : 'fold', t.id, t.message, t.tag); }
   /** A second tap that came after the picture already folded or unfolded, on the spot where it was tapped first. */
   function lateSecondTap(event) {
     const t = first, r = t?.rect, x = event.clientX, y = event.clientY;
@@ -769,8 +770,9 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     first = null;
     event.preventDefault();
     folds.set(t.key, t.was);
-    scheduleRender();
-    act('zoom', t.id, t.message, t.tag);
+    paint(t.id);
+    const back = document.querySelector(`#chat .mes[mesid="${t.id}"] [data-sttts-hash="${t.tag.hash}"] .sttts-pic-zoom`);
+    act('zoom', t.id, t.message, t.tag, back);
     return true;
   }
   const downloadPick = list => i => ({source: list[i].url, name: [(list[i].characters || []).join('、') || context()?.name2 || 'ST-iPhonie', list[i].seed].filter(v => v !== undefined && v !== '').join('_')});
@@ -788,11 +790,11 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     }
     if (action === 'cancel') backend.drawQueue?.cancel?.(jobKey(id, tag));
     if (action === 'open') openDraw({...inputsFor(settings(), tag, message.mes, message), tag: tag.prompt, seed: pic?.seed});
-    if (action === 'fold' || action === 'unfold') { folds.set(id + ':' + tag.hash, action === 'fold'); scheduleRender(); }
+    if (action === 'fold' || action === 'unfold') { folds.set(id + ':' + tag.hash, action === 'fold'); paint(id); }
     if ((action === 'prev' || action === 'next') && pic) {
       keep(message, tag.hash, versionsOf(stored(message, tag.hash)), pic.index + (action === 'next' ? 1 : -1));
       saveSoon();
-      scheduleRender();
+      paint(id);
     }
     if (action === 'zoom' && pic) {
       let viewer; const swipe=message.swipe_id;
@@ -800,7 +802,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       // Paging in the viewer also changes which version the chat shows. (fork) Only the stored index moves while paging; saving the
       // chat and redrawing the picture behind the viewer wait until the viewer closes (30 s at the latest), not once per flip.
       let paged = 0, watch = null;
-      const flush = () => { clearTimeout(paged); paged = 0; watch?.disconnect(); watch = null; saveSoon(); scheduleRender(); };
+      const flush = () => { clearTimeout(paged); paged = 0; watch?.disconnect(); watch = null; saveSoon(); paint(id); };
       const pick = i => {
         if (i === shown(message, tag.hash)?.index) return;
         keep(message, tag.hash, list, i);
@@ -812,11 +814,16 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       const warmed = new Set();
       const warm = i => {
         const now = document.querySelector('.sttts-viewer img');
-        const go = () => { for (const j of [i + 1, i - 1]) { const u = list[j]?.url; if (u && !warmed.has(u)) { warmed.add(u); new Image().src = u; } } };
+        // The small preview of the versions next to this one is decoded now, so ‹ › shows them at once; a version without a preview
+        // is fetched whole once this one has loaded.
+        for (const j of [i + 1, i - 1]) { const u = list[j]?.preview; if (u && !warmed.has(u)) { warmed.add(u); const image = new Image(); image.src = u; image.decode?.().catch(() => {}); } }
+        const go = () => { for (const j of [i + 1, i - 1]) { const u = list[j] && !list[j].preview ? list[j].url : ''; if (u && !warmed.has(u)) { warmed.add(u); new Image().src = u; } } };
         if (now && !(now.complete && now.naturalWidth)) now.addEventListener('load', go, {once: true}); else go();
       };
-      Promise.all([viewerCode(), Promise.resolve(backend.favoritePhotoIds?.()).catch(() => null)]).then(([{openImageViewer}, ids]) => (hearts = new Set(ids || []), viewer=openImageViewer({doc: document, from: source?.querySelector?.('img') || source,
-        gallery: {items: list.map(v => ({src: v.url, alt: tag.prompt, info: pictureInfo(v, tag)})), index: pic.index, onIndex: i => { pick(i); warm(i); }},
+      // (fork) The viewer opens as soon as its code is there; the list of 收藏 only changes the heart on its button when it arrives.
+      Promise.resolve(backend.favoritePhotoIds?.()).catch(() => null).then(ids => { hearts = new Set(ids || []); viewer?.refresh?.(); });
+      viewerCode().then(({openImageViewer}) => (viewer=openImageViewer({doc: document, from: source?.querySelector?.('img') || source,
+        gallery: {items: list.map(v => ({src: v.url, preview: v.preview || '', alt: tag.prompt, info: pictureInfo(v, tag)})), index: pic.index, onIndex: i => { pick(i); warm(i); }},
         actions: [
           {label: i => list[i].photoId && hearts.has(list[i].photoId) ? '♥ 已收藏' : '♡ 收藏', run: i => toggleHeart(message, tag, list, i).then(() => false, error => { notice(error.message); return false; })},
           downloadAction(document, downloadPick(list), notice),
