@@ -86,6 +86,10 @@ export interface Route {
     appearance?: string;
     /** 固定着装: English tags worn when nothing says what this person has on right now (the chat's 当前服装, a 服装 line, the 衣柜). */
     outfitFixed?: string;
+    /** Multiple saved appearance tag presets that the user can switch between. */
+    appearances?: Array<{ id: string; name: string; appearance: string; negative?: string }>;
+    /** Currently active preset id inside `appearances`. */
+    activeAppearance?: string;
     storyAppearance?: boolean;
     /** 固定负面: tags kept away from this character in every picture. */
     negative?: string;
