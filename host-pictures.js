@@ -622,15 +622,11 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
 
   function frame(inner) { return `<span class="sttts-pic-frame">${inner}</span>`; }
   const paidButtons = new WeakMap();
-  // (fork) A lazy <img> with no height yet is a 0px line: the block collapses (buttons gone) and some browsers never start loading an image that takes no room.
-  // Until a picture has loaded it keeps a placeholder height (style.css, img:not([data-ok])).
-  function settle(el) {
-    for (const img of el.querySelectorAll('.sttts-pic-zoom img')) {
-      if (img.dataset.ok) continue;
-      if (img.complete && img.naturalWidth) { img.dataset.ok = '1'; continue; }
-      const done = () => { img.dataset.ok = '1'; };
-      img.addEventListener('load', done, {once: true}); img.addEventListener('error', done, {once: true});
-    }
+  /** What an <img> of this picture says about its own shape before it has loaded: the size it was drawn at, so the block has its
+   *  real shape (no guessed height, nothing jumps when it loads, and a lazy picture has room to start loading). Unknown size: loads at once. */
+  function imgShape(pic) {
+    const w = Number(pic?.width), h = Number(pic?.height);
+    return w > 0 && h > 0 ? ` style="--sttts-ar:${w}/${h}" loading="lazy"` : '';
   }
   function fill(el, id, message, tag) {
     const record = stored(message, tag.hash), pic = shown(message, tag.hash), key = jobKey(id, tag), job = jobs.get(key);
@@ -659,7 +655,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       // The 砂糖生图 card, folded: only its bar, with one button that says what it is (the plugin's own words).
       el.innerHTML = `<span class="sttts-pic-card" data-collapsed="true"><span class="sttts-pic-ctl"><button type="button" class="sttts-pic-btn" data-sttts-pic-action="tap" aria-label="展开图片，双击放大查看"><span class="sttts-pic-fold-mark" aria-hidden="true">▸</span>图片已收起${pic.count > 1 ? ` · ${pic.count} 个版本` : ''} · 点一下展开</button></span></span>`;
     } else if (state === 'done') {
-      el.innerHTML = `<span class="sttts-pic-card" data-collapsed="false"><span class="sttts-pic-body"><button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下收起，双击放大查看${pic.count > 1 ? `（${pic.count} 个版本）` : ''}、参数和操作"><img src="${esc(pic.url)}" alt="${esc(tag.prompt)}" loading="lazy" decoding="async"></button></span></span>`;
+      el.innerHTML = `<span class="sttts-pic-card" data-collapsed="false"><span class="sttts-pic-body"><button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下收起，双击放大查看${pic.count > 1 ? `（${pic.count} 个版本）` : ''}、参数和操作"><img src="${esc(pic.url)}" alt="${esc(tag.prompt)}"${imgShape(pic)} decoding="async"></button></span></span>`;
       // Folding and opening again brings back the same <img> (already decoded) instead of a new one.
       const fresh = el.querySelector('.sttts-pic-zoom img'), kept = el.stttsImg;
       if (kept && kept.getAttribute('src') === (pic.url) && kept.complete && kept.naturalWidth) fresh.replaceWith(kept); else el.stttsImg = fresh;
@@ -669,7 +665,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     } else if (state === 'generating') {
       // Redrawing keeps the current picture on screen with a small note over it.
       el.innerHTML = pic
-        ? frame(`<button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下收起，双击放大查看"><img src="${esc(pic.url)}" alt="${esc(tag.prompt)}" loading="lazy" decoding="async"></button><span class="sttts-pic-note">${esc(waiting)}<button type="button" data-sttts-pic-action="cancel">取消</button></span>`)
+        ? frame(`<button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下收起，双击放大查看"><img src="${esc(pic.url)}" alt="${esc(tag.prompt)}"${imgShape(pic)} decoding="async"></button><span class="sttts-pic-note">${esc(waiting)}<button type="button" data-sttts-pic-action="cancel">取消</button></span>`)
         : frame(`<span class="sttts-pic-wait">${esc(waiting)}<br><button type="button" data-sttts-pic-action="cancel">取消</button></span>`);
     } else if (state === 'error') {
       const again = backend.pixaiRecoverable?.(key) && settings().draw.engine === 'pixai';
@@ -679,7 +675,6 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       el.innerHTML = frame(again ? `<span class="sttts-pic-wait">这张图刚才没有收到，PixAI 反代那边可能已经画好了<br><button type="button" data-sttts-pic-action="draw">重新获取</button></span>` : `<span class="sttts-pic-wait">${esc([reason, refNote].filter(Boolean).join(' · '))}<br><button type="button" data-sttts-pic-action="draw">${paidSource ? '同意可能扣点并生成' : '点击生成'}</button></span>`);
       if (paidSource) paidButtons.set(el.querySelector('button'), {source: paidSource, plan});
     }
-    settle(el);
   }
 
   /** Fills every picture placeholder in the rendered chat. The tavern's sanitizer renames classes in messages
