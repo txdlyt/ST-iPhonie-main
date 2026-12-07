@@ -45,7 +45,7 @@ import { createBedtimeHost } from './host-bedtime.js';
 let bedtimeHost = null, stopChatClock = null;
 import { createSongHost } from './host-song.js';
 import { createStoryHost } from './host-story.js';
-const RUNTIME_VERSION='1.0.57';
+const RUNTIME_VERSION='1.0.58';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -77,7 +77,7 @@ function openCard(){const ctx=context();if(ctx?.groupId!==undefined&&ctx?.groupI
  const c=ctx?.characters?.[ctx?.characterId];return c?.avatar?{key:'card:'+c.avatar,name:c.name||'',members:[c.name].filter(Boolean)}:{key:'',name:'',members:[]};}
 /** The roles speaking in these story messages belong to the open card's contacts. */
 // Characters met in a new reply without a voice get one picked ahead of playing (自动挑音色 on, voice on).
-function voiceAhead(messages){if(!active||!voiceHost||settings.general.autoVoice!==true||!voiceOn())return Promise.resolve();const names=new Set();for(const m of messages){if(!m||m.is_user||m.is_system)continue;for(const line of parsed(String(m.mes||''))?.lines||[])if(line.role&&!isPlaceholderRole(line.role)&&!seen().routes.find(r=>r.name===line.role)?.voice)names.add(line.role);}return Promise.allSettled([...names].map(name=>voiceHost.pick(name).then(r=>notice(`给「${name}」挑好了音色：${r.autoName||r.voice}（自动挑的，在角色 App 里可以换）`))));}
+function voiceAhead(messages){if(!active||!voiceHost||settings.general.autoVoice!==true||!voiceOn())return Promise.resolve();const names=new Set();for(const m of messages){if(!m||m.is_user||m.is_system)continue;for(const line of parsed(String(m.mes||''))?.lines||[])if(line.role&&!isPlaceholderRole(line.role)&&!seen().routes.find(r=>r.name===line.role)?.voice)names.add(line.role);}return Promise.allSettled([...names].map(name=>voiceHost.pick(name).then(r=>notice(`给「${name}」挑好了音色：${r.autoName||r.voice}（自动挑的，在角色 App 里可以换）`)).catch(e=>notice(`没能给「${name}」挑好音色：${e?.message||e}`)))); }
 // 提前生成: a new reply's lines are made one after another in the background and kept in the cache; nothing plays
 // until a wave is tapped (then it is ready). picks: voices still being picked for its new characters, waited for.
 let preparing=null;
