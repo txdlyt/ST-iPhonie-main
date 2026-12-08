@@ -22,8 +22,8 @@ export function createTrafficIsland({doc = document, phoneOpen = () => false, en
     el.className = 'sttts-traffic-island';
     el.setAttribute('role', 'region');
     el.setAttribute('aria-label', '流量');
-    el.innerHTML = `<button type="button" class="ti-pill" data-ti="toggle" aria-label="流量，点一下展开"><span data-ti-down></span><span data-ti-up></span></button>
-      <div class="ti-card"><div class="ti-head"><b>流量</b><span><button type="button" data-ti="reset">清零</button><button type="button" data-ti="close" aria-label="关掉流量浮层（到设置里再打开）">✕</button></span></div>
+    el.innerHTML = `<button type="button" class="ti-pill" data-ti="toggle" aria-label="流量，点一下展开"><span class="ti-d" data-ti-down></span><span class="ti-u" data-ti-up></span></button>
+      <div class="ti-card"><div class="ti-head"><b data-ti="toggle" aria-label="收起">流量 ⌃</b><span><button type="button" data-ti="reset">清零</button><button type="button" data-ti="close" aria-label="关掉流量浮层（到设置里再打开）">✕</button></span></div>
       <div class="ti-live" data-ti-live></div><div class="ti-rows" data-ti-rows></div><small data-ti-note></small></div>`;
     doc.body.append(el);
     el.addEventListener('click', e => {
@@ -71,11 +71,12 @@ export function createTrafficIsland({doc = document, phoneOpen = () => false, en
     if (!el || el.hidden) return;
     const s = traffic.speed();
     set('[data-ti-down]', `↓ ${speedText(s.down)}`); set('[data-ti-up]', `↑ ${speedText(s.up)}`);
+    el.classList.toggle('ti-idle', !s.down && !s.up);
     if (expanded) {
-      const snap = traffic.snapshot(), line = (name, o) => `<div><span>${name}</span><span>↓ ${bytesText(o.down)}　↑ ${bytesText(o.up)}</span></div>`;
-      el.querySelector('[data-ti-live]').innerHTML = `<div><span>现在</span><span>↓ ${speedText(s.down)}　↑ ${speedText(s.up)}</span></div>`;
-      const kinds = Object.entries(KINDS).map(([k, name]) => { const v = snap.today[k] || [0, 0]; return v[0] || v[1] ? line(`今天·${name}`, {down: v[0], up: v[1]}) : ''; }).join('');
-      el.querySelector('[data-ti-rows]').innerHTML = line('今天', snap.total) + kinds + line('近 7 天', snap.week) + line(`累计（${new Date(snap.since).toLocaleDateString()} 起）`, snap.all);
+      const snap = traffic.snapshot(), line = (name, o, cls = '') => `<div class="${cls}"><span class="k">${name}</span><span class="v"><span class="ti-d">↓ ${bytesText(o.down)}</span><span class="ti-u">↑ ${bytesText(o.up)}</span></span></div>`;
+      el.querySelector('[data-ti-live]').innerHTML = line('现在', {down: s.down, up: s.up}).replace(/B</g, 'B/s<').replace(/\/s\/s/g, '/s');
+      const kinds = Object.entries(KINDS).map(([k, name]) => { const v = snap.today[k] || [0, 0]; return v[0] || v[1] ? line(name, {down: v[0], up: v[1]}, 'sub') : ''; }).join('');
+      el.querySelector('[data-ti-rows]').innerHTML = line('今天', snap.total, 'main') + kinds + line('近 7 天', snap.week) + line(`累计 · ${new Date(snap.since).toLocaleDateString()} 起`, snap.all);
       set('[data-ti-note]', `只数插件自己的请求；${snap.unknown ? `有 ${snap.unknown} 次请求浏览器没给大小（跨域），没算进去；` : ''}命中缓存的算 0。`);
     }
     if (s.down || s.up) schedule(1500);
