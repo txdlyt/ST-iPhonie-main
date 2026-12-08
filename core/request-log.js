@@ -1,9 +1,10 @@
 import {redactSecrets} from './secrets.js';
+import {bodyBytes} from './traffic.js';
 // Bounded, session-only diagnostics. Never persist keys or binary payloads in a log or backup.
 const SECRET = /authorization|cookie|password|secret|api[-_]?key|(?:access|refresh|id)[-_]?token|code[-_]?verifier|csrf|^key$|^token$/i;
 const MAX_TEXT = 100000, MAX_TOTAL = 4000000;
 export class RequestLog {
-  constructor({change = () => {}, secrets = () => []} = {}) { this.rows = []; this.total = 0; this.change = change; this.secrets = secrets; }
+  constructor({change = () => {}, secrets = () => [], traffic = null} = {}) { this.rows = []; this.total = 0; this.change = change; this.secrets = secrets; this.traffic = traffic; }
   clean(value) {
     let secrets = []; try { secrets = this.secrets() || []; } catch { /* key storage may be unavailable */ }
     const keys = [...new Set(secrets.filter(x => typeof x === 'string' && x.length >= 4))];
@@ -53,12 +54,14 @@ export class RequestLog {
   fetch(send, source) {
     return async (url, init = {}) => {
       let body = init.body;
+      let seen = null; try { seen = this.traffic?.request(source, new URL(String(url), globalThis.location?.href).href, bodyBytes(init.body)); } catch { /* 流量统计出错不影响请求 */ }
       if (typeof body === 'string') { try { body = JSON.parse(body); } catch {} }
       if (typeof FormData !== 'undefined' && body instanceof FormData) body = Object.fromEntries(body.entries());
       const headers = typeof Headers !== 'undefined' ? Object.fromEntries(new Headers(init.headers).entries()) : init.headers;
       const id = this.add(source, {url: String(url), method: init.method || 'GET', headers, body});
       try {
         const response = await send(url, init), type = response.headers?.get('content-type') || '';
+        try { this.traffic?.response(seen, response.headers?.get('content-length')); } catch { /* 同上 */ }
         this.finish(id, {status: response.status, type, bytes: response.headers?.get('content-length') || undefined}, !response.ok);
         // Observe what the caller actually consumes. Cloning/teeing adds an unrequested reader that can
         // retain an unread or cancelled response indefinitely. SSE is recorded after assembly by the caller.
