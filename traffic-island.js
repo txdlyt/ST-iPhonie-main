@@ -1,5 +1,5 @@
 // 流量小浮层：酒馆页顶部一个小药丸，实时显示下载/上传速度；点一下展开，看今天、近 7 天、累计和分类。
-// ✕ 收起到刷新页面为止。统计在 core/traffic.js，这里只管显示和接浏览器的资源计时。
+// ✕ 等于把设置里的「流量小浮层」关掉，到设置里再打开。统计在 core/traffic.js，这里只管显示和接浏览器的资源计时。
 
 import {joinStack, stackTop} from './island-stack.js';
 import {createTraffic, KINDS, bytesText} from './core/traffic.js';
@@ -7,10 +7,10 @@ import {createTraffic, KINDS, bytesText} from './core/traffic.js';
 const KEY = 'sttts.traffic', PLACE = 'sttts.trafficIsland.place';
 const speedText = n => `${bytesText(n)}/s`;
 
-export function createTrafficIsland({doc = document, phoneOpen = () => false, enabled = () => true} = {}) {
+export function createTrafficIsland({doc = document, phoneOpen = () => false, enabled = () => true, off = () => {}} = {}) {
   const win = doc.defaultView;
   const store = win.localStorage;
-  let el = null, expanded = false, closed = false, timer = 0, leave = () => {}, observer = null, place = null, drag = null, moved = false;
+  let el = null, expanded = false, timer = 0, leave = () => {}, observer = null, place = null, drag = null, moved = false;
   try { place = JSON.parse(store.getItem(PLACE) || 'null'); } catch { /* 默认在顶部中间 */ }
   const traffic = createTraffic({
     load: () => { try { return JSON.parse(store.getItem(KEY) || 'null'); } catch { return null; } },
@@ -23,7 +23,7 @@ export function createTrafficIsland({doc = document, phoneOpen = () => false, en
     el.setAttribute('role', 'region');
     el.setAttribute('aria-label', '流量');
     el.innerHTML = `<button type="button" class="ti-pill" data-ti="toggle" aria-label="流量，点一下展开"><span data-ti-down></span><span data-ti-up></span></button>
-      <div class="ti-card"><div class="ti-head"><b>流量</b><span><button type="button" data-ti="reset">清零</button><button type="button" data-ti="close" aria-label="收起到刷新页面">✕</button></span></div>
+      <div class="ti-card"><div class="ti-head"><b>流量</b><span><button type="button" data-ti="reset">清零</button><button type="button" data-ti="close" aria-label="关掉流量浮层（到设置里再打开）">✕</button></span></div>
       <div class="ti-live" data-ti-live></div><div class="ti-rows" data-ti-rows></div><small data-ti-note></small></div>`;
     doc.body.append(el);
     el.addEventListener('click', e => {
@@ -31,7 +31,7 @@ export function createTrafficIsland({doc = document, phoneOpen = () => false, en
       const act = b.dataset.ti;
       if (act === 'toggle') { expanded = !expanded; el.dataset.expanded = expanded ? '1' : ''; render(); win.requestAnimationFrame(where); }
       else if (act === 'reset') { if (win.confirm('把今天和累计的流量都清零？')) { traffic.reset(); render(); } }
-      else if (act === 'close') { closed = true; expanded = false; refresh(); }
+      else if (act === 'close') { expanded = false; el.dataset.expanded = ''; off(); refresh(); }
     });
     el.addEventListener('pointerdown', e => {
       if (e.button > 0 || e.target.closest('.ti-head button')) return;
@@ -85,7 +85,7 @@ export function createTrafficIsland({doc = document, phoneOpen = () => false, en
   function refresh() {
     if (!el) return;
     let on = true; try { on = enabled(); } catch { /* 读不到设置就显示 */ }
-    const hide = closed || !on || phoneOpen();
+    const hide = !on || phoneOpen();
     if (el.hidden !== hide) el.hidden = hide;
     if (!hide) { render(); where(); }
   }
