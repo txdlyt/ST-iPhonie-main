@@ -306,28 +306,30 @@
 .sttts-selection-actions>button:disabled{opacity:.7;cursor:default}
 @media (prefers-reduced-motion:reduce){.sttts-selection-actions>button:enabled:active{transform:none}}
 /* 流量小浮层 */
-.sttts-traffic-island{position:fixed;z-index:30980;left:50%;transform:translateX(-50%);width:max-content;max-width:min(292px,calc(100vw - 16px));border-radius:999px;background:rgba(20,22,24,.82);-webkit-backdrop-filter:blur(14px) saturate(1.4);backdrop-filter:blur(14px) saturate(1.4);color:#f2f3f2;box-shadow:0 6px 20px -8px rgba(0,0,0,.5),inset 0 0 0 .5px rgba(255,255,255,.1);font:500 11px/1.3 -apple-system,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;font-variant-numeric:tabular-nums;user-select:none;-webkit-user-select:none;touch-action:none;cursor:grab;transition:opacity .2s}
+.sttts-traffic-island{position:fixed;z-index:30980;left:50%;transform:translateX(-50%);width:max-content;max-width:min(232px,calc(100vw - 16px));border-radius:9px;background:rgba(20,22,24,.82);-webkit-backdrop-filter:blur(14px) saturate(1.4);backdrop-filter:blur(14px) saturate(1.4);color:#f2f3f2;box-shadow:0 6px 20px -8px rgba(0,0,0,.5),inset 0 0 0 .5px rgba(255,255,255,.1);font:500 10px/1.25 -apple-system,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;font-variant-numeric:tabular-nums;user-select:none;-webkit-user-select:none;touch-action:none;cursor:grab;transition:opacity .2s}
 .sttts-traffic-island[hidden]{display:none}
 .sttts-traffic-island[data-dragging]{cursor:grabbing}
 .sttts-traffic-island.ti-idle:not([data-expanded="1"]){opacity:.55}
 .sttts-traffic-island button{all:unset;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 .sttts-traffic-island .ti-d{color:#8fd6b4}
 .sttts-traffic-island .ti-u{color:#9cc3f0}
-.sttts-traffic-island .ti-pill{display:flex;gap:10px;align-items:center;height:24px;padding:0 12px;white-space:nowrap}
+.sttts-traffic-island .ti-pill{display:flex;flex-direction:column;align-items:stretch;gap:0;padding:3px 8px;white-space:nowrap;font-size:9px;line-height:1.2}
+.sttts-traffic-island .ti-pill>span{display:flex;justify-content:space-between;gap:5px}
+.sttts-traffic-island .ti-pill i{font-style:normal}
 .sttts-traffic-island .ti-card{display:none}
-.sttts-traffic-island[data-expanded="1"]{width:min(292px,calc(100vw - 16px));border-radius:16px}
+.sttts-traffic-island[data-expanded="1"]{width:min(232px,calc(100vw - 16px));border-radius:13px}
 .sttts-traffic-island[data-expanded="1"] .ti-pill{display:none}
-.sttts-traffic-island[data-expanded="1"] .ti-card{display:block;padding:10px 14px 12px}
-.sttts-traffic-island .ti-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:12px}
+.sttts-traffic-island[data-expanded="1"] .ti-card{display:block;padding:7px 11px 8px}
+.sttts-traffic-island .ti-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:3px;font-size:11px}
 .sttts-traffic-island .ti-head b{font-weight:600;letter-spacing:.02em;cursor:pointer}
-.sttts-traffic-island .ti-head span button{padding:3px 8px;margin-left:2px;border-radius:7px;color:rgba(255,255,255,.7)}
+.sttts-traffic-island .ti-head span button{padding:2px 6px;margin-left:1px;border-radius:6px;color:rgba(255,255,255,.7)}
 .sttts-traffic-island .ti-head span button:active{background:rgba(255,255,255,.12)}
-.sttts-traffic-island .ti-card div div{display:flex;justify-content:space-between;align-items:baseline;gap:10px;padding:3px 0}
+.sttts-traffic-island .ti-card div div{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:1.5px 0}
 .sttts-traffic-island .ti-card .k{color:rgba(255,255,255,.58)}
-.sttts-traffic-island .ti-card .v{display:flex;gap:12px}
-.sttts-traffic-island .ti-card .v span{min-width:62px;text-align:right}
+.sttts-traffic-island .ti-card .v{display:flex;gap:8px}
+.sttts-traffic-island .ti-card .v span{min-width:52px;text-align:right}
 .sttts-traffic-island .ti-card .main .k,.sttts-traffic-island .ti-card [data-ti-live] .k{color:#fff}
-.sttts-traffic-island .ti-card .sub{font-size:10.5px}
-.sttts-traffic-island .ti-card .sub .k{padding-left:10px}
-.sttts-traffic-island .ti-card [data-ti-rows]{margin-top:4px;padding-top:6px;border-top:.5px solid rgba(255,255,255,.12)}
-.sttts-traffic-island .ti-card small{display:block;margin-top:8px;font-size:10px;font-weight:400;color:rgba(255,255,255,.4);line-height:1.45}
+.sttts-traffic-island .ti-card .sub{font-size:9.5px}
+.sttts-traffic-island .ti-card .sub .k{padding-left:8px}
+.sttts-traffic-island .ti-card [data-ti-rows]{margin-top:3px;padding-top:4px;border-top:.5px solid rgba(255,255,255,.12)}
+.sttts-traffic-island .ti-card small{display:block;margin-top:5px;font-size:9px;font-weight:400;color:rgba(255,255,255,.4);line-height:1.45}

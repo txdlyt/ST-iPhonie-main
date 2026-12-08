@@ -396,7 +396,8 @@ export interface SyncStatus { enabled: boolean; available: boolean; parts: Recor
 export interface TextPreset { id: string; name: string; url: string; model: string; temperature: number; maxTokens: number; /** 关掉思考 sends enable_thinking: false and thinking: disabled */ thinking?: 'auto' | 'off'; stream?: boolean; /** Route direct OpenAI-compatible requests through SillyTavern's /proxy/ endpoint. */ proxy?: boolean; /** Route requests through a saved SillyTavern Connection Manager profile id. */ profile?: string; }
 export interface TextSettings { source: 'tavern' | 'custom'; active: string; presets: TextPreset[]; }
 /** 向量模型: an OpenAI-compatible Embeddings API; off = 记忆 searches locally. */
-export interface EmbedSettings { enabled: boolean; url: string; model: string; }
+export interface EmbedLimits { maxTokens?: number; maxBatch?: number; totalTokens?: number; dimensions?: number; inputFormat?: 'string' | 'array'; protocol?: 'ollama'; }
+export interface EmbedSettings { enabled: boolean; url: string; model: string; limits?: EmbedLimits; }
 /** 记忆: batch = messages per 聊天摘要, stage = 摘要 per 阶段总结, epic = nodes per higher merge, recall = old pieces brought back, story = also into the story. */
 export interface MemoryOptions { enabled: boolean; batch: number; stage: number; epic: number; recall: number; story: boolean; /** extension prompt keys read as 更早的剧情 */ storyKeys: string[]; }
 /** A summary: level 0 聊天摘要, 1 阶段总结, 2+ 长期总览; coveredBy: the higher one it was merged into ('' = sent to the model). */
@@ -1225,7 +1226,7 @@ export interface BackendFacade {
     embedReady(): boolean;
     embedModels(draft?: Partial<EmbedSettings>): Promise<string[]>;
     /** Turns a test sentence into a vector; resolves with its size. */
-    embedTest(draft?: Partial<EmbedSettings>): Promise<number>;
+    embedTest(draft?: Partial<EmbedSettings> & { advanced?: boolean }): Promise<number>;
     /** The key of one text model preset (each preset keeps its own). */
     setTextKey(id: string, key: string): void;
     clearTextKey(id: string): void;
@@ -1651,7 +1652,7 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     panelSize(): string;
     panelSizeName(): string;
     /** 画画 全屏: the floating phone fills the whole window (true), or goes back; returns whether it is opened up. */
-    panelFull(on: boolean): boolean;
+    panelFull(on: boolean, source?: 'image'): boolean;
     /** 视觉小说: opens the stage over the tavern page, from the latest reply, the first message or a message id. */
     vnStart(from: 'latest' | 'first' | number): Promise<boolean>;
     /** 绘本 (host-book.js): the open chat; its story from `from` to `to` as steps (core/vn.js storySteps, whole lines); the text model's answer; a page read aloud (resolves when read; false: nothing on it can be read); a page's sound by line for an export (null: not keepable); whether the 旁白 can be read / kept. */

@@ -274,15 +274,21 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     (ctx.saveMetadataDebounced || ctx.saveMetadata)?.call(ctx);
   }
   /** What an answer says about who changed clothes goes into the chat's record (when the preset keeps one). */
-  function keepOutfits(id, reply) {
+  function keepOutfits(id, reply, quiet = false) {
     try {
       if (!wantsOutfits(settings().draw)) return;
       const found = readOutfits(reply);
-      if (!found.length && /<img\b/i.test(String(reply ?? ''))) backend.reportDiagnostic?.('当前服装', {message: '这次回复的出图块里没有「服装：名字｜衣服」行，当前服装没有更新（模型没按规则写）', reply: String(reply ?? '').slice(0, 1500)}, 'warn');
+      if (!found.length && !quiet && /<img\b/i.test(String(reply ?? ''))) backend.reportDiagnostic?.('当前服装', {message: '这次回复的出图块里没有「服装：名字｜衣服」行，当前服装没有更新（模型没按规则写）', reply: String(reply ?? '').slice(0, 1500)}, 'warn');
       if (found.length) { saveBook(recordOutfits(outfitBook(), id, found, 'ai', outfitNl())); try { outfitChanged(id, found); } catch { /* the 衣柜 not following is not worth a failed reply */ } }
     } catch { /* a record that could not be kept is not worth a failed reply */ }
   }
   const outfitsList = () => currentOutfits(outfitBook(), outfitNl());
+  /** 正文里顺手写: the reply carries the blocks itself, so its 服装 lines are read from the message as it arrived (no warning when nobody changed clothes). */
+  function keepInlineOutfits(id) {
+    const m = context()?.chat?.[id], draw = settings().draw;
+    if (!m || m.is_user || m.is_system || !draw?.enabled || drawSeparate(draw)) return;
+    keepOutfits(id, m.mes, true);
+  }
   /** Said by hand: it starts from the floor before the newest, so the next picture already uses it. */
   function outfitSave(name, outfit) {
     const ctx = context();
@@ -1178,5 +1184,5 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     registerAppearances(context().chat[id]);
     await drawMessage(id);
   }
-  return {outfitNatural: outfitNl, redrawAll, replanAndDraw, drawFor, tagText, readLook, completeLook, drawSelection, drawMessage, prepareReply, outfitsList, outfitSave, outfitAt, outfitDelete, outfitsClear, decorate, click, autoPictures, planPictures, planLatest, voiceLatest, voiceMessage, registerAppearances, recentMessages, insertImage, suggestPrompt, writePrompt, subscriptionLabel, pictureStats, clearPictures};
+  return {outfitNatural: outfitNl, redrawAll, replanAndDraw, drawFor, tagText, readLook, completeLook, drawSelection, drawMessage, prepareReply, keepInlineOutfits, outfitsList, outfitSave, outfitAt, outfitDelete, outfitsClear, decorate, click, autoPictures, planPictures, planLatest, voiceLatest, voiceMessage, registerAppearances, recentMessages, insertImage, suggestPrompt, writePrompt, subscriptionLabel, pictureStats, clearPictures};
 }

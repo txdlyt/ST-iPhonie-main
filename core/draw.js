@@ -630,17 +630,19 @@ export function budgetText(settings, only = null) {
 }
 
 /** Prompt entries injected with the story request ('inline' mode only). Keys share the sttts.entry. prefix. */
-export function drawPromptPlan(settings, preset, only = null) {
+export function drawPromptPlan(settings, preset, only = null, outfits = []) {
   const draw = settings.draw;
   if (!preset && (!draw?.enabled || draw.mode !== 'inline')) return [];
   const p = activePreset(draw, preset);
   if (!p || isBaibai(p)) return [];
   const {entries, fill, tail} = ruleText(settings, p, drawFormat(settings, p), drawContract, only);
+  // 记住当前服装 on: the reply itself reports who changed clothes (a `服装：` line in the block), told here what each one wears now.
+  const outfitRule = p.outfits ? '\n\n' + (p.natural === true ? OUTFIT_RULE_NL : OUTFIT_RULE).replaceAll('用户消息里的【角色当前服装】', '下面的【角色当前服装】') + '\n\n' + outfitBlock(outfits) : '';
   return entries.map((e, index) => {
     const i = e.injection || p.injection;
     return {
       key: 'sttts.entry.draw.' + String(index).padStart(4, '0'),
-      text: fill(e.text) + (index === entries.length - 1 ? '\n\n' + tail + primaryRoleRule(draw) + looksRule(settings, p) : ''),
+      text: fill(e.text) + (index === entries.length - 1 ? '\n\n' + tail + primaryRoleRule(draw) + looksRule(settings, p) + outfitRule : ''),
       position: {in_chat: 1, in_prompt: 0, before_prompt: 2}[i.position],
       depth: i.position === 'in_chat' ? Number(i.depth) : 0,
       role: i.position === 'in_chat' ? {system: 0, user: 1, assistant: 2}[i.role] : 0

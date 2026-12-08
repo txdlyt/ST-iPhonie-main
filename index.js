@@ -48,7 +48,7 @@ let bedtimeHost = null, stopChatClock = null;
 import { createSongHost } from './host-song.js';
 import { createStoryHost } from './host-story.js';
 import { createJournalHost } from './host-journal.js';
-const RUNTIME_VERSION='1.0.65';
+const RUNTIME_VERSION='1.0.68';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -157,7 +157,7 @@ function speakers(){const ctx=context(),names=new Set(),add=n=>{if(n&&String(n).
  if(ctx.groupId){const group=ctx.groups?.find(g=>g.id===ctx.groupId);for(const member of group?.members||[])add(ctx.characters?.find(c=>c.avatar===member)?.name);}
  const recent=(ctx.chat||[]).filter(m=>m&&!m.is_system).slice(-8);for(const m of recent){if(!m.is_user)add(m.name);for(const line of parsed(m.mes||'').lines)add(line.role);}
  const text=recent.slice(-3).map(m=>m.mes||'').join('\n');for(const r of seen().routes)if(r.name&&text.includes(r.name))add(r.name);return [...names];}
-function inject(type,options,dryRun){clearPrompts();if(!active)return;const only=speakers();for(const p of [...(voiceOn()&&settings.general.voiceMode==='inline'?promptPlan(seen(),modelRules(seen(),only),only):[]),...drawPromptPlan(seen(),undefined,backend.drawCast(only)),...(chats?.bringPlan(typeof type==='string'?type:'',dryRun===true)||[]),...(chats?.storyPlan()||[]),...(wardrobeHost?.storyPlan(typeof type==='string'?type:'',dryRun===true)||[]),...(journalHost?.storyPlan(typeof type==='string'?type:'',dryRun===true)||[]),...(generatorHost?.storyPlan(typeof type==='string'?type:'',dryRun===true)||[]),...(memoryHost?.storyPlan()||[]),...(soundHost?.promptPlan()||[]),...(musicHost?.promptPlan()||[])]){context().setExtensionPrompt(p.key,p.text,p.position,p.depth,false,p.role);prompts.add(p.key);}
+function inject(type,options,dryRun){clearPrompts();if(!active)return;const only=speakers();for(const p of [...(voiceOn()&&settings.general.voiceMode==='inline'?promptPlan(seen(),modelRules(seen(),only),only):[]),...drawPromptPlan(seen(),undefined,backend.drawCast(only),(()=>{try{return pictures?.outfitsList?.()||[];}catch{return [];}})()),...(chats?.bringPlan(typeof type==='string'?type:'',dryRun===true)||[]),...(chats?.storyPlan()||[]),...(wardrobeHost?.storyPlan(typeof type==='string'?type:'',dryRun===true)||[]),...(journalHost?.storyPlan(typeof type==='string'?type:'',dryRun===true)||[]),...(generatorHost?.storyPlan(typeof type==='string'?type:'',dryRun===true)||[]),...(memoryHost?.storyPlan()||[]),...(soundHost?.promptPlan()||[]),...(musicHost?.promptPlan()||[])]){context().setExtensionPrompt(p.key,p.text,p.position,p.depth,false,p.role);prompts.add(p.key);}
  // Last of all: the rules add to the reply and never cut it down (a card's thinking, 状态栏 and 选项 stay).
  if(prompts.size){context().setExtensionPrompt(KEEP_KEY,KEEP_REPLY,1,0,false,0);prompts.add(KEEP_KEY);}}
 const KEEP_KEY='sttts.entry.zz-keep';
@@ -474,8 +474,13 @@ function syncPanelTheme(){
  if(next)panel.dataset.theme=next;else delete panel.dataset.theme;
 }
 // 画画 全屏: the floating phone opens up to the whole window (the phone inside drops its frame), until asked back.
-let panelExpanded=false;
-function panelFull(on){panelExpanded=!!on&&!!panel?.classList.contains('floating');placePanel();return panelExpanded;}
+let panelExpanded=false, imageExpanded=false;
+function panelFull(on, source){
+ if(source==='image')imageExpanded=!!on&&!!panel?.open;
+ else panelExpanded=!!on&&!!panel?.classList.contains('floating');
+ placePanel();
+ return source==='image'?imageExpanded:panelExpanded;
+}
 // TT resizes the native WebView on docked keyboard changes. Its window background tracks the whole
 // native window, including on split-screen and Stage Manager. Older TT builds can use the screen size.
 function tavernWindowHeight(width) {
@@ -520,10 +525,10 @@ function placePanel() {
  const float = !fullScreen();
  panel.classList.toggle('floating', float);
  if (!float) panelExpanded = false;
- panel.classList.toggle('expanded', panelExpanded);
+ panel.classList.toggle('expanded', panelExpanded || imageExpanded);
  syncPanelTheme();
  const bounds = panelBounds();
- if (!float || panelExpanded) {
+ if (!float || panelExpanded || imageExpanded) {
   // The browser can briefly pan the layout viewport to keep the active editor in reach.
   // Fighting that pan while it is moving makes the keyboard and panel bounce.
   if (!float && panel.open && (window.scrollX || window.scrollY) && !panelEditing()) try { window.scrollTo?.(0, 0); } catch {}
@@ -548,7 +553,7 @@ function placePanel() {
  set(panel, {width:w + 'px', height:h + 'px', left:Math.round(x) + 'px', top:Math.round(y) + 'px'});
 }
 /** Dragging from the phone's top bar (inside the frame), in screen coordinates so the moving frame does not matter. */
-function panelDrag(phase,sx,sy){if(!panel?.classList.contains('floating')||panelExpanded)return false;
+function panelDrag(phase,sx,sy){if(!panel?.classList.contains('floating')||panelExpanded||imageExpanded)return false;
  if(phase==='start'){const r=panel.getBoundingClientRect(),x=Number.isFinite(parseFloat(panel.style.left))?parseFloat(panel.style.left):r.left,y=Number.isFinite(parseFloat(panel.style.top))?parseFloat(panel.style.top):r.top,w=parseFloat(panel.style.width)||r.width,h=parseFloat(panel.style.height)||r.height;drag={sx,sy,x,y,w,h,dx:0,dy:0};}
  else if(phase==='move'&&drag){const nx=Math.min(Math.max(8,drag.x+sx-drag.sx),Math.max(8,innerWidth-drag.w-8)),ny=Math.min(Math.max(8,drag.y+sy-drag.sy),Math.max(8,innerHeight-drag.h-8));drag.dx=Math.round(nx-drag.x);drag.dy=Math.round(ny-drag.y);panel.style.transform=`translate3d(${drag.dx}px,${drag.dy}px,0)`;}
  else if(phase==='end'){if(drag){place.x=drag.x+drag.dx;place.y=drag.y+drag.dy;drag=null;panel.style.transform='';placePanel();keepPlace();}}
@@ -591,7 +596,7 @@ function createPanel(){panel=document.createElement('dialog');
    if(!panel?.open)win.stTtsPanelVisibility?.(false);
   }catch{}
  });
- panel.append(frame);panel.addEventListener('close',()=>{bedtimeHost?.stop();setTimeout(syncBack,0);floating?.cover(false);frame?.contentWindow?.stTtsPanelVisibility?.(false);if(panelExpanded){panelExpanded=false;placePanel();}callIsland?.refresh();musicIsland?.refresh();trafficIsland?.refresh();voiceIsland?.refresh();});panel.addEventListener('cancel',()=>{if(['playing','generating'].includes(player.phase))player.toggle();});document.body.append(panel);}
+ panel.append(frame);panel.addEventListener('close',()=>{bedtimeHost?.stop();setTimeout(syncBack,0);floating?.cover(false);frame?.contentWindow?.stTtsPanelVisibility?.(false);if(panelExpanded||imageExpanded){panelExpanded=false;imageExpanded=false;placePanel();}callIsland?.refresh();musicIsland?.refresh();trafficIsland?.refresh();voiceIsland?.refresh();});panel.addEventListener('cancel',()=>{if(['playing','generating'].includes(player.phase))player.toggle();});document.body.append(panel);}
 // The entry was brought out (its first tap): the phone is likely next, so its page loads now, once the entry has
 // moved and the page is idle, and the tap that opens it finds it ready (loading it then held the phone back ~0.5 s).
 function preparePanel(){if(panel||!active)return;const make=()=>{if(!panel&&active)createPanel();},idle=globalThis.requestIdleCallback;setTimeout(()=>idle?idle(make,{timeout:1500}):make(),450);}
@@ -842,7 +847,7 @@ function connect(source){
   panelFloating:()=>{check();return !!panel?.classList.contains('floating');},
   panelDrag:(phase,sx,sy)=>{check();return panelDrag(phase,sx,sy);},
   panelSize:()=>{check();return panelSize();},
-  panelFull:on=>{check();return panelFull(on);},
+  panelFull:(on,source)=>{check();return panelFull(on,source);},
   panelSizeName:()=>{check();return PANEL_NAMES[place.size||'m'];},
   userName:()=>{check();return context()?.name1||'';},
   exportBackup:async(parts,options)=>{check();const manifest=await fetch(new URL('manifest.json',base)).then(r=>r.ok?r.json():null).catch(()=>null);return api.exportBackup(parts,manifest?.version||'',options);},
@@ -920,7 +925,7 @@ async function enableInternal(){if(active || window.frameElement?.hasAttribute('
  hooked=true;}
  const subscribe=(name,fn)=>{if(!name)return;ctx.eventSource.on(name,fn);listeners.push([ctx.eventSource,name,fn]);};subscribe(ctx.eventTypes.GENERATION_STARTED,startStoryGeneration);subscribe(ctx.eventTypes.GENERATION_ENDED,()=>finishStoryGeneration());subscribe(ctx.eventTypes.GENERATION_STOPPED,()=>finishStoryGeneration(true));for(const event of ['MESSAGE_RECEIVED','CHARACTER_MESSAGE_RENDERED'])subscribe(ctx.eventTypes[event],pendingSpace);subscribe(ctx.eventTypes.GENERATION_AFTER_COMMANDS,async(type,options,dryRun)=>{await Promise.allSettled([memoryHost?.storyReady(),wardrobeHost?.storySettings()]);inject(type,options,dryRun);});
  // Each new story reply counts toward automatic 朋友圈 posts (off unless the user turns it on).
- subscribe(ctx.eventTypes.MESSAGE_RECEIVED,(id,type)=>{const at=Number(id??(context()?.chat||[]).length-1),first=context()?.chat?.[at];if(first&&(type==='first_message'||(at===0&&(context()?.chat||[]).length===1)))noPlay.add(first);if(!vnHost?.showing)soundHost?.received(id??(context()?.chat||[]).length-1);tagSpeakers((context()?.chat||[]).slice(-1));if(settings.general.voiceMode!=='manual')trackPrepare(at,prepareReply(at,voiceAhead((context()?.chat||[]).slice(-1))));receiveStoryReply(at);callHost?.storyReplied();wardrobeHost?.storyReplied(id??(context()?.chat||[]).length-1).catch(()=>{});storyHost?.messageReceived().catch(()=>{});journalHost?.notifyStoryChanged();});subscribe(ctx.eventTypes.MESSAGE_SENT,()=>{storyHost?.messageSent().catch(()=>{});});subscribe(ctx.eventTypes.CHAT_CHANGED,()=>{spaceChanged();storyHost?.chatChanged();journalHost?.notifyStoryChanged();});if(ctx.eventTypes.CHAT_LOADED)subscribe(ctx.eventTypes.CHAT_LOADED,()=>{storyHost?.chatLoaded();journalHost?.notifyStoryChanged();});spaceChanged();subscribe(ctx.eventTypes.CHAT_CHANGED,()=>soundHost?.chatChanged());soundHost.chatChanged();for(const event of ['MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_UPDATED','MESSAGE_DELETED'])subscribe(ctx.eventTypes[event],(...args)=>{if(event!=='MESSAGE_UPDATED')soundHost?.messageChanged(event==='MESSAGE_DELETED'?undefined:args[0]);storyHost?.messageChanged(event,args);journalHost?.notifyStoryChanged();});subscribe(ctx.eventTypes.GENERATION_STOPPED,()=>storyHost?.generationStopped());for(const event of ['CHAT_COMPLETION_PROMPT_READY','GENERATE_AFTER_COMBINE_PROMPTS'])if(ctx.eventTypes[event])subscribe(ctx.eventTypes[event],payload=>{if(payload&&!payload.dryRun)storyHost?.recordLastPrompt(payload);});
+ subscribe(ctx.eventTypes.MESSAGE_RECEIVED,(id,type)=>{const at=Number(id??(context()?.chat||[]).length-1),first=context()?.chat?.[at];if(first&&(type==='first_message'||(at===0&&(context()?.chat||[]).length===1)))noPlay.add(first);try{pictures?.keepInlineOutfits?.(at);}catch{}if(!vnHost?.showing)soundHost?.received(id??(context()?.chat||[]).length-1);tagSpeakers((context()?.chat||[]).slice(-1));if(settings.general.voiceMode!=='manual')trackPrepare(at,prepareReply(at,voiceAhead((context()?.chat||[]).slice(-1))));receiveStoryReply(at);callHost?.storyReplied();wardrobeHost?.storyReplied(id??(context()?.chat||[]).length-1).catch(()=>{});storyHost?.messageReceived().catch(()=>{});journalHost?.notifyStoryChanged();});subscribe(ctx.eventTypes.MESSAGE_SENT,()=>{storyHost?.messageSent().catch(()=>{});});subscribe(ctx.eventTypes.CHAT_CHANGED,()=>{spaceChanged();storyHost?.chatChanged();journalHost?.notifyStoryChanged();});if(ctx.eventTypes.CHAT_LOADED)subscribe(ctx.eventTypes.CHAT_LOADED,()=>{storyHost?.chatLoaded();journalHost?.notifyStoryChanged();});spaceChanged();subscribe(ctx.eventTypes.CHAT_CHANGED,()=>soundHost?.chatChanged());soundHost.chatChanged();for(const event of ['MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_UPDATED','MESSAGE_DELETED'])subscribe(ctx.eventTypes[event],(...args)=>{if(event!=='MESSAGE_UPDATED')soundHost?.messageChanged(event==='MESSAGE_DELETED'?undefined:args[0]);storyHost?.messageChanged(event,args);journalHost?.notifyStoryChanged();});subscribe(ctx.eventTypes.GENERATION_STOPPED,()=>storyHost?.generationStopped());for(const event of ['CHAT_COMPLETION_PROMPT_READY','GENERATE_AFTER_COMBINE_PROMPTS'])if(ctx.eventTypes[event])subscribe(ctx.eventTypes[event],payload=>{if(payload&&!payload.dryRun)storyHost?.recordLastPrompt(payload);});
  // A message changed: what plays from a reply whose lines changed stops (the player's own check would at the next line);
  // an edit that left them (another plugin writing into the reply) and what plays from elsewhere (a call, a favourite) go on.
  for(const event of ['CHAT_CHANGED','MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_DELETED'])subscribe(ctx.eventTypes[event],()=>{storyTools?.close();if(event==='CHAT_CHANGED'||(floorVoiceJob?.snap&&!unchanged(floorVoiceJob.snap)))floorVoiceJob?.controller.abort();if(event==='CHAT_CHANGED')interruptedReply=null;if(event==='CHAT_CHANGED'||player.phase!=='idle'&&!player.valid?.())player.stop('消息已变化');if(preparing&&(event==='CHAT_CHANGED'||(preparing.snap?!unchanged(preparing.snap):event!=='MESSAGE_EDITED')))preparing.abort();scheduleRender();});for(const event of ['CHARACTER_MESSAGE_RENDERED','MESSAGE_RECEIVED'])subscribe(ctx.eventTypes[event],scheduleRender);subscribe(ctx.eventTypes.CHAT_CHANGED,()=>vnHost?.close());for(const event of ['GENERATION_STOPPED','GENERATION_ENDED'])subscribe(ctx.eventTypes[event],()=>vnHost?.ended());subscribe(ctx.eventTypes.CHARACTER_MESSAGE_RENDERED,id=>{const staged=!!vnHost?.showing;vnHost?.rendered(id);if(!staged){soundHost?.rendered(id);musicHost?.rendered(id);}processReceivedStoryReply(Number(id));});
