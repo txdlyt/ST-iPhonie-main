@@ -88,8 +88,12 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   const jobKey = (id, tag) => `pic:${context()?.chatId ?? ''}:${id}:${tag.hash}`;
   const saveSoon = () => (context().saveChatDebounced || context().saveChat)?.();
 
-  // The queue changes often (positions, retry countdowns): redraw the placeholders when it does.
-  backend.subscribe?.(event => { if (event.type === 'draw' && event.queue) scheduleRender(); });
+  // The queue changes often (positions, retry countdowns): redraw only messages with active picture jobs.
+  backend.subscribe?.(event => {
+    if (event.type !== 'draw' || !event.queue) return;
+    const ids = [...jobs.keys()].map(k => Number(String(k).split(':').at(-2))).filter(Number.isInteger);
+    scheduleRender(ids.length ? ids : undefined);
+  });
   // 收藏 in the viewer: which album photos have the heart, read when it opens. A picture of the story has its copy in the
   // album (generate), or gets one when it is first given the heart.
   let hearts = new Set();
@@ -197,7 +201,8 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       }
       plan.pending = false;
       if (!plan.name) plan.retryAt = Date.now() + 60000;
-      scheduleRender();
+      const idx = context()?.chat?.indexOf?.(message);
+      scheduleRender(Number.isInteger(idx) && idx >= 0 ? [idx] : undefined);
     })();
     return plan;
   }
@@ -226,7 +231,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       if (!current() || selectionJobs.has(message)) return;
     } finally { preparingImages.delete(key); }
     jobs.set(key, {state: 'generating', engine: settings().draw.engine});
-    scheduleRender();
+    scheduleRender([id]);
     try {
       const result = await backend.generateImage({...inputs, refs: plan.refs, allowPaid: permission === 'paid', valid: current, name: 'chat', key, label: '正文图片 · ' + tag.prompt.slice(0, 24)});
       const stamp = 'st-iphonie-' + Date.now(), url = await upload(result.blob, stamp);
@@ -244,7 +249,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     } catch (error) {
       if (error.cancelled) jobs.delete(key); else { jobs.set(key, {state: 'error', message: error.message}); if (interactive || settings().general.hideStoryWaves) notice(error.message); backend.reportDiagnostic?.('正文出图', {message: error.message, engine: settings().draw.engine, interactive}, 'error'); }
     }
-    scheduleRender();
+    scheduleRender([id]);
   }
 
   const planning = new Set(), selectionJobs = new WeakSet();
@@ -359,7 +364,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         throw error;
       }
       redrawMessage(id, message);
-      scheduleRender();
+      scheduleRender([id]);
       return true;
     } finally { planning.delete(id); }
   }
@@ -483,7 +488,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       stage(id, '已写入并保存正文', {quoted,candidates,voiced, pictured});
       const now = entry.revision.current();
       if (now) {
-        redrawMessage(id, now); scheduleRender();
+        redrawMessage(id, now); scheduleRender([id]);
         if (sent && entry.phoneRule && phone?.wanted()) phone.deliver(id).catch(() => {});
         if (voiced) lined(id);
       }
@@ -813,7 +818,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
               if(stored(message,tag.hash)===changed) message.extra.sttts_pics[tag.hash]=previous;
               throw error;
             }
-            scheduleRender();
+            scheduleRender([id]);
           }).run()}
         ]}))).catch(error => notice(error.message));
     }
@@ -924,7 +929,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       if (record && fresh.hash !== tag.hash) { message.extra.sttts_pics[fresh.hash] = record; delete message.extra.sttts_pics[tag.hash]; }
       await context().saveChat();
       redrawMessage(id, message);
-      scheduleRender();
+      scheduleRender([id]);
     }
     generate(id, fresh, {interactive: true});
     return true;
@@ -939,7 +944,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const list = versionsOf(stored(message, tag.hash)).filter((_, i) => i !== pic.index);
     keep(message, tag.hash, list, pic.index - 1);
     await context().saveChat();
-    scheduleRender();
+    scheduleRender([id]);
     return true;
   }
   /** Pictures stored in the open chat, counting every version. */
@@ -1036,7 +1041,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         throw Error('图片已保留在相册，但正文保存失败：'+error.message);
       }
       if(context().chat[snap.id]===message)redrawMessage(snap.id,message);
-      scheduleRender();
+      scheduleRender([snap.id]);
     } finally {selectionJobs.delete(message);}
   }
   async function suggestPrompt() {
