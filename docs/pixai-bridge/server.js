@@ -2048,7 +2048,8 @@ async function readPageStatus(page, debug = false) {
     };
 
     // 一次出几张
-    const radios = buttons.filter(el => el.getAttribute('role') === 'radio');
+    // 新版界面里模型单选也是 role=radio（文字为空），排在张数前面：只认文字像「4 張」「x4」「單張」的
+    const radios = buttons.filter(el => el.getAttribute('role') === 'radio' && /[張张]|x\s*\d/i.test(text(el)));
     const countEl = pickSelected(radios);
     const countLabel = countEl ? text(countEl) : null;
     let count = null;
@@ -2078,7 +2079,15 @@ async function readPageStatus(page, debug = false) {
     const topup = Array.from(document.querySelectorAll('button')).find(el => /^(儲值|储值|充值)$/.test(el.textContent.trim()));
     const balHost = topup && topup.parentElement ? topup.parentElement.querySelector('number-flow-react') : null;
     const bal = flowInfo(balHost);
-    const balance = bal ? (toNum(bal.fromData) ?? toNum(bal.fromAria)) : null;
+    let balance = bal ? (toNum(bal.fromData) ?? toNum(bal.fromAria)) : null;
+    // 新版界面没有 number-flow：「儲值」旁的按钮文字第一行就是余额（实测 "269,000\n2\n6\n9..."，后面是逐位动画的重复数字）
+    if (balance === null && topup) {
+      for (const b of Array.from(topup.parentElement ? topup.parentElement.querySelectorAll('button') : [])) {
+        if (b === topup) continue;
+        const first = String(b.innerText || '').split('\n')[0].trim();
+        if (/^\d{1,3}(,\d{3})*$/.test(first) || /^\d+$/.test(first)) { balance = toNum(first); break; }
+      }
+    }
 
     // 消耗积分：生成按钮上的数字
     const gen = document.querySelector('section[class*="group/prompt-box"] button[data-react-aria-pressable="true"]');
@@ -2087,7 +2096,14 @@ async function readPageStatus(page, debug = false) {
     const genText = gen ? (gen.textContent || '').replace(/\s+/g, ' ').trim() : null;
     // 实测：生成按钮里「啟動！」那段有个只含数字的 span（如 4,200），其余文字都不是纯数字
     const costSpan = gen ? Array.from(gen.querySelectorAll('span')).find(el => !el.children.length && /^\d[\d,]*$/.test((el.textContent || '').trim())) : null;
-    const cost = costSpan ? toNum(costSpan.textContent) : null;
+    let cost = costSpan ? toNum(costSpan.textContent) : null;
+    // 新版界面：生成按钮文字是 "啟動！\n3,200"（实测），没有 prompt-box 区块
+    let gen2 = null;
+    if (cost === null) {
+      gen2 = Array.from(document.querySelectorAll('button')).find(el => /^(啟動|启动)/.test(String(el.innerText || '').trim())) || null;
+      const line = gen2 ? String(gen2.innerText || '').split('\n').map(x => x.trim()).find(x => /^\d[\d,]*$/.test(x)) : null;
+      if (line) cost = toNum(line);
+    }
 
     const lockedEl = el => !!(el.disabled || el.getAttribute('aria-disabled') === 'true' || el.hasAttribute('data-disabled'));
     const sizeOf = el => { const m = /([A-Z]{1,3})\s*(\d+)\s*[×x]\s*(\d+)/i.exec(text(el)); return m ? { size: m[1].toUpperCase(), width: Number(m[2]), height: Number(m[3]), label: text(el), on: marked(el), vip: !!el.querySelector('svg'), locked: lockedEl(el) } : null; };
