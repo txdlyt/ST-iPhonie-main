@@ -13,6 +13,7 @@ import {saveFile} from '../download.js';
 import {openTagSheet} from './tagger.js';
 import {icon, halo} from './icons.js';
 import {lockSliders} from './slider-lock.js';
+import {partsDetails, setPart, addOutfitSet, removeOutfitSet} from './roles-parts.js';
 import {activeAppearancePreset, syncActiveAppearancePreset, selectAppearancePreset, addAppearancePreset, renameAppearancePreset, deleteAppearancePreset, roleVolume} from '../core/routes.js';
 
 function barcode(seed) {
@@ -353,6 +354,7 @@ export function rolesApp(ctx) {
           <div class="actions role-try">${api.readLook ? btn('role-from-chat', icon('chat') + '从聊天读取', 'secondary') : ''}${api.completeLook ? btn('role-complete', icon('paint') + '补全另一栏', 'secondary') : ''}${api.tagImage ? btn('role-from-image', icon('image') + '从图片提取', 'secondary') + '<input type="file" accept="image/*" data-role-image hidden>' : ''}${btn('role-try', icon('paint') + '试画一张', 'secondary')}${help('用现在写的外貌和负面、在用的画风画一张半身像，看看对不对，不用先保存。图也会存进相册。要扣 Anlas 或花钱时会先问。')}</div>
           ${tried && tried.id === (r.id || 'new') ? `<div class="role-tried"><img src="${esc(tried.url)}" alt="试画的图"></div>` : ''}
           ${refField(r)}</div></details>
+        ${partsDetails(r, {esc, btn, icon})}
         <div class="savebar" data-engine="${r.engine}"><span class="save-state" data-save-state>草稿</span>${btn('audition', icon('play', true) + '试听', 'secondary')}${btn('save-role', '保存', 'primary')}</div>
         ${pending ? `<div class="actions" data-engine="${r.engine}">${btn('continue-role', '保存并继续朗读', 'primary')}</div>` : ''}
         ${r.id ? `<div class="actions">${btn('delete-role', icon('trash') + '删除角色配音', 'text-button danger-text')}</div>` : ''}`);
@@ -752,6 +754,7 @@ export function rolesApp(ctx) {
   v.on('change', '[data-field=storyAppearance]', el => {
     if (current) { current.storyAppearance = el.checked; changed(); }
   });
+  v.on('input', '[data-part]', el => { if (current) { setPart(current, el.dataset.part, el.value); changed(); } });
   v.on('input', '[data-field]:not([type=checkbox])', el => {
     if (!current) return;
     if (el.dataset.field === 'outfitNow') { outfitDraft = el.value; changed(); return; }
@@ -930,6 +933,8 @@ export function rolesApp(ctx) {
       case 'role-from-chat': await lookFromChat(el); break;
       case 'role-from-image': v.root.querySelector('[data-role-image]')?.click(); break;
       case 'role-complete': await completeOther(el); break;
+      case 'role-outfit-add': addOutfitSet(current); changed(); render(); break;
+      case 'role-outfit-del': if (removeOutfitSet(current, Number(el.dataset.i))) { changed(); render(); } break;
       case 'role-clear-look': current.appearance = ''; current.appearanceNl = ''; changed(); render(); ctx.notify('外貌已清空，点保存生效'); break;
       case 'audition-clear': {
         if (!current) break;

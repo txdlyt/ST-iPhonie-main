@@ -1,5 +1,6 @@
 import {pictureTemplate} from './output-tags.js';
 import {storyScope} from './story-scope.js';
+import {expandMacros, macroRule, expandCharacter} from './look-parts.js';
 import {applyStoryAppearance, readAppearanceChange, storyAppearanceRule} from './story-appearance.js';
 // Drawing settings, the LLM-facing drawing preset, and <img>…</img> picture blocks in chat text.
 //
@@ -549,7 +550,8 @@ const activePreset = (draw, preset) => preset || draw.presets.find(x => x.id ===
 /** Does the preset in use write its picture blocks in natural language? (柏宝绘 never does.) */
 export const naturalLooks = settings => { const p = settings?.draw ? activePreset(settings.draw) : null; return p?.natural === true && !isBaibai(p); };
 /** The look a role is drawn with: its 自然语言 one when the preset in use is on, else its 外貌 tag. The two never stand in for each other: both are written, the switch only picks one. */
-export const lookOf = (settings, role) => String((naturalLooks(settings) ? role?.appearanceNl : role?.appearance) || '').trim();
+// A role with its look in parts only (no whole 外貌) is drawn by their common tags (whole body, no state) when the story names no macro.
+export const lookOf = (settings, role) => String((naturalLooks(settings) ? role?.appearanceNl : role?.appearance) || (!naturalLooks(settings) && role?.appearanceParts ? expandCharacter(role.appearanceParts, 'full') : '')).trim();
 /** The same for a 新外貌 line of a block that is not saved yet. */
 export const registeredLook = (settings, line) => String((naturalLooks(settings) ? line?.appearanceNl : line?.appearance) || '').trim();
 const countOf = p => Math.min(DRAW_COUNT_MAX, Math.max(1, Math.round(Number(p.count)) || 1));
@@ -568,7 +570,7 @@ export function castList(settings, only = null) {
   const wanted = Array.isArray(only) ? new Set(only.map(n => String(n).trim())) : null;
   const roles = settings.routes.filter(r => !isPlaceholderRole(r.name) && (!wanted || wanted.has(r.name)));
   if (!roles.length) return wanted ? '（这段剧情里还没有登记的角色）' : '（还没有登记的角色）';
-  return roles.map(r => !lookOf(settings, r) ? `${r.name}（还没有外貌）` : (genderOf(r.appearance) || genderOf(r.appearanceNl)) ? `${r.name}（${genderOf(r.appearance) || genderOf(r.appearanceNl)}）` : r.name).join('；');
+  return roles.map(r => !lookOf(settings, r) ? `${r.name}（还没有外貌）` : (genderOf(r.appearance) || genderOf(r.appearanceNl) || genderOf(lookOf(settings, r))) ? `${r.name}（${genderOf(r.appearance) || genderOf(r.appearanceNl) || genderOf(lookOf(settings, r))}）` : r.name).join('；');
 }
 /**
  * Who the picture rules name: the open card's own people (its characters, the roles met in its story) and who speaks
@@ -590,7 +592,8 @@ function ruleText(settings, p, format, contract, only = null) {
   const budget = budgetText(settings, only);
   const gpt = engine === 'gpt' ? '把场景、画风和外貌写成可独立生图的描述。不要写「按参考图」「见附图」「照着图 1」等指令。实际参考图由插件在出图时附上。' : '';
   const appearance = storyAppearanceRule(settings.routes, only);
-  return {entries, fill, tail: [fill(contract(count, settings.promptRules)), budget, gpt, appearance].filter(Boolean).join('\n\n')};
+  const macros = naturalLooks(settings) ? '' : macroRule(settings.routes.filter(r => !isPlaceholderRole(r.name)), only);
+  return {entries, fill, tail: [fill(contract(count, settings.promptRules)), budget, gpt, appearance, macros].filter(Boolean).join('\n\n')};
 }
 /**
  * What the 助手 needs to write pictures the way this plugin draws them: the engine and 画风 in use, the user's own
@@ -1346,8 +1349,10 @@ function pictureInputsOf(settings, tag, text = '', wardrobeTags = null, outfitNo
     return '';
   };
   if (!spec) {
-    const roles = pictureRoles(settings, tag, text), skipOutfit = noHumans(tag.prompt);
-    const scene = roles.length === 1 ? look(roles[0], roles[0].appearance, tag.prompt, '').scene : tag.prompt;
+    // $名称-宏-状态$ in an older one-line tag: put in, and whoever it gave a look to is not drawn with the whole 外貌 as well.
+    const macro = expandMacros(tag.prompt, everyone), line = macro.text;
+    const roles = pictureRoles(settings, tag, text).filter(r => !macro.looks.has(r.name.toLowerCase())), skipOutfit = noHumans(line);
+    const scene = roles.length === 1 ? look(roles[0], roles[0].appearance, line, '').scene : line;
     return {prompt: [...head, scene].join(', '), negative: style.negative.trim(),
       characters: roles.map(r => {
         const worn = skipOutfit ? '' : outfitFor(r.name, r);
@@ -1355,12 +1360,14 @@ function pictureInputsOf(settings, tag, text = '', wardrobeTags = null, outfitNo
         return {prompt: mergeTags(base, worn || fixedWear(r.name, r, worn)), negative, position: -1};
       }), names: roles.map(r => r.name), params, ...withRefs(roles)};
   }
-  const roles = drawable(settings), skipOutfit = noHumans(spec.tags);
+  // Macros in the scene or in a person's tags: put in; a person whose look (or clothes) a macro gave is not also drawn with the whole 外貌 (or 固定着装).
+  const sceneMacro = expandMacros(spec.tags, everyone), sceneTags0 = sceneMacro.text, castMacro = spec.cast.map(c => expandMacros(c.tags, everyone));
+  const roles = drawable(settings), skipOutfit = noHumans(sceneTags0);
   // A block with no 角色 lines still shows somebody when its scene counts people: the registered ones the reply
   // names before it, so their looks are not lost.
-  if (!spec.cast.length && peopleCount(spec.tags)) {
-    const seen = pictureRoles(settings, {...tag, characters: [], prompt: spec.tags}, text);
-    const scene = seen.length === 1 ? look(seen[0], seen[0].appearance, spec.tags, '').scene : spec.tags;
+  if (!spec.cast.length && peopleCount(sceneTags0)) {
+    const seen = pictureRoles(settings, {...tag, characters: [], prompt: sceneTags0}, text).filter(r => !sceneMacro.looks.has(r.name.toLowerCase()));
+    const scene = seen.length === 1 ? look(seen[0], seen[0].appearance, sceneTags0, '').scene : sceneTags0;
     if (seen.length) return {prompt: [...head, sceneTags(scene, seen.length), spec.nl].filter(Boolean).join(', '), negative: style.negative.trim(),
       characters: seen.map(r => {
         const worn = skipOutfit ? '' : outfitFor(r.name, r);
@@ -1382,17 +1389,18 @@ function pictureInputsOf(settings, tag, text = '', wardrobeTags = null, outfitNo
     return cell;
   };
   const cast = spec.cast.map(c => roleNamed(everyone, c.name));
-  const scene = cast.length === 1 ? look(cast[0], (cast[0] && lookOf(settings, cast[0])) || '', spec.tags, '').scene : spec.tags;
+  const scene = cast.length === 1 ? look(cast[0], (cast[0] && lookOf(settings, cast[0])) || '', sceneTags0, '').scene : sceneTags0;
   const characters = spec.cast.map((c, i) => {
-    const role = roleNamed(roles, c.name), fixed = (role && lookOf(settings, role)) || registeredLook(settings, spec.register.find(x => sameName(x.name, c.name)));
-    const worn = skipOutfit ? '' : outfitFor(c.name, role || roleNamed(settings.routes, c.name));
+    const role = roleNamed(roles, c.name), macroLook = castMacro[i].looks.size > 0 || sceneMacro.looks.has(String(c.name).toLowerCase()), macroWear = castMacro[i].outfits > 0 || sceneMacro.outfits > 0;
+    const fixed = macroLook ? '' : (role && lookOf(settings, role)) || registeredLook(settings, spec.register.find(x => sameName(x.name, c.name)));
+    const worn = skipOutfit || macroWear ? '' : outfitFor(c.name, role || roleNamed(settings.routes, c.name));
     // 去掉：名字｜tag — the planner says which of this role's 外貌 tags (its clothes) no longer fit what the story has them wear: exactly those are left out.
     const gone = new Set((spec.drops || []).filter(d => sameName(d.name, c.name)).flatMap(d => d.tags.split(',')).map(t => t.trim().toLowerCase()).filter(Boolean));
     const kept = gone.size ? String(fixed || '').split(',').map(t => t.trim()).filter(t => t && !gone.has(t.toLowerCase())).join(', ') : fixed;
     // 固定负面 first (a role can have one with no 外貌 yet), then what this picture asks. Gender and count tags would hit the others.
     const unwanted = mergeTags((role || roleNamed(settings.routes, c.name))?.negative, c.negative);
-    const {base, scene: own, negative} = look(cast[i], soloTags(kept), c.tags, unwanted);
-    return {prompt: [mergeTags(base, worn || fixedWear(c.name, role || roleNamed(settings.routes, c.name), worn), own), c.nl].filter(Boolean).join(', '), negative: many ? mergeTags(withoutPeopleTags(negative), 'fused bodies') : negative, position: place(c.position)};
+    const {base, scene: own, negative} = look(cast[i], soloTags(kept), castMacro[i].text, unwanted);
+    return {prompt: [mergeTags(base, worn || (macroWear ? '' : fixedWear(c.name, role || roleNamed(settings.routes, c.name), worn)), own), c.nl].filter(Boolean).join(', '), negative: many ? mergeTags(withoutPeopleTags(negative), 'fused bodies') : negative, position: place(c.position)};
   });
   return {prompt: [...head, sceneTags(scene, spec.cast.length), spec.nl].filter(Boolean).join(', '), negative: style.negative.trim(), characters, names: spec.cast.map(c => c.name), params, ...withRefs(cast)};
 }

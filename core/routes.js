@@ -1,3 +1,4 @@
+import {cleanCharParts, cleanOutfitSets} from './look-parts.js';
 const engines=['fish','mini','eleven','mimo','doubao','custom'];
 const MAX_APPEARANCE_PRESETS = 20;
 const makePresetId = () => 'ap-' + Math.random().toString(36).slice(2, 10);
@@ -152,6 +153,11 @@ export function normalizeRoute(value) {
  } else {
   delete route.activeAppearance;
  }
+ // 分部位外貌 and 服装档案 (look-parts.js): kept only when they hold something.
+ const parts = cleanCharParts(route.appearanceParts);
+ if (Object.keys(parts).length) route.appearanceParts = parts; else delete route.appearanceParts;
+ const sets = cleanOutfitSets(route.outfitSets);
+ if (sets.length) route.outfitSets = sets; else delete route.outfitSets;
  if (route.aliases !== undefined) {
   const list = cleanAliases(route.aliases, route.name);
   if (list.length) route.aliases = list;
