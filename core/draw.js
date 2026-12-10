@@ -671,9 +671,9 @@ export function paragraphs(message, scope = {}) {
   return out;
 }
 /** Chat-style request asking for the picture blocks of one reply. before: [{name, text}] earlier messages. */
-export function planRequest(settings, {message, before = [], preset, only = null, lore = '', outfits = [], min = null} = {}) {
+export function planRequest(settings, {message, before = [], preset, only = null, lore = '', outfits = [], min = null, charCard = '', persona = '', target = null} = {}) {
   const p = activePreset(settings.draw, preset);
-  if (isBaibai(p)) return baibaiRequest(settings, p, {message, before, only, lore, outfits, min});
+  if (isBaibai(p)) return baibaiRequest(settings, p, {message, before, only, lore, outfits, min, charCard, persona, target});
   const {entries, fill, tail} = ruleText(settings, p, drawFormat(settings, p, true), planContract, only);
   const system = entries.map(e => fill(e.text)).join('\n\n') + '\n\n' + tail + (p.outfits ? '\n\n' + (p.natural === true ? OUTFIT_RULE_NL : OUTFIT_RULE) : '') + primaryRoleRule(settings.draw) + looksRule(settings, p);
   // 世界书: the entries the tavern would turn on for this story (the phone's choice of books), for era, places and looks.
@@ -685,11 +685,12 @@ export function planRequest(settings, {message, before = [], preset, only = null
  * 柏宝绘: the request in BaiBai's way (its prompts and JSON contract). The library is the 角色 App: the people of this
  * story that have a look, one line each, for the model to copy; the others are for it to 建档 (saved to the 角色 App).
  */
-function baibaiRequest(settings, p, {message, before = [], only = null, lore = '', outfits = [], min = null}) {
+function baibaiRequest(settings, p, {message, before = [], only = null, lore = '', outfits = [], min = null, charCard = '', persona = '', target = null}) {
   const d = settings.draw, wanted = Array.isArray(only) ? new Set(only.map(n => String(n).trim())) : null;
   const library = drawable(settings).filter(r => !wanted || wanted.has(r.name)).map(r => `- ${r.name}: tag=${lookOf(settings, r).replace(/\s*\n+\s*/g, ' ')}`);
-  return baibaiMessages({preset: p, engine: d.engine || 'nai', model: d.params?.model, story: paragraphs(message), library, lore, count: countOf(p), min: min ?? p.baibai?.min ?? 0, outfits, outfitsOn: p.outfits === true,
-    previous: before.map(m => `${m.name}：${m.text}`).join('\n')});
+  return baibaiMessages({preset: p, engine: d.engine || 'nai', model: d.params?.model, story: paragraphs(message, settings.narration), library, lore, count: countOf(p), min: min ?? p.baibai?.min ?? 0, outfits, outfitsOn: p.outfits === true,
+    // before: [{role, name, text}] from the host (the floors 柏宝绘 reads); without roles it is one block of 「名字：text」 lines.
+    context: before.filter(m => m.role), previous: before.filter(m => !m.role).map(m => `${m.name}：${m.text}`).join('\n'), charCard, persona, target});
 }
 /** True when the preset in use is 柏宝绘: its pictures are planned in a request of their own (after the reply). */
 export const usesBaibai = draw => isBaibai(draw?.presets?.find(x => x.id === draw.activePreset) || draw?.presets?.[0]);

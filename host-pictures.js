@@ -273,11 +273,43 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     return worldInfoFor(context, {...loreOptions(preset), report: (...args) => backend.reportDiagnostic?.(...args), persona: String(context()?.powerUserSettings?.persona_description || '').slice(0, 1500),
       texts: [...prior.map(m => `${m.name}: ${m.text}`), plainStory(withoutPictures(source), [], settings().narration)]});
   }
+  /**
+   * 柏宝绘 plans with what its own plugin hands the model (0.4.45): the AI floors it carries (the target counts, so the one before it)
+   * and the user's floors between them, each with its role; the card's text (描述 / 性格 / 情景) and the user's persona.
+   * Both of those follow the chat preset's 世界书 switch (none of this goes out with it off). A group chat has no card text.
+   */
+  function floorsBefore(id, carried = 2) {
+    const chat = context().chat, story = m => !!m && typeof m.mes === 'string' && !!m.mes.trim() && !(m.is_system && typeof m.extra?.type === 'string');
+    const ai = [];
+    for (let i = 0; i <= id; i++) if (story(chat[i]) && !chat[i].is_user) ai.push(i);
+    const out = [];
+    for (let i = ai[Math.max(0, ai.length - carried)] ?? id; i < id; i++) {
+      const m = chat[i];
+      if (!story(m)) continue;
+      const text = plainStory(withoutPictures(m.mes), [], settings().narration);
+      if (text) out.push({role: m.is_user ? 'user' : 'assistant', name: m.name || (m.is_user ? '我' : '角色'), text});
+    }
+    return out;
+  }
+  function cardText() {
+    const ctx = context();
+    if (!ctx || ctx.groupId || activeChatPreset(settings().chat).lore === false) return '';
+    const card = ctx.characters?.[ctx.characterId];
+    if (!card) return '';
+    const sub = typeof ctx.substituteParams === 'function' ? ctx.substituteParams : text => text;
+    return [['描述', card.description], ['性格', card.personality], ['情景', card.scenario]].map(([label, raw]) => [label, sub(String(raw ?? '')).trim()]).filter(([, text]) => text).map(([label, text]) => `【${label}】\n${text}`).join('\n\n');
+  }
+  function personaText() {
+    const ctx = context();
+    if (!ctx || activeChatPreset(settings().chat).lore === false) return '';
+    return (typeof ctx.substituteParams === 'function' ? ctx.substituteParams('{{persona}}') : String(ctx.powerUserSettings?.persona_description || '')).trim();
+  }
   /** The picture planner's request for one reply, with the story's 世界书 and the card's 名单. */
   async function pictureRequest(id, source, {manual = false} = {}) {
-    const prior = before(id), s = settings();
+    const s = settings(), baibai = usesBaibai(s.draw), prior = baibai ? floorsBefore(id) : before(id);
     // manual: someone asked for this floor's pictures: at least one, even where 柏宝绘 may come back with none.
-    return planRequest(s, {message: source, before: prior, only: castNow(), lore: await storyLore(prior, source), outfits: wantsOutfits(s.draw) ? outfitsNow(id) : [], min: manual ? 1 : null});
+    return planRequest(s, {message: source, before: prior, only: castNow(), lore: await storyLore(prior, source), outfits: wantsOutfits(s.draw) ? outfitsNow(id) : [], min: manual ? 1 : null,
+      ...(baibai ? {charCard: cardText(), persona: personaText(), target: {role: 'assistant', name: context().chat?.[id]?.name}} : {})});
   }
   // ---------- 当前服装 (per chat, in the chat's own data) ----------
   const outfitBook = () => normalizeBook(context()?.chatMetadata?.[OUTFIT_KEY]);
