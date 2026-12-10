@@ -22,7 +22,9 @@ import {editTags} from './host-ask.js';
 import {downloadAction} from './download.js';
 import {plainStory, activeChatPreset} from './core/chat.js';
 import {worldInfoFor, loreOptions} from './host-lore.js';
-import {voicePlanBody, emptyVoiceBody, voicePlanRequest, combinedRequest, voicedRows, insertVoiced} from './core/voice-plan.js';
+import {voicePlanBody, emptyVoiceBody, voicePlanRequest, combinedRequest, voicedRows, insertVoiced, audioPlanRequest, withAudio, audioSection, insertAudio} from './core/voice-plan.js';
+import {parseBgm} from './core/music.js';
+import {parseSounds} from './core/sounds.js';
 import {withPhone, phoneSection} from './core/chat.js';
 import {TIER_NAMES, NAI_MODEL_NAMES, isV5, takesReference} from './core/novelai.js';
 
@@ -36,7 +38,7 @@ const versionsOf = record => !record ? [] : Array.isArray(record.versions) ? rec
 // the viewer (image-viewer.js) is loaded the first time a picture is opened, not with the tavern
 let viewerLoad = null;
 const viewerCode = () => viewerLoad ||= import('./image-viewer.js').catch(error => { viewerLoad = null; throw error; });
-export function createPictureHost({context, redrawMessage = (id, message) => context().updateMessageBlock?.(id, message), settings, backend, marker, scheduleRender, openDraw, notice, voice = null, phone = null, speakers = () => [], voiced: lined = () => {}, outfitChanged = () => {}, wardrobeTags = () => null}) {
+export function createPictureHost({context, redrawMessage = (id, message) => context().updateMessageBlock?.(id, message), settings, backend, marker, scheduleRender, openDraw, notice, voice = null, phone = null, audio = null, speakers = () => [], voiced: lined = () => {}, outfitChanged = () => {}, wardrobeTags = () => null}) {
   const storyLooks = new WeakMap(), parsedPics = new WeakMap();
   function messagePics(message) {
     const raw = message?.mes || '';
@@ -218,6 +220,8 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     return plan;
   }
 
+  const sameStoryMsg = (a, b) => !!a && !!b && (a === b || (!!b.send_date && a.send_date === b.send_date && a.name === b.name));
+
   /** Queues one picture. Redrawing adds a version; the earlier versions stay. */
   async function generate(id, tag, {interactive = false, permission = null, valid = null, prepared = null} = {}) {
     const ctx = context(), message = ctx.chat[id], key = jobKey(id, tag), swipe = message?.swipe_id;
@@ -225,9 +229,12 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     if (jobs.get(key)?.state === 'generating') { if (interactive) notice('这张图已经在画了（或卡在队列里）。点「取消」后再重画'); return; }
     const source = storyDrawSource(settings().draw);
     const inputs = prepared?.inputs ?? inputsFor(settings(), tag, message.mes, message), plan = prepared?.plan ?? storyReferences(message, tag, inputs);
-    const current = () => context().chat[id] === message && message.swipe_id === swipe && storyDrawSource(settings().draw) === source &&
-      (!plan.refs.length || settings().draw.storyNaiRef === true) && (!valid || valid()) &&
-      (permission !== 'free' || backend.drawQuote(inputs.params, {refs:plan.refs}).free === true);
+    const current = () => {
+      const live = context().chat[id];
+      return sameStoryMsg(live, message) && live.swipe_id === swipe && storyDrawSource(settings().draw) === source &&
+        (!plan.refs.length || settings().draw.storyNaiRef === true) && (!valid || valid()) &&
+        (permission !== 'free' || backend.drawQuote(inputs.params, {refs:plan.refs}).free === true);
+    };
     preparingImages.add(key);
     try {
       await plan.ready;
@@ -246,9 +253,9 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     try {
       const result = await backend.generateImage({...inputs, refs: plan.refs, allowPaid: permission === 'paid', valid: current, name: 'chat', key, label: '正文图片 · ' + tag.prompt.slice(0, 24)});
       const stamp = 'st-iphonie-' + Date.now(), url = await upload(result.blob, stamp);
-      // Only store the picture when the same message is still there with this tag.
+      // Only store the picture when the same message is still there with this tag (tolerating setChatMessages object clones).
       const now = context().chat[id];
-      if (now === message && now.swipe_id === swipe && parsePictures(now.mes).some(t => t.hash === tag.hash)) {
+      if (sameStoryMsg(now, message) && now.swipe_id === swipe && parsePictures(now.mes).some(t => t.hash === tag.hash)) {
         const list = versionsOf(stored(now, tag.hash));
         list.push({url, photoId: result.photoId, seed: result.seed, width: result.params.width, height: result.params.height, model: result.params.model, steps: result.params.steps, style: result.style, prompt: tag.prompt, characters: inputs.names, referenceRole: plan.name, at: Date.now()});
         keep(now, tag.hash, list, list.length - 1);
@@ -394,11 +401,12 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     try {
       const raw = message.mes, swipe = message.swipe_id, priorSwipe = message.swipes?.[swipe ?? 0];
       const source = force ? withoutPictures(raw) : raw;
-      const {text, count} = await planOnce(id, source, {manual: force}, () => context().chat[id] === message && message.mes === raw && message.swipe_id === swipe);
-      if (context().chat[id] !== message || message.mes !== raw || message.swipe_id !== swipe) return false;
+      const {text, count} = await planOnce(id, source, {manual: force}, () => { const cur = context().chat[id]; return sameStoryMsg(cur, message) && cur.swipe_id === swipe; });
+      const liveTarget = context().chat[id];
+      if (!sameStoryMsg(liveTarget, message) || liveTarget.swipe_id !== swipe) return false;
       if (!count && noneOk(settings().draw) && !force) { notice('这条回复没有值得画的画面'); return false; }
       if (!count) throw Error('这次没有挑出画面（试了两次），可以点这层楼右边的小手机工具按钮「给这层楼生图」再试；模型具体回了什么可以在小手机的「日志」App 里看');
-      message.mes = text;
+      liveTarget.mes = text;
       if (Array.isArray(message.swipes)) message.swipes[message.swipe_id ?? 0] = text;
       try { await ctx.saveChat(); }
       catch (error) {
@@ -422,15 +430,18 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     pendingAnswers.delete(id); pendingAnswers.set(id, entry);
     while (pendingAnswers.size > 8) pendingAnswers.delete(pendingAnswers.keys().next().value);
   }
-  function reusable(id, wantVoice, wantPictures, revoice) {
+  function reusable(id, wantVoice, wantPictures, revoice, wantSounds = false, wantBgm = false) {
     const e = pendingAnswers.get(id);
-    if (!e || (!!e.revoice !== revoice && e.writtenBody === undefined) || Date.now() > e.until || e.key !== scopeKey() || wantVoice && !e.wantVoice || wantPictures && !e.wantPictures) return null;
+    if (!e || (!!e.revoice !== revoice && e.writtenBody === undefined) || Date.now() > e.until || e.key !== scopeKey()
+      || wantVoice && !e.wantVoice || wantPictures && !e.wantPictures
+      || wantSounds && !e.wantSounds || wantBgm && !e.wantBgm) return null;
     const current = e.revision.current();
     return current && (e.revision.target() || e.writtenBody !== undefined && replyBody(current.mes, e.scope) === e.writtenBody) ? e : null;
   }
-  async function planReply(id, {voiced: wantVoice, pictured: wantPictures, force = false, phoned = false, revoice = false}) {
+  async function planReply(id, {voiced: wantVoice = false, pictured: wantPictures = false, sounded: wantSounds = false, bgmed: wantBgm = false, force = false, phoned = false, revoice = false}) {
     const ctx = context(), s = settings(), original = ctx.chat[id];
-    if (!storyReply(original) || (!wantVoice && !wantPictures)) return {voiced: 0, pictured: 0};
+    const wantAudio = !!(wantSounds || wantBgm);
+    if (!storyReply(original) || (!wantVoice && !wantPictures && !wantAudio)) return {voiced: 0, pictured: 0, bgm: 0, sounds: 0};
     if (planning.has(id)) throw Error('这条回复正在处理，请稍后再试');
     // 柏宝绘 answers in its own JSON, which cannot share one answer with the voice lines: two requests, one after the other.
     if (wantVoice && wantPictures && usesBaibai(s.draw)) {
@@ -439,17 +450,18 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       return {voiced: a.voiced, pictured: b.pictured};
     }
     planning.add(id);
-    notice(wantVoice && wantPictures ? '正在给这条回复配音、挑画面……' : wantVoice ? '正在给这条回复配音……' : '正在给这条回复挑画面……');
-    let entry = reusable(id, wantVoice, wantPictures, revoice);
+    const taskParts = [wantVoice ? '配音' : '', wantPictures ? '挑画面' : '', wantAudio ? (wantBgm && wantSounds ? '标注配乐与音效' : wantBgm ? '挑背景音乐' : '标注音效') : ''].filter(Boolean);
+    notice(`正在给这条回复${taskParts.join('、')}……`);
+    let entry = reusable(id, wantVoice, wantPictures, revoice, wantSounds, wantBgm);
     const voiceSource = (source, scope) => revoice && voice?.has(source) ? mapStory(source, scope, text => voice.strip(text)) : source;
-    const skip = () => { stage(id, '未写入：正文、聊天或分支已变化', {}, 'warn'); return {voiced: 0, pictured: 0, skipped: true}; };
+    const skip = () => { stage(id, '未写入：正文、聊天或分支已变化', {}, 'warn'); return {voiced: 0, pictured: 0, bgm: 0, sounds: 0, skipped: true}; };
     const picturesAllowed = () => !phoned || settings().draw.mode !== 'manual';
     try {
       if (!entry) {
         const scope = structuredClone(s.narration), format = voice?.format(), key = scopeKey();
         const revision = replyRevision(context, id, scope, () => backend.closed ? null : backend.space);
         const source = voiceSource(force && wantPictures ? withoutPictures(original.mes) : original.mes, scope);
-        const body = wantVoice ? voicePlanBody(source, scope) : null;
+        const body = (wantVoice || (!wantPictures && wantAudio)) ? voicePlanBody(source, scope) : null;
         if (body) {
           const rawLength = String(original.mes ?? '').length;
           const reason = !rawLength ? '楼层原文为空' : revoice && body.length === 0 && source !== original.mes
@@ -459,24 +471,29 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
             bodyTags: cleanBody(scope?.body ?? NARRATION_BODY), skipRules: cleanSkip(scope?.skip ?? NARRATION_SKIP),
           }, body.length ? 'info' : 'warn');
           if (!body.length) {
-            if (phoned) return {voiced: 0, pictured: 0, skipped: true, reason};
+            if (phoned || !wantVoice) return {voiced: 0, pictured: 0, bgm: 0, sounds: 0, skipped: true, reason};
             throw Error(reason);
           }
         }
         const preset = s.draw.presets.find(p => p.id === s.draw.activePreset) || s.draw.presets[0];
         const pictures = wantPictures ? await pictureRequest(id, source, {manual: force}) : null;
         const phoneRule = phoned && phone?.wanted() ? await phone.rule() : '';
+        const audioRule = wantAudio && audio?.rule ? await audio.rule({sounded: wantSounds, bgmed: wantBgm}) : '';
         if (wantPictures && !picturesAllowed()) {
-          if (!wantVoice) return skip();
+          if (!wantVoice && !audioRule) return skip();
           wantPictures = false;
         }
-        const asked = wantVoice && wantPictures ? combinedRequest({rules: voice.rules(), format, pictures})
-          : wantVoice ? voicePlanRequest({rules: voice.rules(), format, body, before: before(id)}) : pictures;
+        if (!wantVoice && !wantPictures && !audioRule) return {voiced: 0, pictured: 0, bgm: 0, sounds: 0, written: false};
+        let asked = wantVoice && wantPictures ? combinedRequest({rules: voice.rules(), format, pictures})
+          : wantVoice ? voicePlanRequest({rules: voice.rules(), format, body, before: before(id)})
+          : wantPictures ? pictures
+          : audioPlanRequest({rule: audioRule, body, before: before(id)});
+        if (audioRule && (wantVoice || wantPictures)) asked = withAudio(asked, audioRule);
         const prompt = withPhone(asked, phoneRule);
-        const length = (wantVoice ? Math.min(3000, 400 + source.length * 2) : 0) + (wantPictures ? planLength(s, preset.count) : 0) + (phoneRule ? 500 : 0);
+        const length = (wantVoice ? Math.min(3000, 400 + source.length * 2) : 0) + (wantPictures ? planLength(s, preset.count) : 0) + (audioRule ? 400 : 0) + (phoneRule ? 500 : 0);
         if (!revision?.target()) return skip();
         const answer = await backend.generateText(ctx, {use: 'picture', prompt, trimNames: false, responseLength: Math.min(10000, length)});
-        entry = {revision, scope, format, answer, phoneRule, key, wantVoice, wantPictures, force, revoice, until: Date.now() + 5 * 60000};
+        entry = {revision, scope, format, answer, phoneRule, audioRule, key, wantVoice, wantPictures, wantSounds: !!(wantSounds && audioRule), wantBgm: !!(wantBgm && audioRule), force, revoice, until: Date.now() + 5 * 60000};
         if (String(answer).length <= 512000) rememberAnswer(id, entry);
         stage(id, '模型已返回，等待匹配与写入');
       } else stage(id, '复用已返回结果，不重复请求模型');
@@ -484,14 +501,21 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       let current = entry.revision.current();
       const alreadyWritten = current && entry.writtenBody !== undefined && replyBody(current.mes, entry.scope) === entry.writtenBody;
       if (!valid() && !alreadyWritten) return skip();
-      const {rest: reply, phone: sent} = entry.phoneRule ? phoneSection(entry.answer,s.general?.shortTags) : {rest: entry.answer, phone: ''};
+      const {rest: noPhone, phone: sent} = entry.phoneRule ? phoneSection(entry.answer, s.general?.shortTags) : {rest: entry.answer, phone: ''};
+      let reply = noPhone, audioPart = '';
+      if (entry.audioRule) {
+        const split = audioSection(noPhone);
+        if (entry.wantVoice || entry.wantPictures) { reply = split.rest; audioPart = split.audio; }
+        else { reply = ''; audioPart = split.audio || noPhone; }
+      }
       if (wantPictures && !entry.outfitsKept) { entry.outfitsKept = true; keepOutfits(id, reply); }
       const assemble = source => {
-        let text = voiceSource(force && wantPictures ? withoutPictures(source) : source, entry.scope), voiced = 0, pictured = 0;
+        let text = voiceSource(force && wantPictures ? withoutPictures(source) : source, entry.scope), voiced = 0, pictured = 0, bgm = 0, sounds = 0;
         if (wantPictures && picturesAllowed()) ({text, count: pictured} = insertPlanned(text, reply, {...entry.scope, outfits: wantsOutfits(s.draw)}));
+        if (audioPart && (entry.wantSounds || entry.wantBgm)) ({text, bgm, sounds} = insertAudio(text, audioPart, entry.scope, {allowBgm: entry.wantBgm, allowSounds: entry.wantSounds}));
         if (wantVoice) ({text, count: voiced} = insertVoiced(text, reply, entry.format, entry.scope));
         if (wantPictures && picturesAllowed() && !pictured && entry.extraReply) ({text, count: pictured} = insertPlanned(text, entry.extraReply, {...entry.scope, outfits: wantsOutfits(s.draw)}));
-        return {text, voiced, pictured};
+        return {text, voiced, pictured, bgm, sounds};
       };
       let result = alreadyWritten ? {text: current.mes, ...entry.counts} : assemble(current.mes);
       if (!alreadyWritten && wantPictures && picturesAllowed() && !result.pictured && !entry.extraReply && !(noneOk(s.draw) && !force)) {
@@ -500,13 +524,18 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         if (!valid()) return skip();
         current = entry.revision.target(); result = assemble(current.mes);
       }
-      if (!result.voiced && !result.pictured && !sent && wantPictures && !wantVoice && noneOk(s.draw) && !force) { pendingAnswers.delete(id); notice('这条回复没有值得画的画面'); return {voiced: 0, pictured: 0}; }
-      const candidates=wantVoice ? voicedRows(reply,entry.format).length : 0;
-      const quoted=wantVoice ? (storyScope(current.mes,entry.scope).masked.match(/[“「『"][^”」』"\n]+[”」』"]/g) || []).length : 0;
-      if (!result.voiced && !result.pictured && !sent) {
+      const candidates = wantVoice ? voicedRows(reply, entry.format).length : 0;
+      const quoted = wantVoice ? (storyScope(current.mes, entry.scope).masked.match(/[“「『"][^”」』"\n]+[”」』"]/g) || []).length : 0;
+      const audioCount = (result.bgm || 0) + (result.sounds || 0);
+      if (!result.voiced && !result.pictured && !audioCount && !sent && wantPictures && !wantVoice && noneOk(s.draw) && !force) { pendingAnswers.delete(id); notice('这条回复没有值得画的画面'); return {voiced: 0, pictured: 0}; }
+      if (!result.voiced && !result.pictured && !audioCount && !sent) {
         pendingAnswers.delete(id);
+        if ((!wantVoice || (phoned && quoted === 0)) && !wantPictures) {
+          stage(id, '本次无需添加对白配音、背景音乐或音效', {quoted, bgm: 0, sounds: 0});
+          return {voiced: 0, pictured: 0, bgm: 0, sounds: 0, written: false};
+        }
         if (wantPictures && !wantVoice && !picturesAllowed()) return {skipped: true};
-        stage(id, wantVoice ? (candidates ? '未匹配到正文台词：配音行有效，但在选定正文范围内找不到原句' : '模型返回中没有符合当前预设的配音行') : '未匹配到正文画面', {quoted,candidates,voiced: 0, pictured: 0}, 'warn');
+        stage(id, wantVoice ? (candidates ? '未匹配到正文台词：配音行有效，但在选定正文范围内找不到原句' : '模型返回中没有符合当前预设的配音行') : '未匹配到正文画面', {quoted, candidates, voiced: 0, pictured: 0}, 'warn');
         throw Error(wantVoice ? '模型已返回，但这次没有匹配上正文台词，可用「整楼生成语音」重试；具体原因见日志' : '这次没有挑出画面，可以用「给这层楼生图」重试');
       }
       // Re-read the whole current reply: ignored panels belong to other tools and are never replaced by our snapshot.
@@ -515,8 +544,8 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         result = assemble(current.mes);
         if (sent && entry.phoneRule && phone?.wanted()) result.text += '\n' + sent;
       }
-      const prior = current.mes, swipe = current.swipe_id, {text, voiced, pictured} = result;
-      entry.writtenBody = replyBody(text, entry.scope); entry.counts = {voiced, pictured};
+      const prior = current.mes, swipe = current.swipe_id, {text, voiced, pictured, bgm = 0, sounds = 0} = result;
+      entry.writtenBody = replyBody(text, entry.scope); entry.counts = {voiced, pictured, bgm, sounds};
       current.mes = text;
       if (Array.isArray(current.swipes)) current.swipes[swipe ?? 0] = text;
       try { await ctx.saveChat(); }
@@ -528,16 +557,17 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         throw Error('配音结果已保留，但正文没保存成功；用「整楼生成语音」可重试补写：' + error.message);
       }
       pendingAnswers.delete(id);
-      stage(id, '已写入并保存正文', {quoted,candidates,voiced, pictured});
+      stage(id, '已写入并保存正文', {quoted, candidates, voiced, pictured, bgm, sounds});
       const now = entry.revision.current();
       if (now) {
         redrawMessage(id, now); scheduleRender([id]);
         if (sent && entry.phoneRule && phone?.wanted()) phone.deliver(id).catch(() => {});
+        if ((bgm || sounds) && audio?.applied) audio.applied(id, {bgm, sounds});
         if (voiced) lined(id);
       }
-      if (wantVoice && !voiced) notice('画面已写入，台词这次没配上，可用「整楼生成语音」重试');
+      if (wantVoice && !voiced && (!phoned || quoted > 0)) notice((pictured ? '画面' : sent ? '手机消息' : '音效/配乐') + '已写入，台词这次没配上，可用「整楼生成语音」重试');
       if (wantPictures && picturesAllowed() && !pictured && !(noneOk(s.draw) && !force)) notice('台词已写入，画面这次没挑出，可用「给这层楼生图」重试');
-      return {voiced, pictured, written: true};
+      return {voiced, pictured, bgm, sounds, written: true};
     } finally { planning.delete(id); }
   }
 
@@ -583,12 +613,17 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     afterReplies.set(message, task); replyTasks.set(id, task);
     while(replyTasks.size > 16) replyTasks.delete(replyTasks.keys().next().value);
     task.promise = Promise.resolve().then(async () => {
-      if (context().chat[id] !== message || message.mes !== task.raw || message.swipe_id !== task.swipe || (context().getCurrentChatId?.() ?? context().chatId) !== chat) return;
-      const wantVoice = !!voice?.wanted() && !voice.has(storyScope(message.mes, s.narration).masked);
+      const live = context().chat[id];
+      if (!sameStoryMsg(live, message) || live.swipe_id !== task.swipe || (context().getCurrentChatId?.() ?? context().chatId) !== chat) return;
+      const wantVoice = !!voice?.wanted() && !voice.has(storyScope(live.mes, s.narration).masked);
       const draw = settings().draw;
-      const wantPictures = canDraw() && draw.enabled && drawSeparate(draw) && !parsePictures(message.mes).length;
-      if (!wantVoice && !storyScope(message.mes, s.narration).masked.replace(/<[^>]+>/g, '').trim()) return;
-      const result = wantVoice || wantPictures ? await planReply(id, {voiced: wantVoice, pictured: wantPictures, phoned: true}) : {written: true};
+      const wantPictures = canDraw() && draw.enabled && drawSeparate(draw) && !parsePictures(live.mes).length;
+      const wantSounds = !!audio?.soundsWanted?.() && !parseSounds(live.mes).length;
+      const wantBgm = !!audio?.bgmWanted?.() && !parseBgm(live.mes).length;
+      if (!wantVoice && !storyScope(live.mes, s.narration).masked.replace(/<[^>]+>/g, '').trim()) return;
+      const result = wantVoice || wantPictures || wantSounds || wantBgm
+        ? await planReply(id, {voiced: wantVoice, pictured: wantPictures, sounded: wantSounds, bgmed: wantBgm, phoned: true})
+        : {written: true};
       task.state = result.written ? 'written' : 'skipped';
       if (result.written) { const now = context().chat[id]; task.raw = now?.mes; if(now) afterReplies.set(now,task); }
       return result;
@@ -599,16 +634,18 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     if (!canDraw()) return;
     const s = settings(), ctx = context(), message = ctx.chat[id], chat = ctx.getCurrentChatId?.() ?? ctx.chatId, swipe = message?.swipe_id;
     if (!message || message.is_user || message.is_system) return;
-    const current = () => {
-      const now = context();
-      return now.chat[id] === message && message.swipe_id === swipe && (now.getCurrentChatId?.() ?? now.chatId) === chat;
+    const liveMsg = () => {
+      const now = context(), cur = now?.chat?.[id];
+      return sameStoryMsg(cur, message) && cur.swipe_id === swipe && (now.getCurrentChatId?.() ?? now.chatId) === chat ? cur : null;
     };
+    const current = () => !!liveMsg();
     await prepareReply(id,{canDraw});
-    if (!current()) return;
+    const activeAfterPrepare = liveMsg();
+    if (!activeAfterPrepare) return;
     if (!s.draw.enabled) return;
-    registerAppearances(message);
+    registerAppearances(activeAfterPrepare);
     if (!settings().draw.auto || settings().draw.mode === 'manual') return;
-    const tags = parsePictures(message.mes).filter(tag => !stored(message, tag.hash));
+    const tags = parsePictures(activeAfterPrepare.mes).filter(tag => !stored(activeAfterPrepare, tag.hash));
     if (!tags.length) return;
     const source = storyDrawSource(s.draw);
     const authorized = () => !!source && settings().draw.storyPaidSource === source && storyDrawSource(settings().draw) === source;
@@ -618,20 +655,23 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     if (!valid()) return;
     let unreadTold = false;
     for (const tag of tags) {
-      if (!valid()) break;
+      const curMsg = liveMsg();
+      if (!valid() || !curMsg) break;
       if (s.draw.engine === 'nai') try { await backend.naiSubscription(); } catch { /* A relay may omit subscription details. */ }
-      if (!valid() || stored(message,tag.hash) || jobs.has(jobKey(id,tag))) continue;
-      const inputs = inputsFor(settings(),tag,message.mes,message), params = inputs.params;
-      const plan = storyReferences(message, tag, inputs);
+      const latestMsg = liveMsg();
+      if (!valid() || !latestMsg || stored(latestMsg,tag.hash) || jobs.has(jobKey(id,tag))) continue;
+      const inputs = inputsFor(settings(),tag,latestMsg.mes,latestMsg), params = inputs.params;
+      const plan = storyReferences(latestMsg, tag, inputs);
       await plan.ready;
-      if (!valid()) break;
-      if (jobs.has(jobKey(id,tag)) || stored(message,tag.hash)) continue;
+      const postRefMsg = liveMsg();
+      if (!valid() || !postRefMsg) break;
+      if (jobs.has(jobKey(id,tag)) || stored(postRefMsg,tag.hash)) continue;
       let quote = backend.drawQuote(params, {refs:plan.refs});
       // (fork) The subscription could not be read (a network hiccup, say): once more before giving up.
       if (quote.free === null) {
         await new Promise(resolve => setTimeout(resolve, 1500));
         if (s.draw.engine === 'nai') try { await backend.naiSubscription(); } catch { /* as above */ }
-        if (!valid() || stored(message,tag.hash)) continue;
+        if (!valid() || stored(postRefMsg,tag.hash)) continue;
         quote = backend.drawQuote(params, {refs:plan.refs});
       }
       const isFree = quote.free === true && !quote.paid;
@@ -645,7 +685,8 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         continue;
       }
       const stillWanted = () => {
-        if (!valid() || !parsePictures(message.mes).some(t => t.hash === tag.hash)) return false;
+        const mNow = liveMsg();
+        if (!valid() || !mNow || !parsePictures(mNow.mes).some(t => t.hash === tag.hash)) return false;
         if (!isFree) return authorized();
         const currentQuote = backend.drawQuote(params, {refs:plan.refs});
         return currentQuote.free === true && !currentQuote.paid;
@@ -804,8 +845,11 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       if (settings().draw.mode !== 'manual' && paidSource && paidSource === storyDrawSource(settings().draw) &&
           approval.plan === storyReferences(message, tag, inputsFor(settings(), tag, message.mes, message))) {
         const swipe = message.swipe_id;
-        const valid = () => context().chat[id] === message && message.swipe_id === swipe && backend.drawReady() &&
-          settings().draw.mode !== 'manual' && storyDrawSource(settings().draw) === paidSource && parsePictures(message.mes).some(t => t.hash === tag.hash);
+        const valid = () => {
+          const cur = context().chat[id];
+          return sameStoryMsg(cur, message) && cur.swipe_id === swipe && backend.drawReady() &&
+            settings().draw.mode !== 'manual' && storyDrawSource(settings().draw) === paidSource && parsePictures(cur.mes).some(t => t.hash === tag.hash);
+        };
         generate(id, tag, {permission: 'paid', valid});
       } else generate(id, tag, {interactive: true});
     }
@@ -1165,8 +1209,11 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const m = context().chat[id];
     if (!storyReply(m)) throw Error('这层楼不是角色的回复');
     if (!voice) throw Error('配音没有开');
+    const bundle = settings().general?.manualVoiceBundleAudio === true;
+    const wantSounds = !!audio?.soundsAvailable?.() && (bundle || !!audio?.soundsWanted?.()) && !parseSounds(m.mes).length;
+    const wantBgm = !!audio?.bgmAvailable?.() && (bundle || !!audio?.bgmWanted?.()) && !parseBgm(m.mes).length;
     // Strip only the working text; the live reply stays intact until a valid answer is committed.
-    const {voiced, skipped} = await planReply(id, {voiced: true, pictured: false, revoice: !!voice.has(m.mes)});
+    const {voiced, skipped} = await planReply(id, {voiced: true, pictured: false, sounded: wantSounds, bgmed: wantBgm, revoice: !!voice.has(m.mes)});
     if (skipped) throw Error('楼层内容已变化，请重新选择');
     return voiced;
   }
