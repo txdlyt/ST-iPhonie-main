@@ -84,7 +84,7 @@ test('routes keep only known parts and clean outfit sets', () => {
 test('角色 App editor: boxes write into the role, sets add and go, and the page lists them', async () => {
   const {partsDetails, setPart, addOutfitSet, removeOutfitSet} = await import('../ui/roles-parts.js');
   const esc = t => String(t ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
-  const deps = {esc, btn: (a, t, st, at = '') => `<button data-action="${a}" ${at}>${t}</button>`, icon: () => ''};
+  const deps = {toggle: (k, l, v) => `<input data-field="${k}" ${v ? 'checked' : ''}>`, esc, btn: (a, t, st, at = '') => `<button data-action="${a}" ${at}>${t}</button>`, icon: () => ''};
   const r = {name: '林澄'};
   assert.ok(setPart(r, 'a:hair', 'silver_hair'));
   addOutfitSet(r); addOutfitSet(r);

@@ -1548,6 +1548,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     getUserName: () => String(getCtx()?.name1 || '').trim(),
     getChat,
     isChatReady,
+    isGenerating: () => Boolean(getCtx()?.is_send_press || getCtx()?.streamingProcessor),
     ensureScannedBlocks: () => scanBakemonoBlocks({ persist: false, render: false, inject: false }),
     isSameSaveState,
     summaryStatus: (state, item) => getSummaryStatus(state, item),
@@ -2439,11 +2440,14 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
           relations: card.relations || [],
           fields: card.fields || {},
           userFields: card.userFields || [],
+          confidence: card.confidence || '',
+          fieldConfidence: card.fieldConfidence || {},
+          fieldEvidence: card.fieldEvidence || {},
           status: card.status || 'active',
           pinned: !!card.pinned,
           carriedOver: !!card.carriedOver,
           floors: card.floors || [],
-          evidenceFloors: card.evidenceFloors || [],
+          evidenceFloors: card.evidenceFloors?.length ? card.evidenceFloors : (card.floors || []),
           updatedAt: card.updatedAt || '',
           updatedBy: card.updatedBy || '',
           injected: injectedCardIds.has(card.id),
@@ -3081,23 +3085,31 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     return snapshot();
   }
 
+  function summaryReviewState(owner) {
+    const verdict = verifyCapturedOwnership(owner);
+    if (!verdict.same) throw new Error(verdict.reason || '当前聊天已切换，本次批量应用已停止');
+    return requireActive({ mutating: true });
+  }
+
   async function reviewDraft({ id, action, content } = {}) {
     let state = requireActive({ mutating: true });
     let reviewResult = { ok: true, action: String(action || ''), beforeCount: (state.drafts || []).length, committedCount: 0, remainingCount: (state.drafts || []).length };
     if (action === 'applyAll') {
+      const owner = captureCurrentOwnership();
       const beforeIds = new Set((state.drafts || []).map(d => d.id));
       const beforeCount = beforeIds.size;
       if (beforeCount > 0) {
         const hasMissing = (state.drafts || []).some(d => d.metadata?.appendMode === 'missing_summary');
         if (hasMissing) {
-          await commitAllMissingSummaryDrafts();
+          await commitAllMissingSummaryDrafts({ callerReportsFailure: true });
         }
-        state = requireActive({ mutating: true });
-        const remaining = [...(state.drafts || [])].filter(d => d.metadata?.appendMode !== 'missing_summary');
+        state = summaryReviewState(owner);
+        const remaining = [...(state.drafts || [])].filter(d => beforeIds.has(d.id) && d.metadata?.appendMode !== 'missing_summary');
         for (const draft of remaining) {
-          await commitDraft(draft.id);
+          summaryReviewState(owner);
+          await commitDraft(draft.id, null, { callerReportsFailure: true });
         }
-        state = ensureState();
+        state = summaryReviewState(owner);
         const afterDrafts = Array.isArray(state.drafts) ? state.drafts : [];
         const remainingFromBatch = afterDrafts.filter(d => beforeIds.has(d.id));
         const committedCount = Math.max(0, beforeCount - remainingFromBatch.length);
@@ -3116,12 +3128,16 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         }
       }
     } else if (action === 'discardAll') {
+      const owner = captureCurrentOwnership();
       await removeMissingSummaryDraftsAndTasks();
-      state = requireActive({ mutating: true });
-      for (const draft of [...(state.drafts || [])]) {
-        discardDraft(draft.id);
+      state = summaryReviewState(owner);
+      const draftIds = (state.drafts || []).map(draft => draft.id);
+      for (const draftId of draftIds) {
+        if (!verifyCapturedOwnership(owner).same) break;
+        await discardDraft(draftId, { confirmed: true });
       }
-      reviewResult.remainingCount = (ensureState().drafts || []).length;
+      const liveState = summaryReviewState(owner);
+      reviewResult.remainingCount = (liveState.drafts || []).length;
     } else if (action === 'edit' && id) {
       const draft = (state.drafts || []).find(item => item.id === id);
       if (!draft) throw new Error('找不到这条草稿');
@@ -3140,7 +3156,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
           draft.title = getBlockTitle(draft.content, draft.metadata?.suggestedTitle || summaryDraftService.getDefaultDraftTitle(draft.kind, state));
         }
       }
-      const applied = await commitDraft(draft.id, content !== undefined ? String(content) : null);
+      const applied = await commitDraft(draft.id, content !== undefined ? String(content) : null, { callerReportsFailure: true });
       const liveState = ensureState();
       const stillPending = (liveState.drafts || []).some(item => item.id === id);
       if (!applied || stillPending || isDetachedChatState(liveState)) {
@@ -3156,7 +3172,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         remainingCount: (liveState.drafts || []).length,
       };
     } else if (action === 'discard' && id) {
-      discardDraft(id);
+      await discardDraft(id, { confirmed: true });
       reviewResult.remainingCount = (ensureState().drafts || []).length;
     } else if (action === 'regenerate' && id) {
       await regenerateDraft(id);

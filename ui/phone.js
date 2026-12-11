@@ -66,6 +66,7 @@ const APP_STYLES = {
   engines: ['engines-app.css', 'phone'],
   paint: ['paint-app.css', 'phone'],
   notes: ['notes-app.css', false],
+  forum: ['forum-app.css', false],
 };
 const APP_STYLE_TIMEOUT_MS = 2500;
 const APP_STYLE_RETRY_MS = 2000;
@@ -520,8 +521,10 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   }
   function stopCarry() { const o = launching ? {at: launching.openness(), speed: launching.speed()} : null; for (const a of carrying) a?.cancel(); carrying = []; launching = null; delete screen.dataset.carrying; return o; }
   const iconOf = name => home.querySelector(`.app-icon[data-app="${name}"] .icon-tile`);
+  const pendingViewCallbacks = new Map();
   function open(name, roleId, from = null, opts = null) {
     if (!LOADERS[name]) return;
+    if (wanted && wanted !== name) pendingViewCallbacks.delete(wanted);
     const styleWait = ensureAppStyle(doc, name, win);
     if (!FACTORIES[name] || styleWait) {
       // Its module or stylesheet has not come yet (a tap in the first moment after the phone opened, or a tavern that answers slowly):
@@ -538,7 +541,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
       if (!FACTORIES[name]) pending.push(loadApp(name));
       if (styleWait) pending.push(styleWait);
       Promise.all(pending).then(() => { said(); mark?.removeAttribute?.('data-loading'); if (wanted !== name || disposed) return; wanted = null; open(name, roleId, from, opts); },
-        error => { said(); mark?.removeAttribute?.('data-loading'); if (wanted !== name || disposed) return; wanted = null; notify('这个 App 没有打开：' + (error?.message || '加载失败'), {error: true}); });
+        error => { said(); mark?.removeAttribute?.('data-loading'); pendingViewCallbacks.delete(name); if (wanted !== name || disposed) return; wanted = null; notify('这个 App 没有打开：' + (error?.message || '加载失败'), {error: true}); });
       return;
     }
     wanted = null;
@@ -554,8 +557,13 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     let v = views.get(name);
     if (!v) {
       try { v = FACTORIES[name](ctx); content.append(v.root); views.set(name, v); }
-      catch (error) { fail(error); return; }
+      catch (error) { pendingViewCallbacks.delete(name); fail(error); return; }
     } else run(() => v.refresh());
+    const queued = pendingViewCallbacks.get(name);
+    if (queued?.length) {
+      pendingViewCallbacks.delete(name);
+      for (const fn of queued) if (!disposed) fn(v);
+    }
     hideFastScroll();
     closeSheets();
     if (sidePreview) previewSide(null);
@@ -682,10 +690,13 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     open('roles');
     withView('roles', v => v.create?.(name));
   }
-  /** Runs fn with an app's view: at once when its module is here, else once it has come (open() makes the view first). */
+  /** Runs fn with an app's view: at once when its view exists, else as soon as open(name) finishes creating it. */
   function withView(name, fn) {
-    if (FACTORIES[name]) { const v = views.get(name); if (v) fn(v); return; }
-    loadApp(name).then(() => { const v = views.get(name); if (v && !disposed) fn(v); }, () => {});
+    const existing = views.get(name);
+    if (existing) { fn(existing); return; }
+    let queue = pendingViewCallbacks.get(name);
+    if (!queue) { queue = []; pendingViewCallbacks.set(name, queue); }
+    queue.push(fn);
   }
   /** Warm only the dock apps' JS modules in idle moments once the phone is up — avoids parsing all 28 apps and
    *  injecting dozens of unused stylesheets into CSSOM on mobile devices. */
@@ -1417,6 +1428,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   function dispose() {
     if (disposed) return;
     disposed = true;
+    pendingViewCallbacks.clear();
     appearanceEpoch++;
     unsubscribe();
     controller.abort();
