@@ -354,7 +354,7 @@ export function rolesApp(ctx) {
           <div class="actions role-try">${api.readLook ? btn('role-from-chat', icon('chat') + '从世界书/正文读取', 'secondary') : ''}${api.completeLook ? btn('role-complete', icon('paint') + '补全另一栏', 'secondary') : ''}${api.tagImage ? btn('role-from-image', icon('image') + '从图片提取', 'secondary') + '<input type="file" accept="image/*" data-role-image hidden>' : ''}${btn('role-try', icon('paint') + '试画一张', 'secondary')}${help('用现在写的外貌和负面、在用的画风画一张半身像，看看对不对，不用先保存。图也会存进相册。要扣 Anlas 或花钱时会先问。')}</div>
           ${tried && tried.id === (r.id || 'new') ? `<div class="role-tried"><img src="${esc(tried.url)}" alt="试画的图"></div>` : ''}
           ${refField(r)}</div></details>
-        ${partsDetails(r, {esc, btn, icon, toggle, canRead: !!api.readParts, auto: api.getState().general.autoParts === true})}
+        ${partsDetails(r, {esc, btn, icon, canRead: !!api.readParts})}
         <div class="savebar" data-engine="${r.engine}"><span class="save-state" data-save-state>草稿</span>${btn('audition', icon('play', true) + '试听', 'secondary')}${btn('save-role', '保存', 'primary')}</div>
         ${pending ? `<div class="actions" data-engine="${r.engine}">${btn('continue-role', '保存并继续朗读', 'primary')}</div>` : ''}
         ${r.id ? `<div class="actions">${btn('delete-role', icon('trash') + '删除角色配音', 'text-button danger-text')}</div>` : ''}`);
@@ -766,7 +766,6 @@ export function rolesApp(ctx) {
     if (text === was) return;
     try { if (text) api.outfitSave(name, text); else api.outfitDelete(name); } catch (error) { ctx.notify(error.message, {error: true}); }
   }
-  v.on('change', '[data-field=autoParts]', el => { try { api.updateGeneral({autoParts: el.checked}); } catch (error) { ctx.notify(error.message, {error: true}); el.checked = !el.checked; } });
   v.on('change', '[data-field=storyAppearance]', el => {
     if (current) { current.storyAppearance = el.checked; changed(); }
   });

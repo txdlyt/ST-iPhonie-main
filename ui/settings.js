@@ -104,6 +104,7 @@ export function settingsApp(ctx) {
           ${w.engine === 'nai' ? toggle('storyNaiRef', '使用 NovelAI 角色参考图', w.storyNaiRef, `从角色 App 取出镜角色的参考图，每张配图最多带一张，额外 ${REFERENCE_ANLAS} Anlas（V3 模型不支持会自动跳过）。自动生成沿用当前连接的扣点授权，手动生成会先提示确认。`) : ''}
           ${w.mode !== 'manual' && w.auto && storyDrawSource(w) ? toggle('storyPaid', '允许自动扣点出图', w.storyPaidSource === storyDrawSource(w), '仅限当前绘图连接的正文配图，包括中转无法确认免费额度的图片。每张图都可能计费。') : ''}
           ${toggle('outfitSync', '衣柜和出图的「当前服装」互相同步', api.getState().general.outfitSync !== false, '打开后，衣柜里「穿上」「脱下」会同步给出图规划器，正文里的 <outfit> 换装也会；出图规划器从剧情里判断到谁换了衣服，也会更新衣柜里的「正在穿」（只更新衣柜里有衣服的人，只跟最新一条回复）。关掉后两边各记各的。')}
+          ${toggle('autoParts', '新角色自动拆成部位', api.getState().general.autoParts === true, '打开后，出图块里出现的角色如果还没有分部位外貌和服装档案，会在后台读一次世界书、角色卡和聊天，把外貌和服装拆进部位，只补空着的部位，不覆盖你写的。每个角色只读一次，会多花一次文字模型的请求。')}
           <button class="list-row" data-action="draw-rules"><span><strong>编辑出图规则</strong><small>每条回复出 ${rules?.count ?? 1} 张图</small></span>${icon('next')}</button>` : ''}</div>
         <div class="group pad">${toggle('selectionDraw', '划选文字生图', w.selectionDraw !== false, '在酒馆正文和书架的文字选择菜单中显示生图入口。')}
           ${toggle('drawFold', '正文图片默认收起', w.fold, '收起后正文里只留一个小缩略图，点开再看，手机上不占地方。每张图也可以单独收起或展开。')}
@@ -124,6 +125,7 @@ export function settingsApp(ctx) {
         finally { paint(); }
         return;
       }
+      if (e.target.dataset.field === 'autoParts') { try { api.updateGeneral({autoParts: e.target.checked}); } catch (error) { ctx.notify(error.message, {error: true}); } paint(); return; }
       if (e.target.dataset.field === 'outfitSync') { try { api.updateGeneral({outfitSync: e.target.checked}); } catch (error) { ctx.notify(error.message, {error: true}); } paint(); return; }
       const key = KEYS[e.target.dataset.field];
       if (!key) return;
