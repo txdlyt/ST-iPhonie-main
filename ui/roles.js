@@ -13,7 +13,7 @@ import {saveFile} from '../download.js';
 import {openTagSheet} from './tagger.js';
 import {icon, halo} from './icons.js';
 import {lockSliders} from './slider-lock.js';
-import {partsDetails, setPart, addOutfitSet, removeOutfitSet} from './roles-parts.js';
+import {partsDetails, setPart, addOutfitSet, removeOutfitSet, partsPreview, applyParts} from './roles-parts.js';
 import {activeAppearancePreset, syncActiveAppearancePreset, selectAppearancePreset, addAppearancePreset, renameAppearancePreset, deleteAppearancePreset, roleVolume} from '../core/routes.js';
 
 function barcode(seed) {
@@ -351,10 +351,10 @@ export function rolesApp(ctx) {
           ${field('外貌 自然语言', textArea('appearanceNl', r.appearanceNl || '', 'rows="3" maxlength="1500" placeholder="例如 四十二岁女性，黑色长发松散地挽在脑后，皮肤白皙，身材丰腴"'), '出图预设打开「出图块用自然语言」时，入画用这一栏；没打开就用上面的外貌 tag。两栏都写最省事，换预设不用改角色。\n\n用自然语言写，只写不会变的特征：年龄和性别、发型发色、瞳色、体型、肤色；衣服、表情、动作让模型按剧情写。哪一栏留空，就退回用另一栏。\n\n新角色第一次入画时，模型写的外貌会按当前预设的写法，自动填到对应的一栏。')}
           ${field('固定负面', textArea('negative', r.negative || '', 'class="code" rows="2" maxlength="1000" placeholder="例如 glasses, short hair, freckles"'), '这个角色每次入画都不要出现的 tag，写总被画错的地方。\n\nNovelAI V4 以后这是这个人自己的负面；V3 和 ComfyUI 没有分人的负面，会合进整张图的。多人同框时，性别和人数类的词会自动去掉，不然会把别人也压掉。GPT 生图不读负面。')}
           ${api.outfitsList ? field('这个聊天里现在穿的', textArea('outfitNow', outfitDraft ?? outfitFor(r.name), 'class="code" rows="2" maxlength="400" placeholder="' + (outfitNatural() ? '例如 白色衬衫，藏青色百褶裙，红色蝴蝶结' : '例如 white blouse, navy pleated skirt, red ribbon') + '"'), '出图预设打开「记住角色当前的服装」后，出图时模型会按这里接着画，换了衣服模型会更新它。这里可以手改，留空再保存就是清掉。只写衣服和配饰（出图块用自然语言的预设写中文，用 tag 的预设写 tag，两种分开记）；按聊天分开记：新聊天从头开始，回到旧聊天旧的还在。世界书里写的固定服装是起点，聊天里的换装优先。') : ''}
-          <div class="actions role-try">${api.readLook ? btn('role-from-chat', icon('chat') + '从聊天读取', 'secondary') : ''}${api.completeLook ? btn('role-complete', icon('paint') + '补全另一栏', 'secondary') : ''}${api.tagImage ? btn('role-from-image', icon('image') + '从图片提取', 'secondary') + '<input type="file" accept="image/*" data-role-image hidden>' : ''}${btn('role-try', icon('paint') + '试画一张', 'secondary')}${help('用现在写的外貌和负面、在用的画风画一张半身像，看看对不对，不用先保存。图也会存进相册。要扣 Anlas 或花钱时会先问。')}</div>
+          <div class="actions role-try">${api.readLook ? btn('role-from-chat', icon('chat') + '从世界书/正文读取', 'secondary') : ''}${api.completeLook ? btn('role-complete', icon('paint') + '补全另一栏', 'secondary') : ''}${api.tagImage ? btn('role-from-image', icon('image') + '从图片提取', 'secondary') + '<input type="file" accept="image/*" data-role-image hidden>' : ''}${btn('role-try', icon('paint') + '试画一张', 'secondary')}${help('用现在写的外貌和负面、在用的画风画一张半身像，看看对不对，不用先保存。图也会存进相册。要扣 Anlas 或花钱时会先问。')}</div>
           ${tried && tried.id === (r.id || 'new') ? `<div class="role-tried"><img src="${esc(tried.url)}" alt="试画的图"></div>` : ''}
           ${refField(r)}</div></details>
-        ${partsDetails(r, {esc, btn, icon})}
+        ${partsDetails(r, {esc, btn, icon, toggle, canRead: !!api.readParts, auto: api.getState().general.autoParts === true})}
         <div class="savebar" data-engine="${r.engine}"><span class="save-state" data-save-state>草稿</span>${btn('audition', icon('play', true) + '试听', 'secondary')}${btn('save-role', '保存', 'primary')}</div>
         ${pending ? `<div class="actions" data-engine="${r.engine}">${btn('continue-role', '保存并继续朗读', 'primary')}</div>` : ''}
         ${r.id ? `<div class="actions">${btn('delete-role', icon('trash') + '删除角色配音', 'text-button danger-text')}</div>` : ''}`);
@@ -727,10 +727,10 @@ export function rolesApp(ctx) {
     const name = String(current?.name || '').trim();
     if (!name) { ctx.notify('先写角色名', {error: true}); return; }
     button.disabled = true;
-    ctx.notify('正在读聊天，要等一会儿……');
+    ctx.notify('正在读世界书和聊天，要等一会儿……');
     let got;
     try { got = await api.readLook(name); } catch (error) { ctx.notify(error.message, {error: true}); return; } finally { button.disabled = false; }
-    const d = ctx.dialog('从聊天读取', `<p class="hint">读出来的内容，先看一眼再决定写不写。</p>${field('外貌 tag', `<div class="code readonly">${esc(got.appearance || '（没读出来）')}</div>`)}${field('外貌 自然语言', `<div class="code readonly">${esc(got.appearanceNl || '（没读出来）')}</div>`)}${api.outfitSave ? field('这个聊天里现在穿的', `<div class="code readonly">${esc(got.outfit || '（没读出来）')}</div>`) : ''}<div class="actions">${btn('look-chat-all', '全部写入', 'primary')}${btn('look-chat-look', '只写外貌', 'secondary')}${api.outfitSave ? btn('look-chat-outfit', '只写服装', 'secondary') : ''}</div>`);
+    const d = ctx.dialog('从世界书/正文读取', `<p class="hint">读出来的内容，先看一眼再决定写不写。</p>${field('外貌 tag', `<div class="code readonly">${esc(got.appearance || '（没读出来）')}</div>`)}${field('外貌 自然语言', `<div class="code readonly">${esc(got.appearanceNl || '（没读出来）')}</div>`)}${api.outfitSave ? field('这个聊天里现在穿的', `<div class="code readonly">${esc(got.outfit || '（没读出来）')}</div>`) : ''}<div class="actions">${btn('look-chat-all', '全部写入', 'primary')}${btn('look-chat-look', '只写外貌', 'secondary')}${api.outfitSave ? btn('look-chat-outfit', '只写服装', 'secondary') : ''}</div>`);
     d.body.addEventListener('click', e => {
       const kind = e.target.closest('[data-action]')?.dataset.action; if (!kind) return;
       const look = kind === 'look-chat-all' || kind === 'look-chat-look', outfit = (kind === 'look-chat-all' || kind === 'look-chat-outfit') && api.outfitSave;
@@ -738,6 +738,21 @@ export function rolesApp(ctx) {
       if (look && got.appearanceNl) current.appearanceNl = got.appearanceNl;
       if (outfit && got.outfit) outfitDraft = got.outfit;
       d.close(); changed(); render(); openLook(); ctx.notify('已写进表单，点保存生效');
+    });
+  }
+  // 从世界书/正文拆成部位: the text model reads the card, 世界书 and chat into the parts; the person sees them first and chooses.
+  async function partsFromChat(button) {
+    const name = String(current?.name || '').trim();
+    if (!name) { ctx.notify('先写角色名', {error: true}); return; }
+    button.disabled = true;
+    ctx.notify('正在读世界书和聊天，要等一会儿……');
+    let got;
+    try { got = await api.readParts(name); } catch (error) { ctx.notify(error.message, {error: true}); return; } finally { button.disabled = false; }
+    const d = ctx.dialog('拆成部位', `<p class="hint">读出来的部位，先看一眼再决定写不写。同名的部位和服装会被换掉，别的不动。</p><div class="code readonly">${partsPreview(got, esc)}</div><div class="actions">${btn('parts-chat-apply', '写进表单', 'primary')}</div>`);
+    d.body.addEventListener('click', e => {
+      if (!e.target.closest('[data-action="parts-chat-apply"]')) return;
+      applyParts(current, got);
+      d.close(); changed(); render(); const box = v.root.querySelector('details[data-group="role-parts"]'); if (box) box.open = true; ctx.notify('已写进表单，点保存生效');
     });
   }
   // 当前服装 (this chat's): not a part of the role; it is kept in the chat when the role is saved.
@@ -751,6 +766,7 @@ export function rolesApp(ctx) {
     if (text === was) return;
     try { if (text) api.outfitSave(name, text); else api.outfitDelete(name); } catch (error) { ctx.notify(error.message, {error: true}); }
   }
+  v.on('change', '[data-field=autoParts]', el => { try { api.updateGeneral({autoParts: el.checked}); } catch (error) { ctx.notify(error.message, {error: true}); el.checked = !el.checked; } });
   v.on('change', '[data-field=storyAppearance]', el => {
     if (current) { current.storyAppearance = el.checked; changed(); }
   });
@@ -933,6 +949,7 @@ export function rolesApp(ctx) {
       case 'role-from-chat': await lookFromChat(el); break;
       case 'role-from-image': v.root.querySelector('[data-role-image]')?.click(); break;
       case 'role-complete': await completeOther(el); break;
+      case 'role-parts-read': await partsFromChat(el); break;
       case 'role-outfit-add': addOutfitSet(current); changed(); render(); break;
       case 'role-outfit-del': if (removeOutfitSet(current, Number(el.dataset.i))) { changed(); render(); } break;
       case 'role-clear-look': current.appearance = ''; current.appearanceNl = ''; changed(); render(); ctx.notify('外貌已清空，点保存生效'); break;

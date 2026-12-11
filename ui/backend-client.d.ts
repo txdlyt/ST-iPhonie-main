@@ -139,6 +139,7 @@ export interface GeneralSettings {
     autoplay?: boolean;
     /** 衣柜's 正在穿 and the picture planner's 当前服装 follow each other (default on). */
     outfitSync?: boolean;
+    autoParts?: boolean;
     floatingEnabled: boolean;
     waveformEnabled: boolean;
     /** Built-in wallpapers move slowly (clouds, stars, bubbles, leaves, fireflies). */
@@ -1468,6 +1469,7 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     outfitsList?(): OutfitRow[];
     outfitSave?(name: string, outfit: string): OutfitRow[];
     readLook?(name: string): Promise<{appearance: string; outfit: string}>;
+    readParts?(name: string): Promise<{appearanceParts: Record<string, string>; outfitSets: {id: string; name: string; parts: Record<string, string>}[]}>;
     outfitDelete?(name: string): OutfitRow[];
     outfitsClear?(): OutfitRow[];
     /** Restore missing plain text with a delivery receipt from the latest tagged reply in this chat. */

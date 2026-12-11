@@ -84,7 +84,7 @@ test('routes keep only known parts and clean outfit sets', () => {
 test('角色 App editor: boxes write into the role, sets add and go, and the page lists them', async () => {
   const {partsDetails, setPart, addOutfitSet, removeOutfitSet} = await import('../ui/roles-parts.js');
   const esc = t => String(t ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
-  const deps = {esc, btn: (a, t, st, at = '') => `<button data-action="${a}" ${at}>${t}</button>`, icon: () => ''};
+  const deps = {toggle: (k, l, v) => `<input data-field="${k}" ${v ? 'checked' : ''}>`, esc, btn: (a, t, st, at = '') => `<button data-action="${a}" ${at}>${t}</button>`, icon: () => ''};
   const r = {name: '林澄'};
   assert.ok(setPart(r, 'a:hair', 'silver_hair'));
   addOutfitSet(r); addOutfitSet(r);
@@ -101,4 +101,82 @@ test('角色 App editor: boxes write into the role, sets add and go, and the pag
   const saved = normalizeRoute({...r, engine: 'fish'});
   assert.deepEqual(saved.appearanceParts, {hair: 'silver_hair'});
   assert.equal(expandMacros('$常服-upper-intact$', [saved]).text, 'white_shirt');
+});
+
+test('从世界书/正文读取: the 世界书 reaches the model beside the card and the chat', async () => {
+  globalThis.document = {querySelector: () => null, querySelectorAll: () => [], createElement: () => ({}), body: {}};
+  globalThis.window ??= globalThis;
+  const {createPictureHost} = await import('../host-pictures.js');
+  const chat = [{name: '小雪', mes: '<game>她笑了。</game>', is_user: false}];
+  const ctx = {chat, characterId: 0, characters: [{description: '银发少女'}], substituteParams: t => t,
+    getWorldInfoPrompt: async () => ({worldInfoBefore: '小雪：银发紫瞳的少女。', worldInfoAfter: '', anBefore: [], anAfter: [], worldInfoDepth: [], worldInfoExamples: []})};
+  const s = freshState();
+  let seen = '';
+  const backend = {generateText: async (c, o) => { seen = o.prompt; return '外貌：1girl, silver_hair\n自然语言：银发少女\n服装：'; }, subscribe: () => () => {}};
+  const host = createPictureHost({context: () => ctx, settings: () => s, backend, marker: {}, scheduleRender: () => {}, openDraw: () => {}, notice: () => {}});
+  const got = await host.readLook('小雪');
+  assert.equal(got.appearance, '1girl, silver_hair');
+  assert.ok(seen.includes('【世界书】') && seen.includes('银发紫瞳') && seen.includes('【角色卡】') && seen.includes('【聊天'));
+});
+
+test('拆成部位: the answer parses to parts and sets, and goes into the role', async () => {
+  const {parsePartsAnswer, partsPrompt} = await import('../core/look-parts.js');
+  const {applyParts, partsPreview} = await import('../ui/roles-parts.js');
+  const answer = '好的\nA.hair：silver_hair, long_hair\nA.breasts：medium_breasts|[nude]nipples\nA.bogus：x\nA.face：（无）\nO.常服.top：white_shirt|[disheveled]open_shirt\nO.常服.bottom：pleated_skirt\nO.常服.nope：z\n乱写一行';
+  const got = parsePartsAnswer(answer);
+  assert.deepEqual(got.appearanceParts, {hair: 'silver_hair, long_hair', breasts: 'medium_breasts|[nude]nipples'});
+  assert.equal(got.outfitSets.length, 1);
+  assert.deepEqual(got.outfitSets[0].parts, {top: 'white_shirt|[disheveled]open_shirt', bottom: 'pleated_skirt'});
+  assert.ok(partsPrompt('林澄').includes('A.hair') && partsPrompt('林澄').includes('林澄'));
+  const role = {name: '林澄', appearanceParts: {hair: 'old', face: 'purple_eyes'}, outfitSets: [{id: 'x', name: '常服', parts: {shoes: 'loafers', top: 'old'}}]};
+  applyParts(role, got);
+  assert.deepEqual(role.appearanceParts, {hair: 'silver_hair, long_hair', face: 'purple_eyes', breasts: 'medium_breasts|[nude]nipples'});
+  assert.deepEqual(role.outfitSets[0].parts, {shoes: 'loafers', top: 'white_shirt|[disheveled]open_shirt', bottom: 'pleated_skirt'});
+  assert.ok(partsPreview(got, t => t).includes('silver_hair'));
+  assert.equal(parsePartsAnswer('什么都没有').outfitSets.length, 0);
+});
+
+test('拆成部位: the host sends card, 世界书 and chat, and answers the parts', async () => {
+  globalThis.document = {querySelector: () => null, querySelectorAll: () => [], createElement: () => ({}), body: {}};
+  globalThis.window ??= globalThis;
+  const {createPictureHost} = await import('../host-pictures.js');
+  const ctx = {chat: [{name: '小雪', mes: '<game>她笑了。</game>', is_user: false}], characterId: 0, characters: [{description: '银发少女'}], substituteParams: t => t,
+    getWorldInfoPrompt: async () => ({worldInfoBefore: '小雪：银发紫瞳。', worldInfoAfter: '', anBefore: [], anAfter: [], worldInfoDepth: [], worldInfoExamples: []})};
+  let seen = '';
+  const backend = {generateText: async (c, o) => { seen = o.prompt; return 'A.hair：silver_hair\nA.face：purple_eyes'; }, subscribe: () => () => {}};
+  const host = createPictureHost({context: () => ctx, settings: () => freshState(), backend, marker: {}, scheduleRender: () => {}, openDraw: () => {}, notice: () => {}});
+  const got = await host.readParts('小雪');
+  assert.deepEqual(got.appearanceParts, {hair: 'silver_hair', face: 'purple_eyes'});
+  assert.ok(seen.includes('【世界书】') && seen.includes('银发紫瞳') && seen.includes('【角色卡】') && seen.includes('A.hair'));
+});
+
+test('autoParts: a role in a picture block with no parts is read once, empty parts only, and only with the switch on', async () => {
+  globalThis.document = {querySelector: () => null, querySelectorAll: () => [], createElement: () => ({}), body: {}};
+  globalThis.window ??= globalThis;
+  const {createPictureHost} = await import('../host-pictures.js');
+  const run = async on => {
+    const s = freshState();
+    s.general.autoParts = on;
+    s.draw = {...s.draw, mode: 'manual'};
+    s.routes = [{id: 'r1', name: '小雪', appearance: 'black hair'}, {id: 'r2', name: '有部位', appearanceParts: {hair: 'x'}}];
+    const message = {name: '小雪', mes: '<game>她笑了。</game>\n<img>\n场景：indoors\n角色：小雪｜1girl, smile\n角色：有部位｜1girl\n</img>', is_user: false, swipe_id: 0};
+    const ctx = {chat: [message], characterId: 0, characters: [{description: '黑发少女'}], substituteParams: t => t, getWorldInfoPrompt: async () => ({worldInfoBefore: '小雪：黑发红瞳。', worldInfoAfter: '', anBefore: [], anAfter: [], worldInfoDepth: [], worldInfoExamples: []})};
+    let reads = 0; const saved = [], notes = [];
+    const backend = {generateText: async () => { reads++; return 'A.hair：black_hair\nA.face：red_eyes'; }, drawReady: () => true, subscribe: () => () => {}, here: () => ({}), cardKey: () => 'card', saveKey: () => 'card',
+      saveRoute: r => { saved.push(r); Object.assign(s.routes.find(x => x.id === r.id), r); return r; }};
+    const host = createPictureHost({context: () => ctx, settings: () => s, backend, marker: {}, scheduleRender: () => {}, openDraw: () => {}, notice: t => notes.push(t)});
+    try { await host.drawMessage(0); } catch { /* drawing itself is not under test */ }
+    await new Promise(r => setTimeout(r, 50));
+    try { await host.drawMessage(0); } catch {}
+    await new Promise(r => setTimeout(r, 50));
+    return {reads, saved, s, notes};
+  };
+  const off = await run(false);
+  assert.equal(off.reads, 0);
+  const on = await run(true);
+  assert.equal(on.reads, 1, 'only 小雪, and only once');
+  const xue = on.s.routes.find(r => r.id === 'r1');
+  assert.deepEqual(xue.appearanceParts, {hair: 'black_hair', face: 'red_eyes'});
+  assert.equal(xue.partsRead, true);
+  assert.deepEqual(on.s.routes.find(r => r.id === 'r2').appearanceParts, {hair: 'x'});
 });

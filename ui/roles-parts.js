@@ -3,13 +3,15 @@ import {CHAR_PARTS, OUTFIT_PARTS, CHAR_MACROS, OUTFIT_MACROS, CHAR_STATES, OUTFI
 
 
 /** deps: {esc, btn, icon} from ui/common.js and ui/icons.js. */
-export function partsDetails(r, {esc, btn, icon}) {
+export function partsDetails(r, {esc, btn, icon, toggle, canRead = false, auto = false}) {
   const partBox = (key, [, label, hint], value) => `<label class="field"><span>${esc(label)}</span><textarea data-part="${esc(key)}" aria-label="${esc(label)}" rows="1" maxlength="${PART_LIMITS.part}" placeholder="${esc(hint)}" class="code">${esc(value || '')}</textarea></label>`;
   const have = Object.values(r.appearanceParts || {}).filter(x => String(x).trim()).length, sets = Array.isArray(r.outfitSets) ? r.outfitSets : [];
   const sample = r.name ? '$' + r.name + '-upper-exposed$' : '$角色名-upper-exposed$';
   return `<details data-group="role-parts"><summary>分部位外貌与服装档案<small class="fold-note">${have || sets.length ? `${have} 个部位${sets.length ? ` · ${sets.length} 套服装` : ''}` : '没写（可选）'}</small></summary><div class="fold-body">
       <p class="help-copy">可选。写了部位，出图规划就会用宏（如 ${esc(sample)}）按画面范围和身体露出程度挑要的部位，不用整段外貌；没写部位的角色照旧用上面的外貌 tag。</p>
       <p class="help-copy">每个部位写法：<code>通用 tag|[状态]tag|[状态]tag</code>。通用 tag 总会带上；状态层只在宏指定该状态时才带。外貌状态：${CHAR_STATES.join('、')}；服装状态：${OUTFIT_STATES.join('、')}。外貌构图：${Object.keys(CHAR_MACROS).join('、')}。</p>
+      ${canRead ? toggle('autoParts', '新角色自动拆成部位', auto, '打开后，出图块里出现的角色如果还没有分部位外貌和服装档案，会在后台读一次世界书、角色卡和聊天，把外貌和服装拆进部位，只补空着的部位，不覆盖你写的。每个角色只读一次，会多花一次文字模型的请求。这个开关是全局的，不跟着某个角色保存。') : ''}
+      ${canRead ? `<div class="actions">${btn('role-parts-read', icon('chat') + '从世界书/正文拆成部位', 'secondary')}</div>` : ''}
       <h4 class="group-title">外貌部位</h4>
       ${CHAR_PARTS.map(p => partBox('a:' + p[0], p, r.appearanceParts?.[p[0]])).join('')}
       <h4 class="group-title">服装档案（专属这个角色，名字里的 - 会换成 _）</h4>
@@ -36,4 +38,22 @@ export function removeOutfitSet(role, index) {
   if (!role.outfitSets?.[index]) return false;
   role.outfitSets.splice(index, 1);
   return true;
+}
+
+/** What the model read, as lines for the person to look at before anything is written. */
+export function partsPreview(got, esc) {
+  const rows = [];
+  for (const [key, text] of Object.entries(got.appearanceParts || {})) rows.push(`<div><b>${esc(CHAR_PARTS.find(p => p[0] === key)?.[1] || key)}</b>　${esc(text)}</div>`);
+  for (const set of got.outfitSets || []) for (const [key, text] of Object.entries(set.parts)) rows.push(`<div><b>${esc(set.name)} · ${esc(OUTFIT_PARTS.find(p => p[0] === key)?.[1] || key)}</b>　${esc(text)}</div>`);
+  return rows.join('') || '（没读出来）';
+}
+/** Puts what the model read into the role being edited: parts it gave replace those parts, a set of the same name is replaced, others stay. */
+export function applyParts(role, got) {
+  role.appearanceParts = {...(role.appearanceParts || {}), ...(got.appearanceParts || {})};
+  const have = Array.isArray(role.outfitSets) ? role.outfitSets : [];
+  for (const set of got.outfitSets || []) {
+    const at = have.findIndex(x => String(x.name).toLowerCase() === set.name.toLowerCase());
+    if (at >= 0) have[at] = {...have[at], parts: {...(have[at].parts || {}), ...set.parts}}; else if (have.length < PART_LIMITS.sets) have.push({...set});
+  }
+  role.outfitSets = have;
 }

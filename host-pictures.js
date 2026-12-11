@@ -22,6 +22,7 @@ import {editTags} from './host-ask.js';
 import {downloadAction} from './download.js';
 import {plainStory, activeChatPreset} from './core/chat.js';
 import {worldInfoFor, loreOptions} from './host-lore.js';
+import {partsPrompt, parsePartsAnswer, cleanCharParts, cleanOutfitSets, hasParts} from './core/look-parts.js';
 import {voicePlanBody, emptyVoiceBody, voicePlanRequest, combinedRequest, voicedRows, insertVoiced, audioPlanRequest, withAudio, audioSection, insertAudio} from './core/voice-plan.js';
 import {parseBgm} from './core/music.js';
 import {parseSounds} from './core/sounds.js';
@@ -573,6 +574,30 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     } finally { planning.delete(id); }
   }
 
+  // 新角色自动拆成部位 (general.autoParts): a role in a picture block with no parts and no clothes sets yet is read once into them, in the
+  // background; only empty parts are filled (what the person wrote stays). Roles are read one after another.
+  const partsTried = new Set();
+  let partsQueue = Promise.resolve();
+  function autoFillParts(names) {
+    if (settings().general?.autoParts !== true) return;
+    const key = backend.cardKey?.() || '';
+    for (const name of [...new Set(names)].filter(Boolean)) {
+      const route = settings().routes.find(x => sameExact(x.name, name));
+      const id = `${key}|${name}`;
+      if (!route || route.partsRead || hasParts(route) || route.outfitSets?.length || partsTried.has(id)) continue;
+      partsTried.add(id);
+      partsQueue = partsQueue.then(async () => {
+        try {
+          const got = await readParts(name), now = settings().routes.find(x => x.id === route.id);
+          if (!now) return;
+          const mine = now.appearanceParts || {}, parts = {...got.appearanceParts, ...mine};
+          const sets = [...(now.outfitSets || []), ...got.outfitSets.filter(g => !(now.outfitSets || []).some(o => String(o.name).toLowerCase() === g.name.toLowerCase()))];
+          backend.saveRoute({...now, appearanceParts: cleanCharParts(parts), outfitSets: cleanOutfitSets(sets), partsRead: true});
+          notice(`已把「${name}」的外貌和服装拆进部位，可以在角色 App 里改`);
+        } catch { /* no answer this time: tried again the next time the app is opened */ }
+      });
+    }
+  }
   /** Saves 新外貌 lines of a reply to the 角色 App: new named characters, or roles that have no appearance yet. */
   function registerAppearances(message) {
     const added = [];
@@ -596,6 +621,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       } catch { /* an unusable name is skipped */ }
     }
     if (added.length) notice(`已记下新角色的外貌：${added.join('、')}。可以在小手机的角色 App 里修改`);
+    autoFillParts([...added, ...parsePictures(message?.mes || '').flatMap(tag => (tag.spec?.cast || []).map(c => c.name))]);
     return added;
   }
 
@@ -930,7 +956,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   /** Deletes the version on screen (file and record). Returns false when the user cancels. */
   /** Reads a picture's English tags in Chinese ('translate'), or changes them the way the user says ('revise'), with the phone's text model. */
   /**
-   * 从聊天读取: what this chat says about one role's looks and what she wears now. The text model reads the card and the
+   * 从世界书/正文读取 (was 从聊天读取): what this chat and the 世界书 say about one role's looks and what she wears now. The text model reads the card, the 世界书 and the
    * latest messages; nothing is saved here, the role page shows the answer and the person decides.
    */
   async function readLook(name) {
@@ -945,8 +971,13 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     }
     if (!lines.length) throw Error('这个聊天里还没有内容可读');
     const card = ctx.characters?.[ctx.characterId], cardText = card ? [card.description, card.personality, card.scenario].filter(Boolean).join('\n').slice(0, 2500) : '';
+    // 世界书: what the tavern would turn on for this name and the latest lines (the person asked for this read, so the chat preset's 世界书 switch does not hold it back).
+    let lore = '';
+    try {
+      lore = String(await worldInfoFor(context, {...loreOptions(activeChatPreset(settings().chat)), always: [name], texts: lines.slice(-8), report: (...args) => backend.reportDiagnostic?.(...args), persona: String(ctx.powerUserSettings?.persona_description || '').slice(0, 1500)}) || '').slice(0, 4000);
+    } catch { lore = ''; }
     const prompt = [
-      `你是出图提示词助手。读下面的角色卡和聊天，只写「${name}」这一个人。`,
+      `你是出图提示词助手。读下面的角色卡、世界书和聊天，只写「${name}」这一个人。`,
       '输出恰好三行，不要别的话、不要引号、不要代码块：',
       '外貌：她固定的样子，用英文 tag，逗号分隔：发型发色、眼睛、体型、肤色、固定的特征（痣、疤、耳朵等）。不写衣服、配饰、表情、动作。',
       '自然语言：同样的外貌，写成一两句中文，不用 tag：年龄和性别、发型发色、瞳色、体型、肤色、固定的特征。同样不写衣服、配饰、表情、动作，内容和上一行一致。',
@@ -954,6 +985,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       '只写文字里明确说了的；颜色写明了就原样用，没写的不要编。',
       '',
       cardText ? `【角色卡】\n${cardText}\n` : '',
+      lore ? `【世界书】\n${lore}\n` : '',
       `【聊天，旧到新】\n${lines.join('\n')}`
     ].filter(x => x !== '').join('\n');
     const answer = await backend.generateText(ctx, {use: 'picture', prompt, plainText: true, trimNames: false, responseLength: 600});
@@ -962,6 +994,29 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const appearance = pick('外貌'), appearanceNl = pick('自然语言'), outfit = pick('服装');
     if (!appearance && !appearanceNl && !outfit) throw Error('模型没有读出内容，再试一次');
     return {appearance, appearanceNl, outfit};
+  }
+  /**
+   * 拆成部位: the same sources as readLook (card, 世界书, latest chat) put into the 分部位外貌 and 服装档案 of one role
+   * (core/look-parts.js). Nothing is saved here; the role page shows the answer and the person decides.
+   */
+  async function readParts(name) {
+    name = String(name || '').trim();
+    if (!name) throw Error('先写角色名');
+    const ctx = context(), lines = [];
+    for (const m of (ctx.chat || []).slice(-40)) {
+      if (!m || m.is_system) continue;
+      const text = plainStory(withoutPictures(m.mes || ''), [], settings().narration);
+      if (text) lines.push(`${m.name || (m.is_user ? '我' : '角色')}：${text.slice(0, 700)}`);
+    }
+    const card = ctx.characters?.[ctx.characterId], cardText = card ? [card.description, card.personality, card.scenario].filter(Boolean).join('\n').slice(0, 2500) : '';
+    let lore = '';
+    try { lore = String(await worldInfoFor(context, {...loreOptions(activeChatPreset(settings().chat)), always: [name], texts: lines.slice(-8), report: (...args) => backend.reportDiagnostic?.(...args), persona: String(ctx.powerUserSettings?.persona_description || '').slice(0, 1500)}) || '').slice(0, 4000); } catch { lore = ''; }
+    if (!lines.length && !cardText && !lore) throw Error('角色卡、世界书和聊天里都没有内容可读');
+    const prompt = [partsPrompt(name), '', cardText ? `【角色卡】\n${cardText}\n` : '', lore ? `【世界书】\n${lore}\n` : '', lines.length ? `【聊天，旧到新】\n${lines.join('\n')}` : ''].filter(x => x !== '').join('\n');
+    const answer = await backend.generateText(ctx, {use: 'picture', prompt, plainText: true, trimNames: false, responseLength: 1500});
+    const got = parsePartsAnswer(answer);
+    if (!Object.keys(got.appearanceParts).length && !got.outfitSets.length) throw Error('模型没有读出部位，再试一次');
+    return got;
   }
   /**
    * 补全另一栏: writes the look a role lacks from the one it has (the tags as a Chinese sentence, or the sentence as English
@@ -1281,5 +1336,5 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     registerAppearances(context().chat[id]);
     await drawMessage(id);
   }
-  return {outfitNatural: outfitNl, redrawAll, replanAndDraw, drawFor, tagText, readLook, completeLook, drawSelection, drawMessage, prepareReply, keepInlineOutfits, outfitsList, outfitSave, outfitAt, outfitDelete, outfitsClear, decorate, click, autoPictures, planPictures, planLatest, voiceLatest, voiceMessage, registerAppearances, recentMessages, insertImage, suggestPrompt, writePrompt, subscriptionLabel, pictureStats, clearPictures};
+  return {outfitNatural: outfitNl, redrawAll, replanAndDraw, drawFor, tagText, readLook, readParts, completeLook, drawSelection, drawMessage, prepareReply, keepInlineOutfits, outfitsList, outfitSave, outfitAt, outfitDelete, outfitsClear, decorate, click, autoPictures, planPictures, planLatest, voiceLatest, voiceMessage, registerAppearances, recentMessages, insertImage, suggestPrompt, writePrompt, subscriptionLabel, pictureStats, clearPictures};
 }

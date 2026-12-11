@@ -230,3 +230,33 @@ export function macroRule(roles, only = null) {
     '可用的：', ...rows
   ].join('\n');
 }
+
+/** What the text model is asked when it fills the parts from the 世界书 and the story. */
+export function partsPrompt(name) {
+  return [
+    `你是出图提示词助手。读下面的资料，把「${name}」这个人的外貌和服装拆进部位，写成英文 danbooru tag。`,
+    '只输出下面格式的行，不要别的话、不要引号、不要代码块；资料里没有说的部位整行不写，不要编：',
+    ...CHAR_PARTS.map(([key, label, hint]) => `A.${key}：${label}（${hint}）`),
+    `服装（资料里写了几套就写几套，没有就一套都不写）：O.套名.部位：tag，套名用资料里的叫法，不要带 - 和 $；部位只能是：${OUTFIT_PARTS.map(p => p[0] + '=' + p[1]).join('、')}`,
+    '每个部位的写法：通用tag|[状态]tag|[状态]tag。通用 tag 是平时看得到的固定特征；状态层只有资料里明确写了才写：',
+    `外貌状态 ${CHAR_STATES.join('/')}（exposed=局部露出，nude=全裸时才有的样子），服装状态 ${OUTFIT_STATES.join('/')}（disheveled=凌乱/敞开）。`,
+    '外貌部位只写身体本身固定的样子，不写衣服、表情、动作；衣服只写进服装。颜色资料里写明了就原样用。'
+  ].join('\n');
+}
+/** The model's answer to partsPrompt as {appearanceParts, outfitSets}: lines 「A.部位：tag」 and 「O.套名.部位：tag」. */
+export function parsePartsAnswer(text) {
+  const appearance = {}, sets = new Map();
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const m = line.trim().match(/^([AO])\.([^：:]+?)(?:\.([a-z_]+))?\s*[:：]\s*(.+)$/i);
+    if (!m) continue;
+    const value = m[4].trim();
+    if (!value || /^[（(]?(无|没有|未写|空)[）)]?$/.test(value)) continue;
+    if (m[1].toUpperCase() === 'A' && !m[3] && CHAR_KEYS.has(m[2].trim())) appearance[m[2].trim()] = value;
+    else if (m[1].toUpperCase() === 'O' && m[3] && OUTFIT_KEYS.has(m[3])) {
+      const name = m[2].trim();
+      if (!sets.has(name)) sets.set(name, {name, parts: {}});
+      sets.get(name).parts[m[3]] = value;
+    }
+  }
+  return {appearanceParts: cleanCharParts(appearance), outfitSets: cleanOutfitSets([...sets.values()])};
+}
