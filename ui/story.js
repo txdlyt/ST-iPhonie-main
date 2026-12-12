@@ -830,8 +830,9 @@ export function storyApp(ctx) {
       </div>
 
       ${groupTitle(showingSearch ? `试搜结果（${hits.length}）` : `上次自动召回（${hits.length}）`, showingSearch ? `<button type="button" class="text-button" data-action="vector-clear-search">回到上次召回</button>` : '')}
-      ${(v.lastRecallSkippedReason || (!showingSearch && v.lastRewriteIntent)) ? `<div class="story-scene-box">
+      ${(v.lastRecallSkippedReason || (!showingSearch && v.lastRewriteIntent) || (!showingSearch && v.graphFunnel?.graphHitCount > 0)) ? `<div class="story-scene-box">
         ${!showingSearch && v.lastRewriteIntent ? `<div><strong>检索意图</strong>：${esc(v.lastRewriteIntent)}</div>` : ''}
+        ${!showingSearch && v.graphFunnel?.graphHitCount > 0 ? `<div><strong>图谱漏斗</strong>：命中 ${v.graphFunnel.graphHitCount} 段 → 候选 ${v.graphFunnel.candidateKeptCount} 段 → 归并 ${v.graphFunnel.groupKeptCount} 组 → 注入 ${v.graphFunnel.injectedCount} 组（组注入率 ${Math.round((v.graphFunnel.groupInjectionRate ?? v.graphFunnel.injectionRate ?? 0) * 100)}%${v.graphFunnel.pprExclusiveInjectedCount ? `，图谱独有 ${v.graphFunnel.pprExclusiveInjectedCount} 组` : ''}${v.graphFunnel.droppedByBudgetCount ? `，预算裁掉 ${v.graphFunnel.droppedByBudgetCount} 组` : ''}）· ${v.graphFunnel.pprMs} ms</div>` : ''}
         ${v.lastRecallSkippedReason ? `<div><strong>召回状态</strong>：${esc(v.lastRecallSkippedReason)}</div>` : ''}
       </div>` : ''}
 
@@ -1424,6 +1425,40 @@ export function storyApp(ctx) {
     ]);
   }
 
+  function openFloorExcerptDialog(floorNum, quoteText = '') {
+    const data = typeof ctx.api.storyGetFloor === 'function' ? ctx.api.storyGetFloor(floorNum) : null;
+    if (!data) {
+      ctx.notify(`未能读取第 ${floorNum} 楼原文，可能已被删除或尚未载入`);
+      return;
+    }
+    const rawText = String(data.text || '').trim();
+    let bodyHtml = `<p class="story-floor-body">${esc(rawText || '（该楼正文为空）')}</p>`;
+    if (quoteText && rawText.includes(quoteText)) {
+      const pos = rawText.indexOf(quoteText);
+      bodyHtml = `<p class="story-floor-body">${esc(rawText.slice(0, pos))}<mark class="story-floor-mark">${esc(quoteText)}</mark>${esc(rawText.slice(pos + quoteText.length))}</p>`;
+    }
+    const floorHtml = `<div class="story-sheet-stack">
+      <div class="story-fact-tags">
+        <span class="story-pill accent">第 ${floorNum} 楼</span>
+        <span class="story-pill">${esc(data.name || (data.isUser ? '你' : '角色'))}</span>
+        ${data.hidden ? '<span class="story-pill">已隐藏</span>' : ''}
+      </div>
+      <div class="story-scene-box">${bodyHtml}</div>
+    </div>`;
+    openSheet(`第 ${floorNum} 楼原文`, floorHtml, [
+      ...(typeof ctx.api.storyScrollFloor === 'function' ? [{
+        label: '定位到正文',
+        primary: true,
+        onClick: d => {
+          const ok = ctx.api.storyScrollFloor(floorNum);
+          if (!ok) ctx.notify('该楼层当前未在酒馆页面展开');
+          else { ctx.notify(`已定位到第 ${floorNum} 楼`); d.close(); }
+        },
+      }] : []),
+      { label: '关闭', onClick: d => d.close() },
+    ]);
+  }
+
   function openFactPreview(card) {
     const kinds = snap?.facts?.kinds || [];
     const meta = kinds.find(k => k.id === card.kind);
@@ -1454,14 +1489,19 @@ export function storyApp(ctx) {
       </div>` : ''}
       ${entries.length ? `<div class="story-fact-fields">
         ${entries.map(([key, val]) => {
-          const fConf = card.fieldConfidence?.[key] || '';
           const fEv = card.fieldEvidence?.[key];
+          const fConf = (fEv?.stale && !locked.has(key)) ? 'guess' : (card.fieldConfidence?.[key] || '');
           const milestones = card.kind === 'relationship' && key === '经历' ? splitMilestones(val) : [];
           const bodyHtml = milestones.length > 1
             ? `<ul class="story-milestone-list">${milestones.map(item => `<li>${esc(item)}</li>`).join('')}</ul>`
             : `<p>${esc(val)}</p>`;
+          const evNote = fEv?.note && fEv.note !== fEv.quote ? `（${fEv.note}）` : '';
+          const evStale = fEv?.stale && !locked.has(key) ? ' · 原文已变，待复核' : '';
+          const evLabel = `依据${Number.isInteger(fEv?.floor) ? `（第 ${fEv.floor} 楼）` : ''}：${fEv?.quote || ''}${evNote}${evStale}`;
           const evHtml = fEv?.quote
-            ? `<div class="story-field-evidence">${icon('book')}<span>依据${Number.isInteger(fEv.floor) ? `（第 ${fEv.floor} 楼）` : ''}：${esc(fEv.quote)}</span></div>`
+            ? (Number.isInteger(fEv.floor)
+              ? `<button type="button" class="story-field-evidence is-clickable" data-jump-floor="${fEv.floor}" data-jump-quote="${esc(fEv.quote)}" title="点击查看第 ${fEv.floor} 楼原文">${icon('book')}<span>${esc(evLabel)}</span></button>`
+              : `<div class="story-field-evidence">${icon('book')}<span>${esc(evLabel)}</span></div>`)
             : '';
           return `<div class="story-fact-block">
             <div class="story-fact-block-label">
@@ -1521,6 +1561,11 @@ export function storyApp(ctx) {
       },
     });
     previewSheet.body.addEventListener('click', e => {
+      const floorBtn = e.target.closest('[data-jump-floor]');
+      if (floorBtn) {
+        openFloorExcerptDialog(Number(floorBtn.dataset.jumpFloor), String(floorBtn.dataset.jumpQuote || '').trim());
+        return;
+      }
       const jump = e.target.closest('[data-jump-place]');
       if (!jump) return;
       const target = (snap?.facts?.cards || []).find(c => c.id === jump.dataset.jumpPlace);
@@ -1621,12 +1666,36 @@ export function storyApp(ctx) {
 
   function openCardHistory(card) {
     const list = ctx.api.storyFactCardHistory(card.id) || [];
-    openSheet(`经过 · ${card.name}`, list.length ? `<div class="story-sheet-stack">${list.map(entry => `<div class="story-draft-card">
+    const archived = Array.isArray(card.milestones) ? card.milestones : [];
+    const archivedHtml = archived.length ? `<div class="story-draft-card">
+      <div class="story-card-head"><strong>已归档历程（按需召回）</strong><span class="story-pill accent">${archived.length} 条</span></div>
+      ${archived.map(ms => `<div style="padding:6px 0;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:4px">
+        <div class="story-card-meta">
+          <span class="story-pill">${esc(ms.field || '历程')}</span>
+          ${Number.isInteger(ms.floor) ? `<span class="story-pill">第 ${ms.floor} 楼</span>` : ''}
+          ${ms.immutable ? '<span class="story-pill accent">只读封存</span>' : ''}
+          ${ms.stale ? '<span class="story-pill">原文已变·待复核</span>' : ''}
+          ${!ms.immutable && ms.confidence === 'guess' ? '<span class="story-pill">推测</span>' : ''}
+          ${!ms.immutable && ms.confidence === 'claim' ? '<span class="story-pill">自述</span>' : ''}
+        </div>
+        <p style="margin:0;font-size:12.5px;color:var(--ink)">${esc(ms.text || '')}</p>
+        ${ms.excerpt ? (Number.isInteger(ms.floor)
+          ? `<button type="button" class="story-field-evidence is-clickable" data-jump-floor="${ms.floor}" data-jump-quote="${esc(ms.excerpt)}">${icon('book')}<span>原文：${esc(ms.excerpt)}</span></button>`
+          : `<div class="story-field-evidence">${icon('book')}<span>原文：${esc(ms.excerpt)}</span></div>`) : ''}
+      </div>`).join('')}
+    </div>` : '';
+    const historyHtml = list.map(entry => `<div class="story-draft-card">
       <div class="story-card-head"><strong>${esc(entry.label || entry.kind || '变更')}</strong><span class="story-pill">${esc(formatTime(entry.at))}</span></div>
       ${(entry.changes || []).map(ch => `<p style="margin:0;font-size:12.5px;color:var(--ink2)">${esc(ch.summary || ch.field || ch.op || '')}</p>`).join('')}
-    </div>`).join('')}</div>` : '<div class="story-scene-box"><div>这张卡片还没有历史变更记录。</div></div>', [
+    </div>`).join('');
+    const historySheet = openSheet(`经过 · ${card.name}`, (archivedHtml || historyHtml) ? `<div class="story-sheet-stack">${archivedHtml}${historyHtml}</div>` : '<div class="story-scene-box"><div>这张卡片还没有历史变更记录。</div></div>', [
       { label: '关闭', style: 'secondary', onClick: sheet => sheet.close() },
     ], { dialogOptions: { over: true } });
+    historySheet.body.addEventListener('click', e => {
+      const floorBtn = e.target.closest('[data-jump-floor]');
+      if (!floorBtn) return;
+      openFloorExcerptDialog(Number(floorBtn.dataset.jumpFloor), String(floorBtn.dataset.jumpQuote || '').trim());
+    });
   }
 
   function openConflictsDialog() {

@@ -938,12 +938,87 @@ export function hashText(value) {
 /** 姐姐、阿姨、护士… are how people are called or what they do, not who they are: never a name to register. */
 export const isAddressTerm = name => /^(?:[大小老]?(?:姐姐?|哥哥?|妹妹?|弟弟?|姨|阿姨|叔叔?|伯伯?|姑姑?|舅舅?|妈妈?|爸爸?|奶奶|爷爷|婆婆|公公|嫂子|姐夫)|(?:护士|医生|大夫|老师|老板|老板娘|店员|服务员|师傅|同学|女士|先生|小姐|美女|帅哥|姑娘|大妈|大爷|路人|陌生人|她|他)(?:们)?)$/.test(String(name || '').trim());
 const FIELDS = {去掉: 'dropLook', 画幅: 'size', 尺寸: 'size', 场景: 'tags', 基础: 'tags', 描述: 'nl', 角色: 'cast', 人物: 'cast', 主角: 'primary', 新外貌: 'register', 登记: 'register', 思路: 'thought', 位置: 'at', 负面: 'negative', 原样: 'whole', 服装: 'outfitLine', 外貌变化: 'appearance'};
+const BLOCK_LINE_SPLIT = /\r?\n|\s+(?=(?:画幅|尺寸|场景|基础|描述|角色|人物|主角|新外貌|登记|外貌变化|位置)\s*\d*\s*[:：])/;
+const GRID_POS = /^[A-Ea-e][1-5]$/;
+const LOOSE_POS_WORD = /^(?:left|right|center|middle|top|bottom|far left|far right|左|右|中|中间|左侧|右侧|偏左|偏右)$/i;
 const split = value => value.split(/[|｜]/).map(x => x.trim());
+function looksLikeCharacterNl(part) {
+  const s = String(part || '').trim();
+  if (!s) return false;
+  if (/[.!?。！？…]["'”’)\]]?$/.test(s)) return true;
+  if (/[.!?。！？]\s+\S/.test(s)) return true;
+  const segments = s.split(/[,，;；]+/).map(x => x.trim()).filter(Boolean);
+  return segments.some(seg => seg.split(/\s+/).length >= 5);
+}
+function parseCastColumns(value) {
+  const parts = split(value);
+  const [name = '', tags = ''] = parts;
+  const c = {name, tags, nl: '', negative: '', position: ''};
+  if (parts.length <= 2) return c;
+  if (parts.length === 3) {
+    const col2 = parts[2];
+    if (GRID_POS.test(col2)) c.position = col2.toUpperCase();
+    else if (looksLikeCharacterNl(col2)) c.nl = col2;
+    else if (col2) c.negative = col2;
+    return c;
+  }
+  if (parts.length === 4) {
+    const col2 = parts[2], col3 = parts[3];
+    if (!col3 || GRID_POS.test(col3)) {
+      if (GRID_POS.test(col3)) c.position = col3.toUpperCase();
+      if (col2) {
+        if (!c.position && GRID_POS.test(col2)) c.position = col2.toUpperCase();
+        else if (looksLikeCharacterNl(col2)) c.nl = col2;
+        else c.negative = col2;
+      }
+      return c;
+    }
+    if (col2 && looksLikeCharacterNl(col2)) {
+      c.nl = col2;
+      if (!LOOSE_POS_WORD.test(col3)) c.negative = col3;
+    } else if (!col2 && looksLikeCharacterNl(col3)) {
+      c.nl = col3;
+    } else {
+      c.negative = [col2, LOOSE_POS_WORD.test(col3) ? '' : col3].filter(Boolean).join(', ');
+    }
+    return c;
+  }
+  // 5+ columns preserve explicit positional slots: [name, tags, nl, negative, position]
+  // (also emitted by selectionBlock). Guard against a 4-column line with an accidental trailing pipe.
+  if (parts.length === 5) {
+    const [, , col2, col3, col4] = parts;
+    if (!col4 && GRID_POS.test(col3)) {
+      c.position = col3.toUpperCase();
+      if (col2) {
+        if (looksLikeCharacterNl(col2)) c.nl = col2;
+        else c.negative = col2;
+      }
+      return c;
+    }
+    if (!col3 && !col4 && GRID_POS.test(col2)) {
+      c.position = col2.toUpperCase();
+      return c;
+    }
+    c.nl = col2;
+    c.negative = col3;
+    if (GRID_POS.test(col4)) c.position = col4.toUpperCase();
+    return c;
+  }
+  const posRaw = parts[parts.length - 1], negRaw = parts[parts.length - 2];
+  c.nl = parts.slice(2, -2).filter(Boolean).join(', ');
+  if (!posRaw && GRID_POS.test(negRaw)) {
+    c.position = negRaw.toUpperCase();
+  } else {
+    c.negative = negRaw;
+    if (GRID_POS.test(posRaw)) c.position = posRaw.toUpperCase();
+  }
+  return c;
+}
 /** Reads a block body; null when it has none of the field lines (an older one-line tag). */
 export function parseBlock(body) {
   const spec = {size: '', tags: '', nl: '', negative: '', whole: false, cast: [], register: [], drops: [], outfitNames: []};
   let found = false, list = '';
-  for (const raw of String(body).split(/\r?\n/)) {
+  for (const raw of String(body).split(BLOCK_LINE_SPLIT)) {
     // 「- 」「1. 」 in front of a line, 「角色1」「角色 2」 as its name.
     const line = raw.trim().replace(/^(?:[-*•·]|\d+[.、)）])\s*/, '');
     const m = line.match(/^([^\s:：|｜\d]{2,4})\s*\d*\s*[:：]\s*(.*)$/);
@@ -957,15 +1032,8 @@ export function parseBlock(body) {
     list = (key === 'cast' || key === 'register') ? key : '';
     if (!value) continue;
     if (key === 'cast') {
-      const [name, tags = '', ...rest] = split(value), c = {name, tags, nl: '', negative: '', position: ''};
-      for (const part of rest.filter(Boolean)) {
-        if (/^[A-Ea-e][1-5]$/.test(part)) c.position = part.toUpperCase();
-        // Chinese words in the third segment are a misplaced 站位 or note, not a 负面 tag: they would be sent as one.
-        else if (/[\u3400-\u9fff]/.test(part) && !/[A-Za-z]/.test(part)) continue;
-        else if (/[.!?]["']?$/.test(part) || (!part.includes(',') && part.split(/\s+/).length >= 5)) c.nl = part;
-        else c.negative = c.negative ? c.negative + ', ' + part : part;
-      }
-      if (name) spec.cast.push(c);
+      const c = parseCastColumns(value);
+      if (c.name) spec.cast.push(c);
     }
     else if (key === 'register') {
       // name｜tag｜sentence. A line with one part only (an older block, a hand-written one): Chinese words make it the sentence.

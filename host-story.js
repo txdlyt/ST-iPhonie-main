@@ -14,7 +14,7 @@ import {
   sameNormalizedChatId,
   verifySameChatOwnership,
 } from './core/story/core/chat-ready.js';
-import { captureChronicle } from './core/story/memory/story-state.js';
+import { captureChronicle, storyTimeContext } from './core/story/memory/story-state.js';
 import { getSummaryStatus, resolveSummaryGraph, summarySourceFloors } from './core/story/memory/summary-provenance.js';
 import { createSendTrim } from './core/story/features/send-trim.js';
 import { factsRecallHints } from './core/story/facts/recall.js';
@@ -70,7 +70,8 @@ import { createOverviewTokenManifest } from './core/story/features/overview-toke
 import { createWorkflowOverviewModel } from './core/story/features/workflow-overview-model.js';
 import { createFactsController } from './core/story/features/facts-controller.js';
 import { renderFactsSection } from './core/story/facts/injection.js';
-import { factFields, factFieldHints, factKindLabels, factKinds, normalizeFactSettings } from './core/story/facts/model.js';
+import { cleanFloorEvidenceText } from './core/story/facts/evidence.js';
+import { allCardMilestones, factFields, factFieldHints, factKindLabels, factKinds, normalizeFactSettings } from './core/story/facts/model.js';
 import { replayLedger } from './core/story/rp-core/ledger.js';
 import { applyDomainFact } from './core/story/rp-core/domain.js';
 import { currentInformation } from './core/story/rp-core/current-information.js';
@@ -173,6 +174,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   let capturedLastPrompt = null;
   let emitTimer = null;
   let metadataSaveTimer = null;
+  let metadataSaveTimerOwner = null;
   let foregroundResumeTimer = null;
   let foregroundResumeWhenIdle = false;
   let disposed = false;
@@ -455,81 +457,106 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     return verifyCapturedOwnership(owner).same;
   };
 
-  async function saveChatConditional({ requireDurable = false } = {}) {
+  let saveChatChain = Promise.resolve();
+
+  function saveChatConditional({ requireDurable = false } = {}) {
     const owner = chatGate.token();
     if (!owner) {
       recordStoryDiagnostic('save_chat_blocked_not_ready', { requireDurable });
-      return requireDurable
+      return Promise.resolve(requireDurable
         ? { ok: false, durable: false, mode: 'not-ready', code: 'CHAT_NOT_READY', reason: '当前聊天尚未载入就绪，未执行存档写入' }
-        : false;
+        : false);
     }
-    const ctx = getCtx();
-    try {
-      if (typeof ctx?.saveChat === 'function') {
-        const res = await ctx.saveChat();
-        if (res === false) {
-          recordStoryDiagnostic('save_chat_returned_false', { requireDurable });
-          return requireDurable
-            ? { ok: false, durable: false, mode: 'chat', code: 'SAVE_REJECTED', reason: '酒馆未完成聊天存档保存（saveChat 返回 false）' }
-            : false;
-        }
-        return requireDurable ? { ok: true, durable: true, mode: 'chat' } : true;
+    const run = async () => {
+      // #08: Verify ownership BEFORE touching the shared debounced save timer so a queued save
+      // from an already-closed chat can never cancel another chat's freshly scheduled timer.
+      if (!chatGate.sameAs(owner)) {
+        recordStoryDiagnostic('save_chat_skipped_switched', { requireDurable });
+        return requireDurable
+          ? { ok: false, durable: false, mode: 'switched', code: 'CHAT_SWITCHED', reason: '当前聊天已切换，本次存档写入已取消' }
+          : false;
       }
-      if (typeof ctx?.saveMetadata === 'function') {
-        const res = await ctx.saveMetadata();
-        if (res === false) {
-          recordStoryDiagnostic('save_metadata_returned_false', { requireDurable });
-          return requireDurable
-            ? { ok: false, durable: false, mode: 'metadata', code: 'SAVE_REJECTED', reason: '酒馆未完成聊天元数据保存（saveMetadata 返回 false）' }
-            : false;
-        }
-        return requireDurable ? { ok: true, durable: true, mode: 'metadata' } : true;
+      if (metadataSaveTimer && (!metadataSaveTimerOwner || chatGate.sameAs(metadataSaveTimerOwner))) {
+        clearTimeout(metadataSaveTimer);
+        metadataSaveTimer = null;
+        metadataSaveTimerOwner = null;
       }
-      if (typeof ctx?.saveMetadataDebounced === 'function') {
-        ctx.saveMetadataDebounced();
-        if (requireDurable) {
-          recordStoryDiagnostic('save_only_debounced', { requireDurable: true });
-          return {
-            ok: false,
-            durable: false,
-            mode: 'debounced',
-            code: 'SAVE_DEFERRED_ONLY',
-            reason: '当前宿主仅支持延迟保存队列，尚未完成持久化写入；草稿已保留以防丢失',
-          };
+      const ctx = getCtx();
+      try {
+        if (typeof ctx?.saveChat === 'function') {
+          const res = await ctx.saveChat();
+          if (res === false) {
+            recordStoryDiagnostic('save_chat_returned_false', { requireDurable });
+            return requireDurable
+              ? { ok: false, durable: false, mode: 'chat', code: 'SAVE_REJECTED', reason: '酒馆未完成聊天存档保存（saveChat 返回 false）' }
+              : false;
+          }
+          return requireDurable ? { ok: true, durable: true, mode: 'chat' } : true;
         }
-        return true;
+        if (typeof ctx?.saveMetadata === 'function') {
+          const res = await ctx.saveMetadata();
+          if (res === false) {
+            recordStoryDiagnostic('save_metadata_returned_false', { requireDurable });
+            return requireDurable
+              ? { ok: false, durable: false, mode: 'metadata', code: 'SAVE_REJECTED', reason: '酒馆未完成聊天元数据保存（saveMetadata 返回 false）' }
+              : false;
+          }
+          return requireDurable ? { ok: true, durable: true, mode: 'metadata' } : true;
+        }
+        if (typeof ctx?.saveMetadataDebounced === 'function') {
+          ctx.saveMetadataDebounced();
+          if (requireDurable) {
+            recordStoryDiagnostic('save_only_debounced', { requireDurable: true });
+            return {
+              ok: false,
+              durable: false,
+              mode: 'debounced',
+              code: 'SAVE_DEFERRED_ONLY',
+              reason: '当前宿主仅支持延迟保存队列，尚未完成持久化写入；草稿已保留以防丢失',
+            };
+          }
+          return true;
+        }
+      } catch (error) {
+        console.error('[ST-iPhonie][Story] chat save failed', error);
+        recordStoryDiagnostic('save_chat_exception', {
+          requireDurable,
+          reason: String(error?.message || error || 'unknown').slice(0, 140),
+        });
+        return requireDurable
+          ? { ok: false, durable: false, mode: 'error', code: 'SAVE_FAILED', error, reason: error?.message || '写入酒馆聊天存档失败' }
+          : false;
       }
-    } catch (error) {
-      console.error('[ST-iPhonie][Story] chat save failed', error);
-      recordStoryDiagnostic('save_chat_exception', {
-        requireDurable,
-        reason: String(error?.message || error || 'unknown').slice(0, 140),
-      });
-      return requireDurable
-        ? { ok: false, durable: false, mode: 'error', code: 'SAVE_FAILED', error, reason: error?.message || '写入酒馆聊天存档失败' }
-        : false;
-    }
-    if (requireDurable) {
-      recordStoryDiagnostic('save_chat_unavailable', { requireDurable: true });
-      return { ok: false, durable: false, mode: 'unavailable', code: 'SAVE_UNAVAILABLE', reason: '当前宿主未提供聊天存档保存接口' };
-    }
-    return true;
+      if (requireDurable) {
+        recordStoryDiagnostic('save_chat_unavailable', { requireDurable: true });
+        return { ok: false, durable: false, mode: 'unavailable', code: 'SAVE_UNAVAILABLE', reason: '当前宿主未提供聊天存档保存接口' };
+      }
+      return true;
+    };
+    const next = saveChatChain.catch(() => {}).then(run);
+    saveChatChain = next.then(() => {}, () => {});
+    return next;
   }
 
   function saveMetadataDebounced() {
-    clearTimeout(metadataSaveTimer);
     const owner = chatGate.token();
     if (!owner) {
-      metadataSaveTimer = null;
       return;
+    }
+    if (metadataSaveTimer && (!metadataSaveTimerOwner || chatGate.sameAs(metadataSaveTimerOwner))) {
+      clearTimeout(metadataSaveTimer);
+      metadataSaveTimer = null;
+      metadataSaveTimerOwner = null;
     }
     const ctx = getCtx();
     if (typeof ctx?.saveMetadataDebounced === 'function') {
       ctx.saveMetadataDebounced();
       return;
     }
+    metadataSaveTimerOwner = owner;
     metadataSaveTimer = setTimeout(() => {
       metadataSaveTimer = null;
+      metadataSaveTimerOwner = null;
       if (!chatGate.sameAs(owner)) return;
       void saveChatConditional();
     }, 600);
@@ -571,7 +598,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const recovery = summaryRecoveryJournal.stage(state, getChat(), { messageIds: options.recoveryMessageIds || [] });
     persistChatState(state, {
       prepare: current => slimVectorMemoryForSave(current?.vectorMemory, defaultVectorMemory),
-      save: saveMetadataDebounced,
+      save: options.skipHostSave ? () => {} : saveMetadataDebounced,
     });
     scheduleEmit({ scope: 'state' });
     return recovery;
@@ -1102,6 +1129,28 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     },
   };
 
+  function deriveCurrentSceneFrame(state, { factsData = null, lookbackFloors = 6 } = {}) {
+    const messages = getChat() || [];
+    const factsObj = factsData || factsController.facts(state);
+    const minSceneFloor = Math.max(0, messages.length - 12);
+    const recentSceneSummaries = [...(state?.storySummaries || []), ...(state?.blocks || []).filter(block => !block?.isGeneratedSummary)]
+      .map(item => {
+        const floors = [...(Array.isArray(item?.sourceMessageIds) ? item.sourceMessageIds : []), item?.messageId].map(Number).filter(Number.isInteger);
+        return floors.length ? { floorEnd: Math.max(...floors), content: item.content } : null;
+      })
+      .filter(item => item && item.floorEnd >= minSceneFloor && item.content);
+    const ctx = getCtx();
+    const userName = String(ctx?.name1 || [...messages].reverse().find(m => m?.is_user && typeof m.name === 'string' && m.name.trim())?.name || '').trim();
+    return deriveSceneFrame({
+      chat: messages,
+      summaries: recentSceneSummaries,
+      facts: factsObj,
+      userName,
+      clockTime: storyTimeContext(state),
+      lookbackFloors: Math.min(8, Math.max(4, Number(factsObj?.settings?.recentFloors) || lookbackFloors)),
+    });
+  }
+
   const hasBrowserOrigin = typeof globalThis.location?.origin === 'string' && /^https?:\/\//i.test(globalThis.location.origin);
   const vectorSidecar = hasBrowserOrigin ? createVectorSidecar({
     getHeaders: () => getCtx()?.getRequestHeaders?.() || {},
@@ -1118,12 +1167,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     getFactsState: state => factsController.facts(state),
     getUserName: () => String(getCtx()?.name1 || '').trim(),
     getSceneEntities: state => {
-      const frame = deriveSceneFrame({
-        chat: getChat(),
-        facts: factsController.facts(state),
-        userName: String(getCtx()?.name1 || '').trim(),
-        lookbackFloors: 6,
-      });
+      const frame = deriveCurrentSceneFrame(state);
       return [...(frame.presentNames || []), ...(frame.location ? [frame.location] : [])];
     },
     getStageMemoryBlocks,
@@ -1173,6 +1217,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     cosineSimilarity,
     countKeywordHits,
     selectHybridCandidates,
+    auditStaleEvidence: s => factsController?.auditStaleEvidence?.(s),
     fetchImpl,
   });
   const {
@@ -1238,6 +1283,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     getSkippedFloorIds: state => sendTrim.skippedIds(state),
     getUserName: () => String(getCtx()?.name1 || '').trim(),
     renderFactsSection: (state, recentParts) => {
+      factsController.auditStaleEvidence(state);
       const enriched = recentParts && typeof recentParts === 'object'
         ? {
             ...recentParts,
@@ -1549,6 +1595,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     getChat,
     isChatReady,
     isGenerating: () => Boolean(getCtx()?.is_send_press || getCtx()?.streamingProcessor),
+    getCardEmbeddings: state => vectorMemoryService.getCachedFactCardEmbeddingsSync(state),
+    prepareCardEmbeddings: state => vectorMemoryService.warmFactCardEmbeddings(state),
     ensureScannedBlocks: () => scanBakemonoBlocks({ persist: false, render: false, inject: false }),
     isSameSaveState,
     summaryStatus: (state, item) => getSummaryStatus(state, item),
@@ -1747,7 +1795,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     if (['recovered', 'revision-only'].includes(recovery.status)) {
       scanBakemonoBlocks({ persist: false, render: false });
       updateInjectionFromSummaries();
-      saveState();
+      saveState({ skipHostSave: true });
       void saveChatConditional();
     }
     return recovery;
@@ -1824,7 +1872,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     recordStoryDiagnostic('chat_changed_hook');
     // Immediately cancel timers, in-flight requests, and stale prompts from the previous chat to prevent cross-chat leakage.
     clearTimeout(foregroundResumeTimer); foregroundResumeTimer = null;
-    clearTimeout(metadataSaveTimer); metadataSaveTimer = null;
+    clearTimeout(metadataSaveTimer); metadataSaveTimer = null; metadataSaveTimerOwner = null;
     foregroundResumeWhenIdle = false;
     factsController.clearIdle?.();
     cancelAutoHideRecent?.();
@@ -1953,6 +2001,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     } else {
       scanBakemonoBlocks({ persist: false, render: false });
     }
+    if (factsController.auditStaleEvidence(ensureState())?.mutated) saveState();
     markVectorIndexDirty('消息变更');
     syncInjection();
     scheduleEmit({ scope: RENDER_SCOPES.ALL });
@@ -1967,7 +2016,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     }
     const prevPruned = getChatMetadata()?.[STORY_STORAGE_KEY]?.chatGuard?.lastPrunedAt || null;
     const state = ensureState();
-    if (state.chatGuard?.lastPrunedAt && state.chatGuard.lastPrunedAt !== prevPruned) {
+    const staleAudit = factsController.auditStaleEvidence(state);
+    if ((state.chatGuard?.lastPrunedAt && state.chatGuard.lastPrunedAt !== prevPruned) || staleAudit?.mutated) {
+      if (staleAudit?.mutated) saveState();
       syncInjection();
     }
     requestCounts.begin(state, type);
@@ -1987,7 +2038,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   function dispose() {
     disposed = true;
     clearTimeout(emitTimer); emitTimer = null;
-    clearTimeout(metadataSaveTimer); metadataSaveTimer = null;
+    clearTimeout(metadataSaveTimer); metadataSaveTimer = null; metadataSaveTimerOwner = null;
     clearTimeout(foregroundResumeTimer); foregroundResumeTimer = null;
     for (const id of factsTimers) clearTimeout(id);
     factsTimers.clear();
@@ -2152,14 +2203,22 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const curAnchor = computeChatAnchor(chatList);
     const guardIntegrity = String(guard.ownerIntegrity || '').trim();
     const guardChatId = normalizeChatId(guard.ownerChatId);
-    if (curIntegrity && guardIntegrity && curIntegrity !== guardIntegrity) return true;
-    if (curChatId && guardChatId && !sameNormalizedChatId(curChatId, guardChatId)) return true;
-    const sameIdOrIntegrity = Boolean((curIntegrity && guardIntegrity && curIntegrity === guardIntegrity) || (curChatId && guardChatId && sameNormalizedChatId(curChatId, guardChatId)));
-    if (curScope && guard.ownerScope && curScope !== guard.ownerScope && !sameIdOrIntegrity) return true;
-    if (curAnchor && guard.ownerAnchor && !sameIdOrIntegrity && !anchorMatchesChat(guard.ownerAnchor, chatList, {
+    const sameChatId = Boolean(curChatId && guardChatId && sameNormalizedChatId(curChatId, guardChatId));
+    const sameScope = !curScope || !guard.ownerScope || curScope === guard.ownerScope;
+    const anchorOk = !curAnchor || !guard.ownerAnchor || anchorMatchesChat(guard.ownerAnchor, chatList, {
       savedLooseAnchor: guard.ownerLooseAnchor,
       savedFloorIdAnchor: guard.ownerFloorIdAnchor,
-    })) {
+    });
+    const integrityRotatedSameChat = Boolean(
+      curIntegrity && guardIntegrity && curIntegrity !== guardIntegrity
+      && sameChatId && sameScope && anchorOk
+      && (Boolean(curAnchor && guard.ownerAnchor) || (Array.isArray(chatList) && chatList.length <= 1))
+    );
+    if (curIntegrity && guardIntegrity && curIntegrity !== guardIntegrity && !integrityRotatedSameChat) return true;
+    if (curChatId && guardChatId && !sameNormalizedChatId(curChatId, guardChatId)) return true;
+    const sameIdOrIntegrity = Boolean((curIntegrity && guardIntegrity && curIntegrity === guardIntegrity) || sameChatId);
+    if (curScope && guard.ownerScope && curScope !== guard.ownerScope && !sameIdOrIntegrity) return true;
+    if (curAnchor && guard.ownerAnchor && !sameIdOrIntegrity && !anchorOk) {
       return true;
     }
     return false;
@@ -2303,12 +2362,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const factsData = factsController.facts(state);
     const lastFactsInj = factsController.lastInjection(state);
     const injectedCardIds = new Set(lastFactsInj?.plan?.injectedIds || lastFactsInj?.injectedIds || lastFactsInj?.plan?.cards?.map(c => c.id) || []);
-    const sceneFrame = deriveSceneFrame({
-      chat: getChat(),
-      facts: factsData,
-      userName: String(ctx?.name1 || '').trim(),
-      lookbackFloors: 6,
-    });
+    const sceneFrame = deriveCurrentSceneFrame(state, { factsData });
     const summaries = buildSummariesSnapshot(state);
     const hiddenIds = getActualHiddenMessageIds();
     const coveredIds = getSummaryCoveredMessageIds(state);
@@ -2443,6 +2497,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
           confidence: card.confidence || '',
           fieldConfidence: card.fieldConfidence || {},
           fieldEvidence: card.fieldEvidence || {},
+          milestones: allCardMilestones(card),
           status: card.status || 'active',
           pinned: !!card.pinned,
           carriedOver: !!card.carriedOver,
@@ -2484,6 +2539,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         lastRecallQuery: vector.lastRecallQuery || '',
         lastRewriteIntent: vector.lastRewriteIntent || '',
         lastRecallSkippedReason: vector.lastRecallSkippedReason || '',
+        graphFunnel: vector.lastGraphFunnel || null,
         lastRecallHits: (vector.lastHits || vector.lastRecallHits || []).map(hit => ({
           id: hit.id,
           title: hit.title || `楼层 #${hit.messageId}`,
@@ -2501,6 +2557,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
           matchedKeywords: hit.matchedKeywords || [],
           decisionReason: hit.decisionReason || '',
           recallTier: hit.recallTier || '',
+          ...(hit.isFactMilestone ? { isFactMilestone: true, immutable: !!hit.immutable } : {}),
         })),
       },
       settings: {
@@ -2601,7 +2658,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     }
     scanBakemonoBlocks({ persist: false, render: false });
     syncInjection();
-    saveState();
+    saveState({ skipHostSave: true });
     await saveChatConditional();
     emitStory({ scope: RENDER_SCOPES.ALL, activated: true });
     return snapshot();
@@ -2647,7 +2704,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       markActiveConfigApplied(state, active);
     }
     saveGlobalSettings();
-    saveState();
+    saveState({ skipHostSave: true });
     await saveChatConditional();
     emitStory({ scope: RENDER_SCOPES.SETTINGS });
     return snapshot();
@@ -2668,7 +2725,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     scanBakemonoBlocks({ persist: false, render: false });
     syncInlineGenerationPrompts();
     syncInjection();
-    saveState();
+    saveState({ skipHostSave: true });
     await saveChatConditional();
     emitStory({ scope: RENDER_SCOPES.ALL });
     return snapshot();
@@ -2695,7 +2752,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     applyModeToState(state, mode);
     scanBakemonoBlocks({ persist: false, render: false });
     syncInjection();
-    saveState();
+    saveState({ skipHostSave: true });
     persistSharedConfigurationFromState(state);
     await saveChatConditional();
     emitStory({ scope: RENDER_SCOPES.ALL });
@@ -2711,7 +2768,6 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       cancelVectorTimers?.();
       cancelVectorRecall();
       clearAllStoryPrompts();
-      saveMetadataDebounced();
       await saveChatConditional();
     }
     emitStory({ scope: RENDER_SCOPES.ALL, activated: false });
@@ -2831,7 +2887,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     else if (vectorDirty) vectorMemoryService.scheduleSidecarSave(state);
     syncInlineGenerationPrompts();
     syncInjection();
-    saveState();
+    saveState({ skipHostSave: true });
     persistSharedConfigurationFromState(state);
     await saveChatConditional();
     emitStory({ scope: RENDER_SCOPES.ALL });
@@ -3345,7 +3401,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         matchedTerms: hit.matchedTerms || [],
         matchedKeywords: hit.matchedKeywords || [],
         decisionReason: hit.decisionReason || '',
+        ...(hit.isFactMilestone ? { isFactMilestone: true, immutable: !!hit.immutable } : {}),
       })),
+      graphFunnel: state.vectorMemory?.lastGraphFunnel || null,
     };
   }
 
@@ -3401,6 +3459,32 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       totalLastTokens,
       hasLastPrompt: lastMessages.length > 0,
     };
+  }
+
+  function getFloorExcerpt(floor) {
+    const idx = Number(floor);
+    if (!Number.isInteger(idx) || idx < 0) return null;
+    const chatList = getChat() || [];
+    const msg = chatList[idx];
+    if (!msg) return null;
+    const state = ensureState();
+    const cleaned = cleanFloorEvidenceText(msg.mes || '', state?.scanRules?.excludeTags);
+    return {
+      floor: idx,
+      name: String(msg.name || (msg.is_user ? '你' : '角色')),
+      isUser: !!msg.is_user,
+      hidden: !!msg.is_system,
+      text: cleaned || String(msg.mes || '').trim(),
+    };
+  }
+
+  function scrollToFloor(floor) {
+    const idx = Number(floor);
+    if (!Number.isInteger(idx) || idx < 0 || typeof document === 'undefined') return false;
+    const el = document.querySelector(`#chat .mes[mesid="${idx}"]`);
+    if (!el) return false;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return true;
   }
 
   function exportConfig() {
@@ -3485,7 +3569,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         if (!stagedBeforeCarry) {
           throw new Error('阶段总结生成未完成，尚未开启新窗口（原聊天未受影响）。请检查文字模型配置后重试，或改选「一起原样带进新窗口」。');
         }
-        saveState();
+        saveState({ skipHostSave: true });
         await saveChatConditional();
       }
     }
@@ -3680,14 +3764,14 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     }
 
     if (tailMessages.length && typeof newCtx?.reloadCurrentChat === 'function') {
-      saveState();
+      saveState({ skipHostSave: true });
       await saveChatConditional();
       try { await newCtx.reloadCurrentChat(); } catch { /* ignore */ }
       chatGate.markLoaded();
     }
 
     syncInjection();
-    saveState();
+    saveState({ skipHostSave: true });
     await saveChatConditional();
     emitStory({ scope: RENDER_SCOPES.ALL, carriedOver: true });
     return {
@@ -3715,6 +3799,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     intercept,
     foregroundResume: () => scheduleForegroundResume('返回前台'),
     flushVectorSidecar: () => vectorMemoryService.flushSidecarSave?.(),
+    waitCardEmbeddingsWarm: () => vectorMemoryService.waitFactCardEmbeddingWarm?.(),
+    getCardEmbeddingCacheStats: () => vectorMemoryService.getCardEmbeddingCacheStats?.(),
     dispose,
     snapshot,
     diagnostics: () => [...storyDiagnostics],
@@ -3755,6 +3841,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     vectorIndex,
     vectorSearch,
     inspectPrompt,
+    getFloorExcerpt,
+    scrollToFloor,
     exportConfig,
     importConfig,
   };

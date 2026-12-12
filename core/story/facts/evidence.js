@@ -5,7 +5,7 @@
  * can be verified and corrected without extra API calls. Pure: no DOM, no host, no persistence.
  */
 import { parseList, stripConfiguredTags, POST_REPLY_TAGS, stripPostReplyTags } from '../shared/text.js';
-import { cardCausalFloors, clip, findCard, hearsayMarker, isOpenThread, latestFloor } from './model.js';
+import { cardCausalFloors, clip, effectiveFieldConfidence, factFields, findCard, hearsayMarker, isOpenThread, latestFloor } from './model.js';
 
 const builtInStripTags = ['bakemono', 'summaryDraft', 'thinking', 'think', 'reasoning', 'rpEvents', 'tableThink', 'tableEdit', 'script', 'style', ...POST_REPLY_TAGS];
 
@@ -15,6 +15,7 @@ export function cleanFloorEvidenceText(rawMes, excludeTags = []) {
     const stripped = stripConfiguredTags(stripPostReplyTags(String(rawMes || '')), tags, { unpaired: true });
     return stripped
         .replace(/<details\b[^>]*>[\s\S]*?<\/details\s*>/gi, match => /剧情摘要|剧集终了|长期总览|正文摘要/.test(match) ? ' ' : match)
+        .replace(/<\/?(?:i-tts|tts)\b[^>]*>/gi, '')
         .replace(/<[^>]+>/g, ' ')
         .replace(/\r\n/g, '\n')
         .replace(/[ \t]+/g, ' ')
@@ -37,9 +38,10 @@ function excerptAroundTerms(text, terms = [], maxChars = 560) {
     return `${start > 0 ? '…' : ''}${slice}${start + maxChars < text.length ? '…' : ''}`;
 }
 
-export function selectEvidenceSnippets(facts, chat = [], { excludeTags = [], maxFloors = 4, perFloorChars = 560, maxTotalChars = 2200, minFloorChars = 12 } = {}) {
+export function selectEvidenceSnippets(facts, chat = [], { excludeTags = [], maxFloors = null, perFloorChars = 560, maxTotalChars = null, minFloorChars = 12 } = {}) {
     if (!facts || !Array.isArray(chat) || !chat.length) return [];
     const candidates = new Map();
+    const conflictFloorSet = new Set();
     const bump = (floor, score, reason, terms = []) => {
         if (!Number.isInteger(floor) || floor < 0 || floor >= chat.length) return;
         const existing = candidates.get(floor) || { floor, score: 0, reasons: [], terms: [] };
@@ -55,9 +57,24 @@ export function selectEvidenceSnippets(facts, chat = [], { excludeTags = [], max
         const card = facts.cards?.find(item => item.id === conflict.cardId) || findCard(facts.cards || [], conflict.name);
         const terms = [conflict.name, ...(card?.aliases || []), conflict.field];
         const reason = `核对冲突「${conflict.name}·${conflict.field}」`;
-        if (Number.isInteger(conflict.floorTo)) bump(conflict.floorTo, 100, reason, terms);
-        for (const f of (card?.floors || []).slice(-2)) bump(f, 92, reason, terms);
+        if (Number.isInteger(conflict.floorTo) && conflict.floorTo >= 0 && conflict.floorTo < chat.length) {
+            bump(conflict.floorTo, 100, reason, terms);
+            conflictFloorSet.add(conflict.floorTo);
+        }
+        const recentCardFloors = (card?.floors || []).slice(-2).filter(f => Number.isInteger(f) && f >= 0 && f < chat.length);
+        for (const f of recentCardFloors) bump(f, 92, reason, terms);
+        if (!(Number.isInteger(conflict.floorTo) && conflict.floorTo >= 0 && conflict.floorTo < chat.length) && recentCardFloors.length) {
+            conflictFloorSet.add(recentCardFloors.at(-1));
+        }
     }
+
+    // When multiple open conflicts span > 4 floors, gently expand default floor budget up to 6 so more conflicts get real raw evidence.
+    const effectiveMaxFloors = Number.isInteger(maxFloors) && maxFloors > 0
+        ? maxFloors
+        : Math.min(6, Math.max(4, conflictFloorSet.size));
+    const effectiveMaxChars = Number.isInteger(maxTotalChars) && maxTotalChars > 0
+        ? maxTotalChars
+        : (effectiveMaxFloors > 4 ? 2800 : 2200);
 
     const activeCards = (facts.cards || []).filter(card => card.status === 'active' && card.kind !== 'note');
     for (const card of activeCards) {
@@ -76,7 +93,10 @@ export function selectEvidenceSnippets(facts, chat = [], { excludeTags = [], max
 
         // 3. Epistemic blind spots (认知), low-confidence guesses/claims, or hearsay/secret markers in notes.
         const hasEpistemic = card.kind === 'person' && !!card.fields?.认知;
-        const lowConfFields = Object.entries(card.fieldConfidence || {}).filter(([, lvl]) => lvl === 'guess' || lvl === 'claim').map(([k]) => k);
+        const lowConfFields = (factFields[card.kind] || []).filter(k => {
+            const lvl = effectiveFieldConfidence(card, k);
+            return lvl === 'guess' || lvl === 'claim';
+        });
         const isLowConf = card.confidence === 'guess' || card.confidence === 'claim' || lowConfFields.length > 0;
         const hasHearsay = Object.values(card.fields || {}).some(val => hearsayMarker.test(String(val || '')));
         if (isLowConf) {
@@ -102,13 +122,13 @@ export function selectEvidenceSnippets(facts, chat = [], { excludeTags = [], max
     const out = [];
     let usedChars = 0;
     for (const cand of ranked) {
-        if (out.length >= maxFloors) break;
+        if (out.length >= effectiveMaxFloors) break;
         const msg = chat[cand.floor];
         if (!msg?.mes) continue;
         const cleaned = cleanFloorEvidenceText(msg.mes, excludeTags);
         if (cleaned.length < minFloorChars) continue;
         const excerpt = excerptAroundTerms(cleaned, cand.terms, perFloorChars);
-        if (out.length && usedChars + excerpt.length > maxTotalChars) continue;
+        if (out.length && usedChars + excerpt.length > effectiveMaxChars) continue;
         usedChars += excerpt.length;
         out.push({
             floor: cand.floor,
