@@ -735,7 +735,7 @@ export class TTSBackend {
         let group = next.roleGroups.find(g => g.card === key);
         if (group) { route.group = group.id; return; }
         const mates = next.routes.filter(r => r !== route && !r.group && !r.loose && firstCard(r) === key);
-        if (!mates.length) return;
+        // A card's group is made for the first role too (even one person has her group).
         group = { id: crypto.randomUUID(), name: String(name || key.replace(/^[a-z]+:/, '').replace(/\.[^.]+$/, '') || '角色').slice(0, 40), open: true, card: key };
         next.roleGroups.push(group);
         for (const r of [...mates, route]) r.group = group.id;
@@ -1275,19 +1275,19 @@ export class TTSBackend {
     }
     syncStatus() {
         const { running, ...state } = this.syncState;
-        return clone({ enabled: this.settings.sync.enabled, skip: this.settings.sync.skip || [], available: !!this.syncFiles, parts: SYNC_PARTS, ...state, memoryAt: this.#syncMemory().savedAt || 0 });
+        return clone({ enabled: this.settings.sync.enabled, chosen: this.settings.sync.chosen !== false, skip: this.settings.sync.skip || [], available: !!this.syncFiles, parts: SYNC_PARTS, ...state, memoryAt: this.#syncMemory().savedAt || 0 });
     }
     saveSync(patch) {
         const next = this.getState();
         next.sync = normalizeSync({ ...next.sync, ...(patch || {}) });
         const saved = this.save(next).sync;
-        if (saved.enabled) this.scheduleSync(200);
+        if (saved.enabled && saved.chosen) this.scheduleSync(200);
         return saved;
     }
     /** Syncs soon (changes come in bursts: a chat reply is several writes). */
     scheduleSync(delay = 4000) {
         if (this.backupRestoring) return;
-        if (!this.settings.sync.enabled || !this.syncFiles || this.closed) return;
+        if (!this.settings.sync.enabled || this.settings.sync.chosen === false || !this.syncFiles || this.closed) return;
         clearTimeout(this.syncTimer);
         this.syncState.pending = true;
         if (this.syncState.busy) return;
@@ -1308,6 +1308,7 @@ export class TTSBackend {
     /** One sync with the tavern: takes what changed there, writes what changed here. */
     async syncNow({ deviceName = '' } = {}) {
         this.assertOpen();
+        if (this.settings.sync.chosen === false) return; // just switched on: the person picks what to keep first
         if (this.backupRestoring) { await this.backupRestoring; return this.syncNow({deviceName}); }
         if (!this.syncFiles) throw Error('在酒馆里打开小手机时才能保存到酒馆');
         if (this.syncState.busy) return this.syncState.running;

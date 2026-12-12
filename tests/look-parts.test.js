@@ -187,10 +187,11 @@ test('autoParts: a role in a picture block with no parts is read once, empty par
 
 test('保存到酒馆: the person can choose which parts are kept', async () => {
   const {normalizeSync, defaultSync, syncedParts, SYNC_PARTS} = await import('../core/sync.js');
-  assert.deepEqual(defaultSync(), {enabled: false, skip: []});
-  assert.deepEqual(normalizeSync({enabled: true}), {enabled: true, skip: []});
+  assert.deepEqual(defaultSync(), {enabled: false, chosen: true, skip: []});
+  assert.deepEqual(normalizeSync({enabled: true}), {enabled: true, chosen: true, skip: []});
   assert.deepEqual(normalizeSync({enabled: true, skip: ['chats', 'chats', 'nonsense', 'paint']}).skip, ['chats', 'paint']);
-  assert.deepEqual(normalizeSync(undefined), {enabled: false, skip: []});
+  assert.deepEqual(normalizeSync(undefined), {enabled: false, chosen: true, skip: []});
+  assert.equal(normalizeSync({enabled: true, chosen: false}).chosen, false);
   assert.equal(syncedParts({skip: []}).length, Object.keys(SYNC_PARTS).length);
   assert.ok(!syncedParts({skip: ['chats']}).includes('chats') && syncedParts({skip: ['chats']}).includes('moments'));
   assert.deepEqual(syncedParts(undefined), Object.keys(SYNC_PARTS));

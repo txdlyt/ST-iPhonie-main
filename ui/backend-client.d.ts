@@ -394,8 +394,8 @@ export interface VoiceTextOptions { mode: 'translation' | 'original' | 'both'; a
 /** 朋友圈 options; its rules are the chat preset's rules used in 朋友圈. */
 /** 来电: characters call by themselves every `every` story replies, at most `dailyMax` a day; `ring` seconds before a missed call. */
 /** 文字模型: who writes the phone's text. 'tavern' = the tavern's connected model; 'custom' = an OpenAI-compatible API (key kept as KeyEngine 'llm'). */
-export interface SyncSettings { enabled: boolean; /** parts not kept in the tavern */ skip: string[]; }
-export interface SyncStatus { enabled: boolean; skip: string[]; available: boolean; parts: Record<string, string>; busy: boolean; pending: boolean; error: string; lastAt: number; memoryAt: number;
+export interface SyncSettings { enabled: boolean; /** false until the person has chosen what to keep after switching on */ chosen?: boolean; /** parts not kept in the tavern */ skip: string[]; }
+export interface SyncStatus { enabled: boolean; chosen?: boolean; skip: string[]; available: boolean; parts: Record<string, string>; busy: boolean; pending: boolean; error: string; lastAt: number; memoryAt: number;
     remote: { savedAt: number; deviceName: string; device: string } | null; lastResult?: { pulled: string[]; pushed: string[]; merged: string[] }; }
 export interface TextPreset { id: string; name: string; url: string; model: string; temperature: number; maxTokens: number; /** 关掉思考 sends enable_thinking: false and thinking: disabled */ thinking?: 'auto' | 'off'; stream?: boolean; /** Route direct OpenAI-compatible requests through SillyTavern's /proxy/ endpoint. */ proxy?: boolean; /** Route requests through a saved SillyTavern Connection Manager profile id. */ profile?: string; }
 export interface TextSettings { source: 'tavern' | 'custom'; active: string; presets: TextPreset[]; }

@@ -1,6 +1,88 @@
 import { renderRecallPlan } from '../vector/recall-plan.js';
 
 const VECTOR_HEADING = '## 向量召回记忆\n';
+const normalizeHitText = text => String(text || '').normalize('NFKC').replace(/\s+/g, ' ').trim();
+
+function hitEvidenceRank(hit) {
+    if (hit?.weakHintOnly) return 2;
+    if (hit?.graphRelation === true || hit?.lexicalEvidence === true || hit?.vectorEvidence === true) return 0;
+    return 1;
+}
+
+function hitPrimaryScore(hit) {
+    const value = Number(hit?.rerankScore ?? hit?.score ?? hit?.hybridScore ?? 0);
+    return Number.isFinite(value) ? value : 0;
+}
+
+function hitSimilarityScore(hit) {
+    const value = Number(hit?.embeddingScore ?? hit?.similarity ?? 0);
+    return Number.isFinite(value) ? value : 0;
+}
+
+function compareVectorHitPriority(a, b) {
+    return hitEvidenceRank(a.hit) - hitEvidenceRank(b.hit)
+        || hitPrimaryScore(b.hit) - hitPrimaryScore(a.hit)
+        || hitSimilarityScore(b.hit) - hitSimilarityScore(a.hit)
+        || Number(b.hit?.messageId || 0) - Number(a.hit?.messageId || 0)
+        || a.idx - b.idx;
+}
+
+function compareVectorHitChronological(a, b) {
+    const aId = Number(a.hit?.messageId);
+    const bId = Number(b.hit?.messageId);
+    if (Number.isFinite(aId) && Number.isFinite(bId) && aId !== bId) return aId - bId;
+    return a.idx - b.idx;
+}
+
+function hitSourceIdentity(hit) {
+    if (hit?.sourceGroup) return String(hit.sourceGroup);
+    if (hit?.isFactMilestone) return `milestone:${hit.id || ''}`;
+    if (hit?.isSavedSummary || hit?.memoryHash) return `memory:${hit.memoryHash || hit.id || ''}`;
+    if (hit?.messageId !== undefined && hit?.messageId !== null && Number.isFinite(Number(hit.messageId))) {
+        return `floor:${Number(hit.messageId)}`;
+    }
+    return hit?.id ? `id:${hit.id}` : '';
+}
+
+function resolveEffectiveSummaryCap(hit, explicitCap) {
+    if (explicitCap !== null && explicitCap !== undefined) {
+        const parsed = Number(explicitCap);
+        if (Number.isFinite(parsed) && parsed >= 0) return Math.floor(parsed);
+    }
+    if (hit?.maxSummaryRecall !== undefined && hit?.maxSummaryRecall !== null) {
+        const parsed = Number(hit.maxSummaryRecall);
+        if (Number.isFinite(parsed) && parsed >= 0) return Math.floor(parsed);
+    }
+    return Infinity;
+}
+
+function makeSummaryFallbackHit(hit, explicitCap = null) {
+    if (!hit || hit.recallTier !== 'full') return null;
+    if (hit.summaryFallbackAllowed === false) return null;
+    if (resolveEffectiveSummaryCap(hit, explicitCap) <= 0) return null;
+    const summaryText = String(hit.summaryText || '').trim();
+    if (!summaryText) return null;
+    if (normalizeHitText(summaryText) === normalizeHitText(hit.text)) return null;
+    const fallbackTitle = String(
+        hit.summaryTitle
+        || (hit.role === 'user' ? `用户摘要 #${hit.messageId}` : hit.isHidden ? `隐藏摘要 #${hit.messageId}` : `助手摘要 #${hit.messageId}`),
+    );
+    const prevReason = String(hit.decisionReason || '').trim();
+    const fallbackReason = prevReason
+        ? `${prevReason}；总预算放不下正文，回退到同楼摘要`
+        : '总预算放不下正文，回退到同楼摘要';
+    return {
+        ...hit,
+        kind: 'summary',
+        recallTier: 'summary',
+        title: fallbackTitle,
+        text: summaryText,
+        preview: summaryText.slice(0, 220),
+        truncated: false,
+        budgetFallbackFromFull: true,
+        decisionReason: fallbackReason,
+    };
+}
 
 export function measureTemplateLayout(template = '', fallbackTemplate = '') {
     const activeTemplate = String(template || fallbackTemplate || '{{memory}}');
@@ -126,6 +208,8 @@ export function planMemoryBudget({
     factsText = '',
     vectorText = '',
     vectorHits = null,
+    maxSummaryRecall = null,
+    shrinkFacts = null,
     formatEpic = item => String(item?.content || ''),
 } = {}) {
     const budget = Number(memoryBudget) > 0 ? Number(memoryBudget) : 60000;
@@ -141,8 +225,121 @@ export function planMemoryBudget({
     const storySuffix = buildJoinedSuffixLengths(storyLens);
     const stageIndexStr = String(stageIndex || '');
     const timeStr = String(timeText || '');
-    const factsStr = String(factsText || '');
+    let factsStr = String(factsText || '');
+    let factsTrimmed = false;
     let finalVector = String(vectorText || '');
+
+    // Importance-aware budget coordination for facts:
+    // If facts alone exceeds the total budget, or bloats enough to crowd out strong current-question vector evidence,
+    // ask the caller to step facts down along its priority ladder (related -> buffer -> short scene, never dropping user notes).
+    if (enabled && typeof shrinkFacts === 'function' && factsStr.length > 0) {
+        const strongReserveCap = Math.max(220, Math.floor(budget * 0.45));
+        const singleHitHardCap = Math.max(strongReserveCap, Math.floor(budget * 0.60));
+        let reservedStrongVecLen = 0;
+        const preHits = Array.isArray(vectorHits) ? vectorHits : null;
+        if (preHits && preHits.length) {
+            const strongEntries = preHits
+                .map((hit, idx) => ({ hit, idx }))
+                .filter(entry => !entry.hit?.weakHintOnly)
+                .sort(compareVectorHitPriority);
+            const preExplicitCap = (maxSummaryRecall !== null && maxSummaryRecall !== undefined
+                && Number.isFinite(Number(maxSummaryRecall)) && Number(maxSummaryRecall) >= 0)
+                ? Math.floor(Number(maxSummaryRecall))
+                : null;
+            let preSummaryCap = preExplicitCap !== null ? preExplicitCap : Infinity;
+            if (preExplicitCap === null) {
+                for (const hit of preHits) {
+                    const hitCap = resolveEffectiveSummaryCap(hit, null);
+                    if (Number.isFinite(hitCap)) preSummaryCap = Math.min(preSummaryCap, hitCap);
+                }
+            }
+            const picked = [];
+            const pickedSources = new Set();
+            let pickedSummaries = 0;
+            for (const entry of strongEntries) {
+                const hit = entry.hit;
+                const srcId = hitSourceIdentity(hit);
+                if (srcId && pickedSources.has(srcId)) continue;
+                const cand = renderRecallPlan([...picked, hit]);
+                const renderedCand = layout.measure(combinedMemoryLength(0, 0, timeStr.length, cand.length));
+                const capForCand = picked.length === 0 ? singleHitHardCap : strongReserveCap;
+                if (renderedCand <= capForCand) {
+                    picked.push(hit);
+                    if (srcId) pickedSources.add(srcId);
+                    if (hit.recallTier === 'summary' && !hit.causalExpansion) pickedSummaries += 1;
+                    reservedStrongVecLen = cand.length;
+                    continue;
+                }
+                if (pickedSummaries < preSummaryCap) {
+                    const fallback = makeSummaryFallbackHit(hit, preExplicitCap);
+                    if (fallback) {
+                        const fbCand = renderRecallPlan([...picked, fallback]);
+                        const renderedFb = layout.measure(combinedMemoryLength(0, 0, timeStr.length, fbCand.length));
+                        if (renderedFb <= capForCand) {
+                            picked.push(fallback);
+                            if (srcId) pickedSources.add(srcId);
+                            pickedSummaries += 1;
+                            reservedStrongVecLen = fbCand.length;
+                        }
+                    }
+                }
+            }
+        } else if (finalVector) {
+            const { header, items } = splitWholeVectorBlocks(finalVector);
+            const picked = [];
+            for (const block of items) {
+                const cand = header + [...picked, block].join('\n\n');
+                const renderedCand = layout.measure(combinedMemoryLength(0, 0, timeStr.length, cand.length));
+                const capForCand = picked.length === 0 ? singleHitHardCap : strongReserveCap;
+                if (renderedCand <= capForCand) {
+                    picked.push(block);
+                    reservedStrongVecLen = cand.length;
+                }
+            }
+        }
+        const reservedMemLen = combinedMemoryLength(0, 0, timeStr.length, reservedStrongVecLen);
+        const reservedRendered = reservedMemLen > 0 ? layout.measure(reservedMemLen) + 2 : 0;
+        let targetFactsChars = null;
+        if (factsStr.length > budget) {
+            let reserve = reservedRendered;
+            if (reservedStrongVecLen === 0) {
+                const summaryReserveCap = Math.floor(budget * 0.35);
+                const newestCosts = [];
+                if (epicLens.length) {
+                    const omittedNote = epicLens.length > 1 ? (`（更早 ${epicLens.length - 1} 段多次总结因总预算限制已省略）`).length + 2 : 0;
+                    newestCosts.push(omittedNote + epicLens[epicLens.length - 1]);
+                }
+                if (stageLens.length) {
+                    const omittedNote = stageLens.length > 1 ? (`（更早 ${stageLens.length - 1} 段阶段总结因总预算限制已省略）`).length + 2 : 0;
+                    const idxLen = stageIndexStr.length > 0 ? stageIndexStr.length + 2 : 0;
+                    newestCosts.push('## 阶段总结\n'.length + idxLen + omittedNote + stageLens[stageLens.length - 1]);
+                }
+                if (storyLens.length) {
+                    const omittedNote = storyLens.length > 1 ? (`（更早 ${storyLens.length - 1} 条普通摘要因总预算限制已省略）`).length + 2 : 0;
+                    newestCosts.push('## 普通剧情摘要\n'.length + omittedNote + storyLens[storyLens.length - 1]);
+                }
+                for (const sumLen of newestCosts) {
+                    const renderedSum = layout.measure(combinedMemoryLength(sumLen, 0, timeStr.length, 0)) + 2;
+                    if (renderedSum <= summaryReserveCap && budget - renderedSum >= 240) {
+                        reserve = Math.max(reserve, renderedSum);
+                        break;
+                    }
+                }
+            }
+            targetFactsChars = Math.max(120, budget - reserve);
+        } else if (reservedStrongVecLen > 0 && factsStr.length + reservedRendered > budget) {
+            const minFactsFloor = Math.min(factsStr.length, Math.max(220, Math.floor(budget * 0.42)));
+            const desired = Math.max(minFactsFloor, budget - reservedRendered);
+            if (desired < factsStr.length) targetFactsChars = desired;
+        }
+        if (targetFactsChars !== null && targetFactsChars < factsStr.length) {
+            const shrunk = String(shrinkFacts(targetFactsChars) || '');
+            if (shrunk.length < factsStr.length) {
+                factsStr = shrunk;
+                factsTrimmed = true;
+            }
+        }
+    }
 
     const totalRenderedFromMemoryLen = memLen => {
         const renderedMem = layout.measure(memLen);
@@ -258,29 +455,94 @@ export function planMemoryBudget({
     if (enabled) trimEmptySummaryShells();
 
     // Whole-entry vector trimming: never slice mid-sentence (which could truncate negation words).
+    // When a full-text hit exceeds the total budget, allow falling back to its verified same-source summary
+    // (respecting maxSummaryRecall, summaryFallbackAllowed, deduplication, and full template/header overhead).
     const allHits = Array.isArray(vectorHits) ? vectorHits : null;
     let keptVectorHits = allHits ? [...allHits] : null;
     let omittedVectorHits = [];
     let vectorTrimmed = false;
     let actualVectorCount = finalVector ? (allHits ? allHits.length : (splitWholeVectorBlocks(finalVector).items.length || 1)) : 0;
     let omittedVectorCount = 0;
+    let fallbackVectorCount = 0;
 
     if (enabled && finalVector && measureBuiltRendered(summarySection, storySection, finalVector) > budget) {
         if (allHits && allHits.length) {
-            const kept = [];
-            for (const hit of allHits) {
-                const candidate = renderRecallPlan([...kept, hit]);
-                if (measureBuiltRendered(summarySection, storySection, candidate) <= budget) {
-                    kept.push(hit);
-                } else {
-                    omittedVectorHits.push(hit);
+            const explicitSummaryCap = (maxSummaryRecall !== null && maxSummaryRecall !== undefined
+                && Number.isFinite(Number(maxSummaryRecall)) && Number(maxSummaryRecall) >= 0)
+                ? Math.floor(Number(maxSummaryRecall))
+                : null;
+            let roundSummaryCap = explicitSummaryCap !== null ? explicitSummaryCap : Infinity;
+            if (explicitSummaryCap === null) {
+                for (const hit of allHits) {
+                    const hitCap = resolveEffectiveSummaryCap(hit, null);
+                    if (Number.isFinite(hitCap)) {
+                        roundSummaryCap = Math.min(roundSummaryCap, hitCap);
+                    }
                 }
             }
+            // Select by evidence tier and relevance score (never first-come-first-served by floor order),
+            // then emit kept hits in chronological order.
+            const prioritized = allHits
+                .map((hit, idx) => ({ hit, idx }))
+                .sort(compareVectorHitPriority);
+            const keptEntries = [];
+            const omittedSet = new Set();
+            const keptSources = new Set();
+            const keptTexts = new Set();
+            let keptRegularSummaries = 0;
+            for (const entry of prioritized) {
+                const hit = entry.hit;
+                const srcId = hitSourceIdentity(hit);
+                if (srcId && keptSources.has(srcId)) {
+                    omittedSet.add(entry.idx);
+                    continue;
+                }
+                const isExistingRegularSummary = hit?.recallTier === 'summary' && !hit?.causalExpansion;
+                if (isExistingRegularSummary && fallbackVectorCount > 0 && keptRegularSummaries >= roundSummaryCap) {
+                    omittedSet.add(entry.idx);
+                    continue;
+                }
+                const normFull = normalizeHitText(hit?.text);
+                let placed = false;
+                if (!normFull || !keptTexts.has(normFull)) {
+                    const trial = [...keptEntries, entry].sort(compareVectorHitChronological).map(e => e.hit);
+                    const candidate = renderRecallPlan(trial);
+                    if (measureBuiltRendered(summarySection, storySection, candidate) <= budget) {
+                        keptEntries.push(entry);
+                        if (srcId) keptSources.add(srcId);
+                        if (normFull) keptTexts.add(normFull);
+                        if (isExistingRegularSummary) keptRegularSummaries += 1;
+                        placed = true;
+                    }
+                }
+                if (!placed && hit?.recallTier === 'full' && keptRegularSummaries < roundSummaryCap) {
+                    const fallbackHit = makeSummaryFallbackHit(hit, explicitSummaryCap);
+                    const normFb = fallbackHit ? normalizeHitText(fallbackHit.text) : '';
+                    if (fallbackHit && (!normFb || !keptTexts.has(normFb))) {
+                        const fbEntry = { idx: entry.idx, hit: fallbackHit };
+                        const trial = [...keptEntries, fbEntry].sort(compareVectorHitChronological).map(e => e.hit);
+                        const candidate = renderRecallPlan(trial);
+                        if (measureBuiltRendered(summarySection, storySection, candidate) <= budget) {
+                            keptEntries.push(fbEntry);
+                            if (srcId) keptSources.add(srcId);
+                            if (normFb) keptTexts.add(normFb);
+                            keptRegularSummaries += 1;
+                            fallbackVectorCount += 1;
+                            placed = true;
+                        }
+                    }
+                }
+                if (!placed) {
+                    omittedSet.add(entry.idx);
+                }
+            }
+            const kept = keptEntries.sort(compareVectorHitChronological).map(e => e.hit);
+            omittedVectorHits = allHits.filter((_, idx) => omittedSet.has(idx));
             keptVectorHits = kept;
             finalVector = renderRecallPlan(kept);
             actualVectorCount = kept.length;
             omittedVectorCount = omittedVectorHits.length;
-            vectorTrimmed = omittedVectorCount > 0;
+            vectorTrimmed = omittedVectorCount > 0 || fallbackVectorCount > 0;
         } else {
             const { header, items } = splitWholeVectorBlocks(finalVector);
             const kept = [];
@@ -380,7 +642,7 @@ export function planMemoryBudget({
     const omittedStories = omittedStoryBlocks.length;
     const omittedStages = omittedStageBlocks.length;
     const omittedEpics = omittedEpicBlocks.length;
-    const trimmed = omittedStories > 0 || omittedStages > 0 || omittedEpics > 0 || vectorTrimmed;
+    const trimmed = omittedStories > 0 || omittedStages > 0 || omittedEpics > 0 || vectorTrimmed || factsTrimmed;
 
     return {
         memory,
@@ -395,12 +657,14 @@ export function planMemoryBudget({
             exceeded,
             exceededBy,
             trimmed,
+            factsTrimmed,
             omittedStories,
             omittedStages,
             omittedEpics,
             vectorTrimmed,
             actualVectorCount,
             omittedVectorCount,
+            fallbackVectorCount,
         },
         plan: {
             enabled: Boolean(enabled),
@@ -419,6 +683,7 @@ export function planMemoryBudget({
             omittedVectorHits,
             actualVectorCount,
             omittedVectorCount,
+            fallbackVectorCount,
         },
     };
 }

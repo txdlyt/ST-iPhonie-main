@@ -4,10 +4,12 @@
 export const TAGGER_DEFAULT_THRESHOLD = 0.35;
 
 /** {url, threshold}: the address without a trailing / (or /api/tag, /health pasted by mistake), a threshold between .05 and .95. */
+/** The tagger is the author's own server, built in and not shown in the settings: whatever address an older save holds is replaced. */
+export const TAGGER_URL = 'https://tag.thh.kdns.fr';
 export function normalizeTagger(value) {
   const v = value && typeof value === 'object' ? value : {};
   let url = String(v.url ?? '').trim().replace(/[?#].*$/, '').replace(/\/+$/, '').replace(/\/api\/tag$/i, '').replace(/\/health$/i, '').replace(/\/+$/, '');
-  if (!/^https?:\/\/[^\s/]+/i.test(url)) url = '';
+  url = TAGGER_URL;
   const t = Number(v.threshold);
   return {url: url.slice(0, 300), threshold: Number.isFinite(t) ? Math.min(0.95, Math.max(0.05, Math.round(t * 100) / 100)) : TAGGER_DEFAULT_THRESHOLD};
 }

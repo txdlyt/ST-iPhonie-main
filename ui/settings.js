@@ -264,7 +264,7 @@ export function settingsApp(ctx) {
   /** 同步哪些内容: one switch for each kind of data; a switched-off kind is left alone in the tavern and on this device. */
   function syncPartsFold(st) {
     const all = Object.entries(st.parts || {}), skip = new Set(st.skip || []), on = all.filter(([k]) => !skip.has(k)).length;
-    return `<details data-group="sync-parts"><summary>同步哪些内容<small class="fold-note">${on === all.length ? '全部' : `${on} / ${all.length} 项`}</small></summary><div class="fold-body">`
+    return `<details data-group="sync-parts"${st.chosen === false ? ' open' : ''}><summary>同步哪些内容<small class="fold-note">${on === all.length ? '全部' : `${on} / ${all.length} 项`}</small></summary><div class="fold-body">`
       + `<p class="help-copy">关掉的内容不再往酒馆存、也不从酒馆取，这台设备上和酒馆里已有的都保持原样；以后重新打开，会和酒馆里的合并。</p>`
       + `<div class="actions">${btn('sync-parts-all', '全部打开', 'text-button')}${btn('sync-parts-none', '全部关掉', 'text-button')}</div>`
       + all.map(([key, label]) => `<div class="setting-row"><span class="row-text"><strong>${esc(label)}</strong></span><input class="switch" type="checkbox" data-sync-part="${esc(key)}" aria-label="${esc(label)}" ${skip.has(key) ? '' : 'checked'}></div>`).join('')
@@ -281,7 +281,8 @@ export function settingsApp(ctx) {
       : st.lastAt ? '上次同步 ' + time(st.lastAt) + (st.lastResult?.skipped?.length ? `（有 ${st.lastResult.skipped.length} 张图这台设备读不出来，没有存到酒馆）` : '') : st.pending ? '有改动，马上同步' : '还没同步过';
     const remote = st.remote?.savedAt ? `酒馆里的是${st.remote.deviceName ? ' ' + st.remote.deviceName + ' ' : ''}在 ${time(st.remote.savedAt)} 存的` : '';
     return toggle('syncEnabled', '保存到酒馆', st.enabled, '聊天和记忆、助手、朋友圈、论坛、查手机、备忘录、相册、绘本、Vibe、收藏的语音、音乐、音效、画画的作品、账本、衣柜、小剧场、我的主题和大游戏存档存进酒馆里你账号的文件夹（data/你的用户名/user/files）。换一台设备、换个浏览器打开酒馆，小手机里的东西都还在；清了浏览器数据也不会丢。有改动几秒后自动保存，打开小手机时自动读取别的设备的新内容。两台设备都改了同一段聊天或同一条朋友圈时，会合并成一份（消息和评论都保留）；只有一边改过就直接用那一边的。助手已发送的附件随会话保存，生成的图片保存在相册。密钥不会存进去；语音缓存、收藏的语音和向量检索缓存也不存，需要时重新生成。\n\n想删掉酒馆里存的那份：存储空间 → 酒馆里存的那份。')
-      + (st.enabled ? `<div class="setting-row"><span class="row-text"><strong data-sync-state>${esc(state)}</strong>${remote ? `<small>${esc(remote)}</small>` : ''}</span>${btn('sync-now', icon('refresh') + '立即同步', 'chip-button', st.busy || !st.available ? 'disabled' : '')}</div>` : '')
+      + (st.enabled && st.chosen === false ? `<div class="setting-row"><span class="row-text"><strong>还没开始同步</strong><small>先在下面选要同步的内容（相册的图片最占流量），选好再点「开始同步」。</small></span>${btn('sync-start', '开始同步', 'chip-button', st.available ? '' : 'disabled')}</div>` : '')
+      + (st.enabled && st.chosen !== false ? `<div class="setting-row"><span class="row-text"><strong data-sync-state>${esc(state)}</strong>${remote ? `<small>${esc(remote)}</small>` : ''}</span>${btn('sync-now', icon('refresh') + '立即同步', 'chip-button', st.busy || !st.available ? 'disabled' : '')}</div>` : '')
       + (st.enabled ? syncPartsFold(st) : '');
   }
   async function clearTavernCopy() {
@@ -525,9 +526,6 @@ export function settingsApp(ctx) {
       + groupTitle('手机')
       + `<div class="group">${toggle('floatingEnabled', '悬浮入口', s.general.floatingEnabled, '在酒馆里显示可以拖动的入口：电脑上是小球，手机上是贴在屏幕边的小方条。点一下展开，再点一次进入手机。')}
           <div class="setting-row"><span class="row-text"><strong>手机分开${help('按角色卡：每张角色卡（群聊是每个群）一部手机：聊天记录、朋友圈、论坛、查手机各管各的，换卡就换手机；联系人只有这张卡的角色、在这张卡剧情里说过话的角色，和在这张卡里手动加的联系人。「我」跟着酒馆给这张卡锁定的人设走。打开之前就有的聊天和动态没有归属，每张卡都看得到。\n\n按聊天：每个酒馆聊天一部手机。同一张卡开新聊天（重开一个轮回）就是一部新手机：聊天记录、拉黑、朋友圈、论坛、查手机和剧情里出场过的人都从头来，正文也不会再提上一个聊天里的拉黑；回到旧聊天，旧的都还在。只标了角色卡的旧内容，仍留在这张卡的第一个手机分区。想查看没有归属的旧记录，可切到「不分开」。\n\n改回不分开，所有东西又会一起显示。')}</strong><small>${space.key ? '现在是' + esc(space.name || '这张角色卡') + (s.chat.partition === 'card' ? ' 的手机' : s.chat.partition === 'chat' ? ' 这个聊天的手机' : '') : '没有打开角色卡'}</small></span><span class="select partition-select">${`<select data-field="partition" aria-label="手机分开">${[['none', '不分开'], ['card', '按角色卡'], ['chat', '按聊天']].map(([k, l]) => `<option value="${k}"${s.chat.partition === k ? ' selected' : ''}>${l}</option>`).join('')}</select>`}</span></div></div>`
-      + groupTitle('图片反推') + `<div class="group pad">${field('tagger 地址', input('taggerUrl', s.tagger?.url || '', 'url', 'placeholder="https://tag.example.com" autocomplete="off" autocapitalize="off" spellcheck="false"'), '你自己的 WD14 tagger 服务（POST /api/tag）。酒馆和它不在同一个域名，tagger 那边要放行酒馆的地址（Access-Control-Allow-Origin），否则浏览器会拦住。在角色编辑页的外貌栏和相册的单张照片里用。')}
-      ${field('识别阈值', input('taggerThreshold', s.tagger?.threshold ?? 0.35, 'number', 'min="0.05" max="0.95" step="0.05" inputmode="decimal"'), '越低识别出的 tag 越多，越高越准但越少。默认 0.35。')}
-      <div class="actions">${btn('tagger-test', '测试连接', 'secondary')}</div></div>`
       + groupTitle('资料')
       + `<div class="group">${syncRows()}
           <button class="list-row" data-action="backup">${rowIco('download')}<span><strong>备份到文件</strong><small>换设备或误删时能找回</small></span>${icon('next')}</button>
@@ -562,7 +560,7 @@ export function settingsApp(ctx) {
       return;
     }
     if (key === 'syncEnabled') {
-      api.saveSync({enabled: el.checked});
+      api.saveSync(el.checked ? {enabled: true, chosen: false} : {enabled: false});
       await render();
       // Off: the copy in the tavern stays unless it is deleted too.
       if (!el.checked && api.syncStatus?.()?.available && await ctx.confirm('也删掉酒馆里的那份吗？', '关掉后小手机不再往酒馆存。酒馆里已经存的聊天记录与记忆、助手会话与记忆、朋友圈、备忘录和相册还在，别的设备打开同步还能读到。点确定会把它们从酒馆删掉；这台设备上的内容不受影响。')) await clearTavernCopy();
@@ -701,6 +699,7 @@ export function settingsApp(ctx) {
       case 'backup': backup = {parts: new Set(Object.keys(api.backupParts()).filter(part => part !== 'keys')), password: '', again: ''}; await render(); break;
       case 'sync-clear': if (await ctx.confirm('删除酒馆里的那份？', '酒馆里存的聊天、相册、音乐、画画的作品这些都会删掉，别的设备再同步时就读不到了。这台设备上的内容不受影响；同步开着的话，之后会重新存一份。')) await clearTavernCopy(); break;
       case 'tagger-test': { try { const r = await api.taggerTest(); ctx.notify(`连上了${r.model ? '：' + r.model : ''}${r.tags ? '，' + r.tags + ' 个 tag' : ''}`); } catch (error) { ctx.notify(error.message, {error: true}); } break; }
+      case 'sync-start': { try { api.saveSync({chosen: true}); ctx.notify('开始同步'); } catch (error) { ctx.notify(error.message, {error: true}); } await render(); break; }
       case 'sync-parts-all': case 'sync-parts-none': {
         const st = api.syncStatus?.(), keys = Object.keys(st?.parts || {});
         try { api.saveSync({skip: el.dataset.action === 'sync-parts-all' ? [] : keys}); } catch (error) { ctx.notify(error.message, {error: true}); }

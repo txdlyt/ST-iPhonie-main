@@ -47,9 +47,10 @@ export const FILES = Object.freeze({
   looks: row => `st-iphonie-t-${plain(row.id)}-${(Number(row.made) || 0).toString(36)}.zip`,
 });
 
-export function defaultSync() { return {enabled: false, skip: []}; }
+export function defaultSync() { return {enabled: false, skip: [], chosen: true}; }
 /** skip: the parts the person chose not to keep in the tavern (the rest are). Unknown names are dropped. */
-export function normalizeSync(value) { return {enabled: value?.enabled === true, skip: [...new Set(Array.isArray(value?.skip) ? value.skip : [])].filter(part => Object.hasOwn(SYNC_PARTS, part))}; }
+/** chosen: false while the switch was just turned on and the person has not yet picked what to keep (nothing is sent until then). */
+export function normalizeSync(value) { return {enabled: value?.enabled === true, chosen: value?.chosen !== false, skip: [...new Set(Array.isArray(value?.skip) ? value.skip : [])].filter(part => Object.hasOwn(SYNC_PARTS, part))}; }
 /** The parts one sync handles: all of them but the ones skipped. */
 export const syncedParts = sync => Object.keys(SYNC_PARTS).filter(part => !(sync?.skip || []).includes(part));
 
