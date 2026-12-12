@@ -274,3 +274,39 @@ export function parsePartsAnswer(text, source) {
   }
   return {appearanceParts: cleanCharParts(appearance), outfitSets: cleanOutfitSets([...sets.values()]), quotes, dropped};
 }
+
+/** A tag compared without case, spaces and underscores (「long hair」 = 「long_hair」). */
+const tagKey = tag => String(tag || '').toLowerCase().replace(/[\s_]+/g, ' ').replace(/^[(\[{]+|[)\]}]+$/g, '').trim();
+/**
+ * 拆分现有外貌 tag: the role's own 外貌 tag pile is only sorted into the parts, nothing is added. The model puts each tag under
+ * the part it belongs to; the code then keeps only tags that are in the pile, and a tag the model did not place goes to 外貌 (appearance),
+ * so the parts hold exactly the tags the person already had.
+ */
+export function sortPartsPrompt(name, tags) {
+  return [
+    `你是出图提示词助手。下面是角色「${name}」已有的外貌 tag。把每一个 tag 归到它所属的部位，只做归类。`,
+    '规则：只能用下面这些 tag，一字不改；不许新增、改写、翻译、合并；每个 tag 只放一个部位；拿不准的 tag 放 A.appearance。',
+    '只输出下面格式的行，没有 tag 的部位整行不写，不要别的话、不要代码块：',
+    ...CHAR_PARTS.map(([key, label, hint]) => `A.${key}：${label}（${hint}）的 tag，逗号分隔`),
+    '', '【外貌 tag】', tags
+  ].join('\n');
+}
+/** The answer to sortPartsPrompt as {appearanceParts, outfitSets: []}: only tags of the pile, every tag of the pile once. */
+export function parseSortedTags(text, tags) {
+  const pile = splitTags(tags), byKey = new Map(pile.map(t => [tagKey(t), t])), used = new Set(), parts = {};
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const m = line.trim().match(/^A\.([a-z_]+)\s*[:：]\s*(.+)$/i);
+    if (!m || !CHAR_KEYS.has(m[1])) continue;
+    for (const tag of splitTags(m[2])) {
+      const key = tagKey(tag), own = byKey.get(key);
+      if (!own || used.has(key)) continue;
+      used.add(key);
+      (parts[m[1]] ||= []).push(own);
+    }
+  }
+  const rest = pile.filter(t => !used.has(tagKey(t)));
+  if (rest.length) parts.appearance = [...(parts.appearance || []), ...rest];
+  const out = {};
+  for (const [key, list] of Object.entries(parts)) out[key] = list.join(', ');
+  return {appearanceParts: cleanCharParts(out), outfitSets: [], sorted: true, unplaced: rest.length};
+}

@@ -22,7 +22,7 @@ import {editTags} from './host-ask.js';
 import {downloadAction} from './download.js';
 import {plainStory, activeChatPreset} from './core/chat.js';
 import {worldInfoFor, loreOptions} from './host-lore.js';
-import {partsPrompt, parsePartsAnswer, cleanCharParts, cleanOutfitSets, hasParts} from './core/look-parts.js';
+import {partsPrompt, parsePartsAnswer, sortPartsPrompt, parseSortedTags, cleanCharParts, cleanOutfitSets, hasParts} from './core/look-parts.js';
 import {voicePlanBody, emptyVoiceBody, voicePlanRequest, combinedRequest, voicedRows, insertVoiced, audioPlanRequest, withAudio, audioSection, insertAudio} from './core/voice-plan.js';
 import {parseBgm} from './core/music.js';
 import {parseSounds} from './core/sounds.js';
@@ -588,7 +588,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       partsTried.add(id);
       partsQueue = partsQueue.then(async () => {
         try {
-          const got = await readParts(name), now = settings().routes.find(x => x.id === route.id);
+          const got = await readParts(name, {tags: route.appearance}), now = settings().routes.find(x => x.id === route.id);
           if (!now) return;
           const mine = now.appearanceParts || {}, parts = {...got.appearanceParts, ...mine};
           const sets = [...(now.outfitSets || []), ...got.outfitSets.filter(g => !(now.outfitSets || []).some(o => String(o.name).toLowerCase() === g.name.toLowerCase()))];
@@ -1017,9 +1017,16 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
    * 拆成部位: the same sources as readLook (card, 世界书, latest chat) put into the 分部位外貌 and 服装档案 of one role
    * (core/look-parts.js). Nothing is saved here; the role page shows the answer and the person decides.
    */
-  async function readParts(name) {
+  async function readParts(name, {tags = ''} = {}) {
     name = String(name || '').trim();
     if (!name) throw Error('先写角色名');
+    // The role already has an 外貌 tag: it is only sorted into the parts (nothing added, nothing lost), not read again from the story.
+    tags = String(tags || '').trim();
+    if (tags) {
+      const sorted = parseSortedTags(await askOnce(context(), sortPartsPrompt(name, tags), 1200), tags);
+      if (!Object.keys(sorted.appearanceParts).length) throw Error('模型没有分出部位，再试一次');
+      return sorted;
+    }
     const src = await lookSources(name);
     if (!src.lines.length && !src.cardText && !src.lore) throw Error('角色卡、世界书和聊天里都没有内容可读');
     const prompt = [partsPrompt(name), '', src.cardText ? `【角色卡】\n${src.cardText}\n` : '', src.lore ? `【世界书】\n${src.lore}\n` : '', src.lines.length ? `【聊天，旧到新】\n${src.lines.join('\n')}` : ''].filter(x => x !== '').join('\n');

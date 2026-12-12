@@ -166,7 +166,7 @@ test('autoParts: a role in a picture block with no parts is read once, empty par
     const message = {name: '小雪', mes: '<game>她笑了。</game>\n<img>\n场景：indoors\n角色：小雪｜1girl, smile\n角色：有部位｜1girl\n</img>', is_user: false, swipe_id: 0};
     const ctx = {chat: [message], characterId: 0, characters: [{description: '黑发少女'}], substituteParams: t => t, getWorldInfoPrompt: async () => ({worldInfoBefore: '小雪：黑发红瞳。', worldInfoAfter: '', anBefore: [], anAfter: [], worldInfoDepth: [], worldInfoExamples: []})};
     let reads = 0; const saved = [], notes = [];
-    const backend = {generateText: async () => { reads++; return 'A.hair：black_hair 〔原文：「黑发」〕\nA.face：red_eyes 〔原文：「红瞳」〕'; }, drawReady: () => true, subscribe: () => () => {}, here: () => ({}), cardKey: () => 'card', saveKey: () => 'card',
+    const backend = {generateText: async () => { reads++; return 'A.hair：black hair'; }, drawReady: () => true, subscribe: () => () => {}, here: () => ({}), cardKey: () => 'card', saveKey: () => 'card',
       saveRoute: r => { saved.push(r); Object.assign(s.routes.find(x => x.id === r.id), r); return r; }};
     const host = createPictureHost({context: () => ctx, settings: () => s, backend, marker: {}, scheduleRender: () => {}, openDraw: () => {}, notice: t => notes.push(t)});
     try { await host.drawMessage(0); } catch { /* drawing itself is not under test */ }
@@ -180,7 +180,7 @@ test('autoParts: a role in a picture block with no parts is read once, empty par
   const on = await run(true);
   assert.equal(on.reads, 1, 'only 小雪, and only once');
   const xue = on.s.routes.find(r => r.id === 'r1');
-  assert.deepEqual(xue.appearanceParts, {hair: 'black_hair', face: 'red_eyes'});
+  assert.deepEqual(xue.appearanceParts, {hair: 'black hair'});
   assert.equal(xue.partsRead, true);
   assert.deepEqual(on.s.routes.find(r => r.id === 'r2').appearanceParts, {hair: 'x'});
 });
@@ -209,4 +209,17 @@ test('保存到酒馆: a skipped part is not read, not written, and stays in the
   assert.deepEqual(Object.keys(JSON.parse(disk.get(MANIFEST)).parts), ['notes']);
   assert.deepEqual(result.pushed, ['notes']);
   assert.ok(SYNC_PARTS.chats);
+});
+
+test('拆分现有外貌 tag: only the role\'s own tags are sorted, none added, none lost', async () => {
+  const {parseSortedTags, sortPartsPrompt} = await import('../core/look-parts.js');
+  const tags = '1girl, silver hair, long_hair, purple eyes, mole under eye, (small breasts:1.1), thighhighs';
+  assert.ok(sortPartsPrompt('小雪', tags).includes(tags));
+  const got = parseSortedTags('A.hair：long hair, silver_hair, braid\nA.face：purple eyes, mole under eye\nA.breasts：(small breasts:1.1)\nA.bogus：thighhighs\nA.legs：long hair', tags);
+  assert.equal(got.appearanceParts.hair, 'long_hair, silver hair');
+  assert.equal(got.appearanceParts.face, 'purple eyes, mole under eye');
+  assert.ok(!JSON.stringify(got).includes('braid'));
+  const all = Object.values(got.appearanceParts).join(', ').split(', ').sort();
+  assert.deepEqual(all, tags.split(', ').sort(), 'exactly the original tags');
+  assert.equal(got.appearanceParts.appearance, '1girl, thighhighs');
 });

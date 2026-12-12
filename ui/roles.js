@@ -727,7 +727,8 @@ export function rolesApp(ctx) {
     const name = String(current?.name || '').trim();
     if (!name) { ctx.notify('先写角色名', {error: true}); return; }
     button.disabled = true;
-    ctx.notify('正在读世界书和聊天，要等一会儿……');
+    const tags = String(current?.appearance || '').trim();
+    ctx.notify(tags ? '正在把现有外貌 tag 分进部位……' : '正在读世界书和聊天，要等一会儿……');
     let got;
     try { got = await api.readLook(name); } catch (error) { ctx.notify(error.message, {error: true}); return; } finally { button.disabled = false; }
     const d = ctx.dialog('从世界书/正文读取', `<p class="hint">读出来的内容，先看一眼再决定写不写。</p>${field('外貌 tag', `<div class="code readonly">${esc(got.appearance || '（没读出来）')}</div>`)}${field('外貌 自然语言', `<div class="code readonly">${esc(got.appearanceNl || '（没读出来）')}</div>`)}${api.outfitSave ? field('这个聊天里现在穿的', `<div class="code readonly">${esc(got.outfit || '（没读出来）')}</div>`) : ''}<div class="actions">${btn('look-chat-all', '全部写入', 'primary')}${btn('look-chat-look', '只写外貌', 'secondary')}${api.outfitSave ? btn('look-chat-outfit', '只写服装', 'secondary') : ''}</div>`);
@@ -747,8 +748,8 @@ export function rolesApp(ctx) {
     button.disabled = true;
     ctx.notify('正在读世界书和聊天，要等一会儿……');
     let got;
-    try { got = await api.readParts(name); } catch (error) { ctx.notify(error.message, {error: true}); return; } finally { button.disabled = false; }
-    const d = ctx.dialog('拆成部位', `<p class="hint">读出来的部位，先看一眼再决定写不写。同名的部位和服装会被换掉，别的不动。</p><div class="code readonly">${partsPreview(got, esc)}</div><div class="actions">${btn('parts-chat-apply', '写进表单', 'primary')}</div>`);
+    try { got = await api.readParts(name, {tags}); } catch (error) { ctx.notify(error.message, {error: true}); return; } finally { button.disabled = false; }
+    const d = ctx.dialog('拆成部位', `<p class="hint">${tags ? '只是把你现有的外貌 tag 分进部位，没有新增也没有丢；拿不准的放在「外貌」。' : '读出来的部位，先看一眼再决定写不写。'}同名的部位和服装会被换掉，别的不动。</p><div class="code readonly">${partsPreview(got, esc)}</div><div class="actions">${btn('parts-chat-apply', '写进表单', 'primary')}</div>`);
     d.body.addEventListener('click', e => {
       if (!e.target.closest('[data-action="parts-chat-apply"]')) return;
       applyParts(current, got);

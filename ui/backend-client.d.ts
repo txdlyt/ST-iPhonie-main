@@ -1477,7 +1477,7 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     outfitsList?(): OutfitRow[];
     outfitSave?(name: string, outfit: string): OutfitRow[];
     readLook?(name: string): Promise<{appearance: string; outfit: string}>;
-    readParts?(name: string): Promise<{appearanceParts: Record<string, string>; outfitSets: {id: string; name: string; parts: Record<string, string>}[]}>;
+    readParts?(name: string, options?: {tags?: string}): Promise<{appearanceParts: Record<string, string>; outfitSets: {id: string; name: string; parts: Record<string, string>}[]}>;
     outfitDelete?(name: string): OutfitRow[];
     outfitsClear?(): OutfitRow[];
     /** Restore missing plain text with a delivery receipt from the latest tagged reply in this chat. */
