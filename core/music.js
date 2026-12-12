@@ -378,3 +378,15 @@ export function lyricOwner(name, songs) {
   const titled = songs.filter(s => loose(s.title) === loose(want.title));
   return titled.length === 1 ? titled[0] : null;
 }
+
+/**
+ * A playlist the person pasted instead of a search word: a NetEase link (music.163.com/playlist?id=…, y.music.163.com/m/playlist?id=…,
+ * …/playlist/123) or 「歌单 123」. {id} when the number is in it; {short: true} for a 163cn.tv share link, which only the NetEase server can open
+ * (a page cannot follow it); null for anything else.
+ */
+export function playlistLink(text) {
+  const t = String(text || '').trim();
+  const num = /playlist[^\s#]*?[?&]id=(\d{3,})/i.exec(t) || /playlist\/(\d{3,})/i.exec(t) || /^(?:歌单|playlist)\s*[:：]?\s*(\d{5,})$/i.exec(t);
+  if (num) return {id: num[1]};
+  return /https?:\/\/(?:163cn\.tv|y\.music\.163\.com\/m\/\w+\/)/i.test(t) && !/id=\d/.test(t) ? {short: true} : null;
+}

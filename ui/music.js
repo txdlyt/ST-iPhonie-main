@@ -11,7 +11,7 @@ import {icon} from './icons.js';
 import {lockSliders} from './slider-lock.js';
 import {morph, morphPoints} from './carry.js';
 import {writePanel} from './music-write.js';
-import {BGM_MODES, BGM_MODE_NAMES, DEFAULT_BGM_RULE, SELF_HOSTED, PLAY_MODES, PLAY_MODE_NAMES, GROUP_KINDS, MUSIC_LIMITS, normalizeSource, bestMatch} from '../core/music.js';
+import {BGM_MODES, BGM_MODE_NAMES, DEFAULT_BGM_RULE, SELF_HOSTED, PLAY_MODES, PLAY_MODE_NAMES, GROUP_KINDS, MUSIC_LIMITS, normalizeSource, bestMatch, playlistLink} from '../core/music.js';
 import {sortPicked, lots, readPicked, lrcText} from '../core/music-files.js';
 import {isGoMusic, GO_PLATFORMS, GO_LOGINS, goLoginMethods, GO_QR_NAMES, GO_ACCOUNT_LISTS} from '../core/go-music.js';
 import {qrMatrix, qrSvg} from '../core/qr.js';
@@ -584,6 +584,16 @@ export function musicApp(ctx) {
     const mine = ++searchTicket, wantedKind = kind;
     if (!next) { query = v.root.querySelector('[data-music-query]')?.value.trim() || ''; page = 0; results = []; groups = []; more = false; searchNote = ''; }
     searchErrors = [];
+    // A pasted playlist link opens that playlist (the 163cn.tv share link cannot be followed from a page: its long link or the number is needed).
+    const link = !next && playlistLink(query);
+    if (link?.short) { searching = false; searchNote = ''; searchErrors = [{source: '歌单链接', message: '这是网易云的分享短链接，网页打不开它。在浏览器里打开这个链接，复制地址栏里变长的那个地址（music.163.com/playlist?id=数字…）再粘贴；或者直接写「歌单 数字」。'}]; render(); return; }
+    if (link?.id) {
+      const src = state().sources.find(x => x.enabled && !isGoMusic(x) && x.playlistSongs);
+      if (!src) { searching = false; searchErrors = [{source: '歌单链接', message: '音源里没填「歌单里的歌的地址」。在设置 → 音源 →「搜专辑、歌手和歌单」里填上，或者重新用「网易云音乐 API」那个模板。'}]; render(); return; }
+      searching = false;
+      group = {g: {source: src.id, kind: 'playlist', id: link.id, name: '歌单 ' + link.id, artist: '', count: 0, sourceName: src.name}, songs: [], page: 0, more: false, loading: false, error: ''};
+      mode = 'group'; loadGroup(); return;
+    }
     if (!query) { searching = false; render(); return; }
     searching = true; render();
     try {

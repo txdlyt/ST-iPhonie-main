@@ -285,3 +285,14 @@ test('拆成部位: the 固定着装 goes into a 原设 outfit set, details need
   assert.equal(got.dropped, 1);
   assert.equal(got.quotes['O.原设.headwear'], '兔子发卡');
 });
+
+test('playlistLink: a pasted NetEase playlist link gives its id', async () => {
+  const {playlistLink} = await import('../core/music.js');
+  assert.deepEqual(playlistLink('https://music.163.com/playlist?app_version=9.6.21&creatorId=453095538&dlt=0846&id=689622847&userid=453095538'), {id: '689622847'});
+  assert.deepEqual(playlistLink('https://y.music.163.com/m/playlist?id=689622847&creatorId=1'), {id: '689622847'});
+  assert.deepEqual(playlistLink('https://music.163.com/#/playlist/689622847'), {id: '689622847'});
+  assert.deepEqual(playlistLink('歌单 689622847'), {id: '689622847'});
+  assert.deepEqual(playlistLink('分享歌单: 棠花绘雪喜欢的音乐 https://163cn.tv/bm6UBRW3 (@网易云音乐)'), {short: true});
+  assert.equal(playlistLink('我怕会想你'), null);
+  assert.equal(playlistLink('123456'), null);
+});
