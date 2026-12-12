@@ -285,31 +285,41 @@ const tagKey = tag => String(tag || '').toLowerCase().replace(/[\s_]+/g, ' ').re
  * the part it belongs to; the code then keeps only tags that are in the pile, and a tag the model did not place goes to 外貌 (appearance),
  * so the parts hold exactly the tags the person already had.
  */
-export function sortPartsPrompt(name, tags) {
+export function sortPartsPrompt(name, tags, withSource = false) {
   return [
-    `你是出图提示词助手。下面是角色「${name}」已有的外貌 tag。把每一个 tag 归到它所属的部位，只做归类。`,
-    '规则：只能用下面这些 tag，一字不改；不许新增、改写、翻译、合并；每个 tag 只放一个部位；拿不准的 tag 放 A.appearance。',
-    '只输出下面格式的行，没有 tag 的部位整行不写，不要别的话、不要代码块：',
+    `你是出图提示词助手。下面是角色「${name}」已有的外貌 tag${withSource ? '，和角色卡、世界书、聊天资料' : ''}。把它们分进部位，目标是尽量还原这个角色的细节。`,
+    '规则：已有的每个 tag 都要保留、一字不改，只放进它所属的部位；整个人的特征（年龄、身高、体型、肤色、发型发色、瞳色）放 A.appearance、A.hair、A.face 这些对应的部位，不要放进腿、手、脚这类局部部位；拿不准的放 A.appearance。',
+    ...(withSource ? ['另外：资料里明确写了、而已有 tag 里没有的细节（某个部位的特征），可以用英文 tag 新增到对应部位；有新增的那一行末尾必须附 〔原文：「从资料里一字不改抄下来的一小段」〕。抄不出原文的新增不要写，不推断、不补充、不改颜色。'] : ['不许新增、改写、翻译、合并；每个 tag 只放一个部位。']),
+    '只输出下面格式的行，没有内容的部位整行不写，不要别的话、不要代码块：',
     ...CHAR_PARTS.map(([key, label, hint]) => `A.${key}：${label}（${hint}）的 tag，逗号分隔`),
-    '', '【外貌 tag】', tags
+    '', '【已有外貌 tag】', tags
   ].join('\n');
 }
-/** The answer to sortPartsPrompt as {appearanceParts, outfitSets: []}: only tags of the pile, every tag of the pile once. */
-export function parseSortedTags(text, tags) {
-  const pile = splitTags(tags), byKey = new Map(pile.map(t => [tagKey(t), t])), used = new Set(), parts = {};
+/**
+ * The answer to sortPartsPrompt as {appearanceParts, outfitSets: [], added, quotes}: every tag of the pile once; a tag that is not in the
+ * pile is kept only when `source` is given and the line's 〔原文：「…」〕 is found in it (added: {part: [tags]}).
+ */
+export function parseSortedTags(text, tags, source) {
+  const pile = splitTags(tags), byKey = new Map(pile.map(t => [tagKey(t), t])), used = new Set(), parts = {}, added = {}, quotes = {};
+  const hay = source === undefined ? null : flat(source);
+  let dropped = 0;
   for (const line of String(text || '').split(/\r?\n/)) {
     const m = line.trim().match(/^A\.([a-z_]+)\s*[:：]\s*(.+)$/i);
     if (!m || !CHAR_KEYS.has(m[1])) continue;
-    for (const tag of splitTags(m[2])) {
+    let value = m[2], quote = '';
+    const q = value.match(/\s*〔\s*原文\s*[:：]\s*[「"]?([\s\S]*?)[」"]?\s*〕\s*$/);
+    if (q) { quote = q[1].trim(); value = value.slice(0, q.index); }
+    const backed = hay !== null && flat(quote).length >= 2 && hay.includes(flat(quote));
+    for (const tag of splitTags(value)) {
       const key = tagKey(tag), own = byKey.get(key);
-      if (!own || used.has(key)) continue;
-      used.add(key);
-      (parts[m[1]] ||= []).push(own);
+      if (own) { if (used.has(key)) continue; used.add(key); (parts[m[1]] ||= []).push(own); }
+      else if (backed && !Object.values(parts).some(l => l.some(x => tagKey(x) === key))) { (parts[m[1]] ||= []).push(tag); (added[m[1]] ||= []).push(tag); quotes[`A.${m[1]}`] = quote; }
+      else dropped++;
     }
   }
   const rest = pile.filter(t => !used.has(tagKey(t)));
   if (rest.length) parts.appearance = [...(parts.appearance || []), ...rest];
   const out = {};
   for (const [key, list] of Object.entries(parts)) out[key] = list.join(', ');
-  return {appearanceParts: cleanCharParts(out), outfitSets: [], sorted: true, unplaced: rest.length};
+  return {appearanceParts: cleanCharParts(out), outfitSets: [], sorted: true, unplaced: rest.length, added, quotes, dropped};
 }

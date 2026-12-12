@@ -256,3 +256,17 @@ test('读取: the 原设 clothes (nude included) come back as 固定着装', asy
   assert.equal(got.outfitFixed, 'bunny_hair_ornament, nude');
   assert.ok(seen.includes('固定着装：') && seen.includes('兔子发卡'));
 });
+
+test('拆成部位（有外貌 tag）: the pile is kept whole, details with a found quote are added, the rest dropped', async () => {
+  const {parseSortedTags} = await import('../core/look-parts.js');
+  const tags = '1girl, fair_skin, small breasts';
+  const source = '她的左手腕戴着条纹内裤折成的环。纤细的小腿，赤脚。';
+  const answer = 'A.appearance：1girl, fair_skin\nA.breasts：small breasts\nA.legs：slender_legs 〔原文：「纤细的小腿」〕\nA.hands：glowing_hands 〔原文：「发光的手」〕\nA.feet：barefoot';
+  const got = parseSortedTags(answer, tags, source);
+  assert.equal(got.appearanceParts.legs, 'slender_legs');
+  assert.deepEqual(got.added, {legs: ['slender_legs']});
+  assert.ok(!JSON.stringify(got.appearanceParts).includes('glowing') && !JSON.stringify(got.appearanceParts).includes('barefoot'));
+  assert.equal(got.dropped, 2);
+  const kept = Object.values(got.appearanceParts).join(', ');
+  for (const t of tags.split(', ')) assert.ok(kept.includes(t), t);
+});

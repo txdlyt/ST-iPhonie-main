@@ -1019,10 +1019,13 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   async function readParts(name, {tags = ''} = {}) {
     name = String(name || '').trim();
     if (!name) throw Error('先写角色名');
-    // The role already has an 外貌 tag: it is only sorted into the parts (nothing added, nothing lost), not read again from the story.
+    // The role already has an 外貌 tag: it is kept whole and sorted into the parts; details the card/世界书/chat state and the tag lacks
+    // are added per part, each with its source quote (one without a found quote is dropped).
     tags = String(tags || '').trim();
     if (tags) {
-      const sorted = parseSortedTags(await askOnce(context(), sortPartsPrompt(name, tags), 1500), tags);
+      const s = await lookSources(name), source = [s.cardText, s.lore, ...s.lines].join('\n');
+      const prompt = [sortPartsPrompt(name, tags, true), '', s.cardText ? `【角色卡】\n${s.cardText}\n` : '', s.lore ? `【世界书】\n${s.lore}\n` : '', s.lines.length ? `【聊天，旧到新】\n${s.lines.join('\n')}` : ''].filter(x => x !== '').join('\n');
+      const sorted = parseSortedTags(await askOnce(context(), prompt, 2500), tags, source);
       if (!Object.keys(sorted.appearanceParts).length) throw Error('模型没有分出部位，再试一次');
       return sorted;
     }

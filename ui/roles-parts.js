@@ -10,7 +10,7 @@ export function partsDetails(r, {esc, btn, icon, canRead = false}) {
   return `<details data-group="role-parts"><summary>分部位外貌与服装档案<small class="fold-note">${have || sets.length ? `${have} 个部位${sets.length ? ` · ${sets.length} 套服装` : ''}` : '没写（可选）'}</small></summary><div class="fold-body">
       <p class="help-copy">可选。写了部位，出图规划就会用宏（如 ${esc(sample)}）按画面范围和身体露出程度挑要的部位，不用整段外貌；没写部位的角色照旧用上面的外貌 tag。</p>
       <p class="help-copy">每个部位写法：<code>通用 tag|[状态]tag|[状态]tag</code>。通用 tag 总会带上；状态层只在宏指定该状态时才带。外貌状态：${CHAR_STATES.join('、')}；服装状态：${OUTFIT_STATES.join('、')}。外貌构图：${Object.keys(CHAR_MACROS).join('、')}。</p>
-      ${canRead ? `<div class="actions">${btn('role-parts-read', icon('chat') + '拆成部位', 'secondary')}</div><p class="help-copy">有外貌 tag：只把现有的 tag 分进部位，不新增。没有外貌 tag：读世界书和聊天。</p>` : ''}
+      ${canRead ? `<div class="actions">${btn('role-parts-read', icon('chat') + '拆成部位', 'secondary')}</div><p class="help-copy">有外貌 tag：现有的 tag 全部保留并分进部位，再补上资料里写了的细节（带原文出处）。没有外貌 tag：读世界书和聊天。</p>` : ''}
       <h4 class="group-title">外貌部位</h4>
       ${CHAR_PARTS.map(p => partBox('a:' + p[0], p, r.appearanceParts?.[p[0]])).join('')}
       <h4 class="group-title">服装档案（专属这个角色，名字里的 - 会换成 _）</h4>
@@ -43,7 +43,7 @@ export function removeOutfitSet(role, index) {
 const quoteOf = (got, id, esc) => got.quotes?.[id] ? `<div class="muted">原文：${esc(got.quotes[id])}</div>` : '';
 export function partsPreview(got, esc) {
   const rows = [];
-  for (const [key, text] of Object.entries(got.appearanceParts || {})) rows.push(`<div><b>${esc(CHAR_PARTS.find(p => p[0] === key)?.[1] || key)}</b>　${esc(text)}${quoteOf(got, 'A.' + key, esc)}</div>`);
+  for (const [key, text] of Object.entries(got.appearanceParts || {})) rows.push(`<div><b>${esc(CHAR_PARTS.find(p => p[0] === key)?.[1] || key)}</b>　${esc(text)}${got.added?.[key]?.length ? `<div class="muted">新增：${esc(got.added[key].join(', '))}</div>` : ''}${quoteOf(got, 'A.' + key, esc)}</div>`);
   for (const set of got.outfitSets || []) for (const [key, text] of Object.entries(set.parts)) rows.push(`<div><b>${esc(set.name)} · ${esc(OUTFIT_PARTS.find(p => p[0] === key)?.[1] || key)}</b>　${esc(text)}${quoteOf(got, 'O.' + set.name + '.' + key, esc)}</div>`);
   if (got.dropped) rows.push(`<div class="muted">有 ${got.dropped} 项在原文里找不到出处，已丢掉。</div>`);
   return rows.join('') || '（没读出来）';
