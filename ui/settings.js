@@ -515,6 +515,7 @@ export function settingsApp(ctx) {
         </div>
         <div class="group">${toggle('voiceIsland', '台词小窗', s.general.voiceIsland === true, '在酒馆页面上浮一个小窗，列出最新一条回复里的台词，点哪句念哪句（再点暂停），「整条」从头念到尾。正文里的声波点不到时（比如手机上在看视觉小说，立绘盖住了正文）、或者想按自己的节奏一句句听时打开。可以拖到不挡视线的地方；✕ 收起到下一条回复。')}
           ${toggle('trafficIsland', '流量小浮层', s.general.trafficIsland !== false, '在酒馆页面顶部浮一个小药丸，实时显示插件自己的下载/上传速度；点一下展开，看今天、近 7 天、累计和各类用了多少。可以拖到不挡视线的地方。\n\n关掉只是不显示，统计照常记。只数插件自己的请求（模型、语音、生图、音乐、网页，以及正文图片和插件文件）；命中缓存的算 0；跨域且浏览器不给大小的请求记为「大小未知」。')}
+          ${toggle('keepAlive', '后台保活', s.general.keepAlive === true, '切到别的 App 时，让酒馆页面尽量不被系统杀掉：在页面里循环播一段听不见的声音。要点过一次页面才会开始；锁屏界面可能出现「ST-iPhonie 后台保活」的播放条，更耗电。这是网页能做的办法，不能保证一定不被杀。')}
 </div>
         <details data-group="voice-more"><summary>更多<small class="fold-note">输出标签、按钮、声波、音量</small></summary><div class="fold-body">
           ${toggle('shortTags', '使用小手机短标签', s.general.shortTags === true, '新输出使用 i-img、i-tts 和 iphonie。关闭可沿用 img、tts 和 phone。已有楼层始终兼容，自定义格式按预设输出。')}
@@ -567,7 +568,7 @@ export function settingsApp(ctx) {
       return;
     }
     // (正文语音's and 正文出图's switches are in their sheets.)
-    if (['shortTags', 'hideStoryWaves', 'storyTools', 'voiceIsland', 'trafficIsland', 'floatingEnabled', 'waveformEnabled', 'cacheEnabled', 'wallpaperMotion'].includes(key)) api.updateGeneral({[key]: el.checked});
+    if (['shortTags', 'hideStoryWaves', 'storyTools', 'voiceIsland', 'trafficIsland', 'keepAlive', 'floatingEnabled', 'waveformEnabled', 'cacheEnabled', 'wallpaperMotion'].includes(key)) api.updateGeneral({[key]: el.checked});
     else if (key === 'taggerUrl' || key === 'taggerThreshold') {
       try { api.saveTagger(key === 'taggerUrl' ? {url: el.value} : {threshold: Number(el.value)}); ctx.notify('已保存'); await render(); }
       catch (error) { ctx.notify(error.message, {error: true}); }

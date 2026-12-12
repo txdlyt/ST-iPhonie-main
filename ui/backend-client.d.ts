@@ -156,6 +156,7 @@ export interface GeneralSettings {
     voiceIsland?: boolean;
     /** 流量小浮层: speed and totals of the plugin's own traffic in a pill on the tavern page (on by default). */
     trafficIsland?: boolean;
+    keepAlive?: boolean;
     voiceMode?: 'inline' | 'separate' | 'manual';
 }
 export interface Injection {
