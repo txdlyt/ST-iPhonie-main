@@ -261,6 +261,15 @@ export function settingsApp(ctx) {
   const partRow = (key, label, detail, on) => `<div class="setting-row"><span class="row-text"><strong>${esc(label)}</strong><small>${esc(detail)}</small></span><input class="switch" type="checkbox" data-part="${key}" aria-label="${esc(label)}" ${on ? 'checked' : ''}></div>`;
   const restored = done => [done.keys && `${done.keys} 个密钥`, done.settings && '设置和预设', done.vnFiles && `${done.vnFiles} 个立绘和模型文件`, done.forum && `${done.forum} 项论坛内容`, done.peek && `${done.peek} 部查手机`, done.music && `${done.music} 项音乐`, done.sounds && `${done.sounds} 个声音`, done.paint && `${done.paint} 幅画`, done.ledger && '账本', done.wardrobe && `${done.wardrobe} 项衣柜`, done.theater && `${done.theater} 段小剧场`, done.looks && `${done.looks} 个主题`, done.games && `${done.games} 个大游戏存档`, done.chats && `${done.chats} 段聊天`, done.memories && `${done.memories} 份聊天记忆`, done.assistant && `${done.assistant} 段助手会话`, done.moments && `${done.moments} 条朋友圈`, done.notes && `${done.notes} 条备忘录`, done.photos && `${done.photos} 张照片`, done.favorites && `${done.favorites} 段收藏`, done.vibes && `${done.vibes} 个 Vibe`, done.books && `${done.books} 本绘本`].filter(Boolean).join('、');
 
+  /** 同步哪些内容: one switch for each kind of data; a switched-off kind is left alone in the tavern and on this device. */
+  function syncPartsFold(st) {
+    const all = Object.entries(st.parts || {}), skip = new Set(st.skip || []), on = all.filter(([k]) => !skip.has(k)).length;
+    return `<details data-group="sync-parts"><summary>同步哪些内容<small class="fold-note">${on === all.length ? '全部' : `${on} / ${all.length} 项`}</small></summary><div class="fold-body">`
+      + `<p class="help-copy">关掉的内容不再往酒馆存、也不从酒馆取，这台设备上和酒馆里已有的都保持原样；以后重新打开，会和酒馆里的合并。</p>`
+      + `<div class="actions">${btn('sync-parts-all', '全部打开', 'text-button')}${btn('sync-parts-none', '全部关掉', 'text-button')}</div>`
+      + all.map(([key, label]) => `<div class="setting-row"><span class="row-text"><strong>${esc(label)}</strong></span><input class="switch" type="checkbox" data-sync-part="${esc(key)}" aria-label="${esc(label)}" ${skip.has(key) ? '' : 'checked'}></div>`).join('')
+      + `</div></details>`;
+  }
   /** 保存到酒馆: the switch, and when it is on, when it last synced and what the tavern holds. */
   function syncRows() {
     const st = api.syncStatus?.();
@@ -272,7 +281,8 @@ export function settingsApp(ctx) {
       : st.lastAt ? '上次同步 ' + time(st.lastAt) + (st.lastResult?.skipped?.length ? `（有 ${st.lastResult.skipped.length} 张图这台设备读不出来，没有存到酒馆）` : '') : st.pending ? '有改动，马上同步' : '还没同步过';
     const remote = st.remote?.savedAt ? `酒馆里的是${st.remote.deviceName ? ' ' + st.remote.deviceName + ' ' : ''}在 ${time(st.remote.savedAt)} 存的` : '';
     return toggle('syncEnabled', '保存到酒馆', st.enabled, '聊天和记忆、助手、朋友圈、论坛、查手机、备忘录、相册、绘本、Vibe、收藏的语音、音乐、音效、画画的作品、账本、衣柜、小剧场、我的主题和大游戏存档存进酒馆里你账号的文件夹（data/你的用户名/user/files）。换一台设备、换个浏览器打开酒馆，小手机里的东西都还在；清了浏览器数据也不会丢。有改动几秒后自动保存，打开小手机时自动读取别的设备的新内容。两台设备都改了同一段聊天或同一条朋友圈时，会合并成一份（消息和评论都保留）；只有一边改过就直接用那一边的。助手已发送的附件随会话保存，生成的图片保存在相册。密钥不会存进去；语音缓存、收藏的语音和向量检索缓存也不存，需要时重新生成。\n\n想删掉酒馆里存的那份：存储空间 → 酒馆里存的那份。')
-      + (st.enabled ? `<div class="setting-row"><span class="row-text"><strong data-sync-state>${esc(state)}</strong>${remote ? `<small>${esc(remote)}</small>` : ''}</span>${btn('sync-now', icon('refresh') + '立即同步', 'chip-button', st.busy || !st.available ? 'disabled' : '')}</div>` : '');
+      + (st.enabled ? `<div class="setting-row"><span class="row-text"><strong data-sync-state>${esc(state)}</strong>${remote ? `<small>${esc(remote)}</small>` : ''}</span>${btn('sync-now', icon('refresh') + '立即同步', 'chip-button', st.busy || !st.available ? 'disabled' : '')}</div>` : '')
+      + (st.enabled ? syncPartsFold(st) : '');
   }
   async function clearTavernCopy() {
     try { const n = await api.clearSyncFiles(); ctx.notify(n ? '酒馆里的那份已删除' : '酒馆里没有存过'); } catch (error) { ctx.notify(error.message, {error: true}); }
@@ -578,6 +588,14 @@ export function settingsApp(ctx) {
     const go = v.root.querySelector('[data-action=make-backup]');
     if (go) go.disabled = !canBackup();
   });
+  v.on('change', '[data-sync-part]', async el => {
+    const st = api.syncStatus?.(), skip = new Set(st?.skip || []);
+    if (el.checked) skip.delete(el.dataset.syncPart); else skip.add(el.dataset.syncPart);
+    try { api.saveSync({skip: [...skip]}); } catch (error) { ctx.notify(error.message, {error: true}); }
+    const open = v.root.querySelector('details[data-group="sync-parts"]')?.open;
+    await render();
+    const box = v.root.querySelector('details[data-group="sync-parts"]'); if (box && open) box.open = true;
+  });
   v.on('change', '[data-part]', async el => {
     const parts = backup?.parts || restore?.parts;
     if (!parts) return;
@@ -683,6 +701,12 @@ export function settingsApp(ctx) {
       case 'backup': backup = {parts: new Set(Object.keys(api.backupParts()).filter(part => part !== 'keys')), password: '', again: ''}; await render(); break;
       case 'sync-clear': if (await ctx.confirm('删除酒馆里的那份？', '酒馆里存的聊天、相册、音乐、画画的作品这些都会删掉，别的设备再同步时就读不到了。这台设备上的内容不受影响；同步开着的话，之后会重新存一份。')) await clearTavernCopy(); break;
       case 'tagger-test': { try { const r = await api.taggerTest(); ctx.notify(`连上了${r.model ? '：' + r.model : ''}${r.tags ? '，' + r.tags + ' 个 tag' : ''}`); } catch (error) { ctx.notify(error.message, {error: true}); } break; }
+      case 'sync-parts-all': case 'sync-parts-none': {
+        const st = api.syncStatus?.(), keys = Object.keys(st?.parts || {});
+        try { api.saveSync({skip: el.dataset.action === 'sync-parts-all' ? [] : keys}); } catch (error) { ctx.notify(error.message, {error: true}); }
+        await render(); const box = v.root.querySelector('details[data-group="sync-parts"]'); if (box) box.open = true;
+        break;
+      }
       case 'sync-now': { const st = await api.syncNow(); const r = st.lastResult || {}; ctx.notify(r.skipped?.length ? `同步好了，但有 ${r.skipped.length} 张图这台设备读不出来，没有存到酒馆` : r.pulled?.length || r.merged?.length ? '已读取别的设备的新内容' + (r.pushed?.length ? '，也保存了这里的改动' : '') : r.pushed?.length ? '已保存到酒馆' : '已经是最新的了'); await render(); break; }
       case 'make-backup':
         await v.busy(el, async () => {

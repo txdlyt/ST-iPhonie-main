@@ -21,7 +21,7 @@ import { normalizeText, activeText, customRequest, tavernProfileRequest, listMod
 import { normalizeEmbed, embedReady, embedTexts, rememberEmbeddingModels } from './embed.js';
 import { bookId, emptyBook, cleanBook, removeNode, pruneBook } from './memory.js';
 import { normalizeMemoryBooks, normalizeAssistantThreads } from './data-transfer.js';
-import { normalizeSync, runSync, removeSync, joinGone, SYNC_PARTS, photoFile, partFile } from './sync.js';
+import { normalizeSync, syncedParts, runSync, removeSync, joinGone, SYNC_PARTS, photoFile, partFile } from './sync.js';
 import { normalizePool } from './auto-voice.js';
 import { normalizeSounds, soundRow, readPack, missingKey, soundName, packRows, parseLinkLines, PACK_FORMAT, SOUND_LIMITS, SOUND_KINDS, normalizeSfx, SFX_MODELS, SFX_FORMATS, SFX_LIMITS } from './sounds.js';
 import { normalizeHost, uploadImage, testHost, hostReady, hostLinks } from './image-host.js';
@@ -1275,7 +1275,7 @@ export class TTSBackend {
     }
     syncStatus() {
         const { running, ...state } = this.syncState;
-        return clone({ enabled: this.settings.sync.enabled, available: !!this.syncFiles, parts: SYNC_PARTS, ...state, memoryAt: this.#syncMemory().savedAt || 0 });
+        return clone({ enabled: this.settings.sync.enabled, skip: this.settings.sync.skip || [], available: !!this.syncFiles, parts: SYNC_PARTS, ...state, memoryAt: this.#syncMemory().savedAt || 0 });
     }
     saveSync(patch) {
         const next = this.getState();
@@ -1358,7 +1358,7 @@ export class TTSBackend {
                 const result = await runSync({ stores, files, memory: this.#syncMemory(), readGone: () => this.#syncMemory().gone, readRestores: () => this.#syncMemory().restores,
                     onRevived: (revived, gone, observedRevived) => { const current = this.#syncMemory(); this.#syncMemory({...current, revived: joinGone([current.revived, revived]), gone: joinGone([current.gone, gone]), observedRevived}); },
                     onPartApplied: (part, versions) => { const current = this.#syncMemory(); this.#syncMemory({...current, revived: joinGone([current.revived, {[part]: versions}])}); },
-                    device: this.#device(), deviceName: deviceName || this.syncDeviceName || '' });
+                    device: this.#device(), deviceName: deviceName || this.syncDeviceName || '', parts: syncedParts(this.settings.sync) });
                 // Deletions made while it ran are kept too.
                 this.#syncMemory({ ...result.memory, gone: joinGone([result.memory.gone, this.#syncMemory().gone]), revived: joinGone([result.memory.revived, this.#syncMemory().revived]) });
                 stage = '同步完成后刷新';

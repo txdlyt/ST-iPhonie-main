@@ -180,3 +180,28 @@ test('autoParts: a role in a picture block with no parts is read once, empty par
   assert.equal(xue.partsRead, true);
   assert.deepEqual(on.s.routes.find(r => r.id === 'r2').appearanceParts, {hair: 'x'});
 });
+
+test('保存到酒馆: the person can choose which parts are kept', async () => {
+  const {normalizeSync, defaultSync, syncedParts, SYNC_PARTS} = await import('../core/sync.js');
+  assert.deepEqual(defaultSync(), {enabled: false, skip: []});
+  assert.deepEqual(normalizeSync({enabled: true}), {enabled: true, skip: []});
+  assert.deepEqual(normalizeSync({enabled: true, skip: ['chats', 'chats', 'nonsense', 'paint']}).skip, ['chats', 'paint']);
+  assert.deepEqual(normalizeSync(undefined), {enabled: false, skip: []});
+  assert.equal(syncedParts({skip: []}).length, Object.keys(SYNC_PARTS).length);
+  assert.ok(!syncedParts({skip: ['chats']}).includes('chats') && syncedParts({skip: ['chats']}).includes('moments'));
+  assert.deepEqual(syncedParts(undefined), Object.keys(SYNC_PARTS));
+});
+
+test('保存到酒馆: a skipped part is not read, not written, and stays in the tavern manifest', async () => {
+  const {runSync, SYNC_PARTS, MANIFEST, partFile} = await import('../core/sync.js');
+  const disk = new Map(); const reads = [], writes = [];
+  const files = {read: async n => disk.get(n) ?? null, write: async (n, b) => { disk.set(n, typeof b === 'string' ? b : 'blob'); writes.push(n); }, remove: async n => { disk.delete(n); }};
+  const rows = {notes: [{id: 'n1', text: 'hi', updatedAt: 1}], chats: [{id: 'c1', title: 'x', updatedAt: 1}]};
+  const stores = {read: async part => { reads.push(part); return rows[part] || []; }, write: async () => {}, fileBlob: async () => new Blob(['x'])};
+  const result = await runSync({stores, files, memory: {}, parts: ['notes'], device: 'd', deviceName: 'n'});
+  assert.deepEqual(reads, ['notes']);
+  assert.ok(writes.includes(partFile('notes')) && !writes.includes(partFile('chats')));
+  assert.deepEqual(Object.keys(JSON.parse(disk.get(MANIFEST)).parts), ['notes']);
+  assert.deepEqual(result.pushed, ['notes']);
+  assert.ok(SYNC_PARTS.chats);
+});
