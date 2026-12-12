@@ -150,7 +150,7 @@ test('拆成部位: the host sends card, 世界书 and chat, and answers the par
   assert.equal(got.dropped, 1);
   assert.equal(got.quotes['A.hair'], '银发');
   assert.ok(seen.includes('【世界书】') && seen.includes('银发紫瞳') && seen.includes('【角色卡】') && seen.includes('A.hair'));
-  const again = seen; seen = ''; await host.readParts('小雪'); assert.ok(seen.includes('【聊天') && !seen.includes('【世界书】'), '世界书 only the first time, then the chat');
+  const again = seen; seen = ''; await host.readParts('小雪'); assert.ok(seen === '' || seen.includes('【世界书】'), '世界书 is read every time (an unchanged prompt is answered from memory)');
   seen = ''; await host.readParts('小雪'); assert.equal(seen, '', 'same source: answered from memory, model not asked again');
 });
 
@@ -222,4 +222,23 @@ test('拆分现有外貌 tag: only the role\'s own tags are sorted, none added, 
   const all = Object.values(got.appearanceParts).join(', ').split(', ').sort();
   assert.deepEqual(all, tags.split(', ').sort(), 'exactly the original tags');
   assert.equal(got.appearanceParts.appearance, '1girl, thighhighs');
+});
+
+test('读取: the chat preset\'s 世界书 switch decides, as in picture planning', async () => {
+  globalThis.document = {querySelector: () => null, querySelectorAll: () => [], createElement: () => ({}), body: {}};
+  globalThis.window ??= globalThis;
+  const {createPictureHost} = await import('../host-pictures.js');
+  const {activeChatPreset} = await import('../core/chat.js');
+  const ctx = {chat: [{name: '小雪', mes: '<game>她笑了。</game>', is_user: false}], characterId: 0, characters: [{description: '银发少女'}], substituteParams: t => t,
+    getWorldInfoPrompt: async () => ({worldInfoBefore: '小雪：银发紫瞳。', worldInfoAfter: '', anBefore: [], anAfter: [], worldInfoDepth: [], worldInfoExamples: []})};
+  const run = async lore => {
+    const s = freshState(); const p = activeChatPreset(s.chat); p.lore = lore;
+    let seen = '';
+    const backend = {generateText: async (c, o) => { seen = o.prompt; return 'A.hair：x'; }, subscribe: () => () => {}};
+    const host = createPictureHost({context: () => ctx, settings: () => s, backend, marker: {}, scheduleRender: () => {}, openDraw: () => {}, notice: () => {}});
+    try { await host.readParts('小雪'); } catch {}
+    return seen;
+  };
+  assert.ok((await run(true)).includes('银发紫瞳'));
+  assert.ok(!(await run(false)).includes('银发紫瞳'));
 });

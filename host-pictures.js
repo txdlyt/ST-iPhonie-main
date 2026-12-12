@@ -964,7 +964,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
    */
   // Reading sources for readLook/readParts. Kept short on purpose (tokens): the card and 世界书 are capped, and from the chat only the
   // latest lines that name the role (the last 3 lines when none does). An unchanged prompt is answered from memory, not sent again.
-  const lookAnswers = new Map(), loreSeen = new Set();
+  const lookAnswers = new Map();
   const ctxNow = () => context();
   async function askOnce(ctx, prompt, responseLength) {
     if (lookAnswers.has(prompt)) return lookAnswers.get(prompt);
@@ -982,11 +982,9 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const named = all.filter(l => l.toLowerCase().includes(name.toLowerCase()));
     const lines = (named.length ? named.slice(-5) : all.slice(-3)).map(l => l.slice(0, 500));
     const card = ctx.characters?.[ctx.characterId], cardText = card ? [card.description, card.personality, card.scenario].filter(Boolean).join('\n').slice(0, 1500) : '';
-    // 世界书 is read once per role (until the page is reloaded); after that only the chat is read.
-    const loreKey = `${backend.cardKey?.() || ''}|${name.toLowerCase()}`;
     let lore = '';
-    if (!loreSeen.has(loreKey)) try { lore = String(await worldInfoFor(context, {...loreOptions(activeChatPreset(settings().chat)), always: [name], texts: lines.slice(-8), report: (...args) => backend.reportDiagnostic?.(...args), persona: String(ctx.powerUserSettings?.persona_description || '')}) || '').slice(0, 2000); } catch { lore = ''; }
-    loreSeen.add(loreKey);
+    // As upstream plans pictures: the chat preset's 世界书 switch decides (off = not read), the books are the phone's choice, nothing is cut.
+    if (activeChatPreset(settings().chat).lore !== false) try { lore = String(await worldInfoFor(context, {...loreOptions(activeChatPreset(settings().chat)), always: [name], texts: lines.slice(-8), report: (...args) => backend.reportDiagnostic?.(...args), persona: String(ctx.powerUserSettings?.persona_description || '')}) || ''); } catch { lore = ''; }
     return {lines, cardText, lore};
   }
   async function readLook(name) {
