@@ -2,6 +2,7 @@ import { embedSpaceKey, embedTexts, normalizeEmbedLimits } from '../../embed.js'
 import { latestUserLines, splitRecallQueries } from '../vector/query-split.js';
 import { shouldSkipRoutineRecall } from '../vector/recall-gate.js';
 import { planStageInjection } from '../memory/stage-on-demand.js';
+import { planMemoryBudget } from '../memory/injection-plan.js';
 import { createEmbeddingCache, getEmbeddingCacheKey } from '../vector/embedding-cache.js';
 import { runApiRequest } from '../shared/request-policy.js';
 import { createBm25Index } from '../vector/bm25-index.js';
@@ -43,6 +44,7 @@ export function createVectorMemoryService({
     getActiveCoveredStageHashes,
     memoryStrategies,
     getActiveEpicMemoryBlocks,
+    getInjectionSummaryPlan = null,
     getFiniteMessageIds,
     getSourceStart,
     getSourceEnd,
@@ -914,9 +916,15 @@ export function createVectorMemoryService({
                 const body = String(ms.text || '').trim();
                 if (!body) continue;
                 const floor = Number.isInteger(ms.floor) ? ms.floor : null;
-                const floorTag = floor != null ? `，第 ${floor} 楼` : '';
+                const sourceFloor = Number.isInteger(ms.sourceFloor) ? ms.sourceFloor : null;
+                const floorTag = floor != null
+                    ? `，第 ${floor} 楼`
+                    : (sourceFloor != null ? `，前情第 ${sourceFloor} 楼` : '');
                 const confTag = ms.confidence === 'guess' ? '【推测】' : (ms.confidence === 'claim' ? '【自述】' : '');
-                const excerptTag = ms.excerpt && !body.includes(ms.excerpt) ? `（原句：${ms.excerpt}）` : '';
+                const isVerifiedProse = ms.excerptSource === 'prose' || (!ms.excerptSource && ms.verified === true);
+                const excerptTag = ms.excerpt && !body.includes(ms.excerpt)
+                    ? (isVerifiedProse ? `（原句：${ms.excerpt}）` : `（整理时的说法，待核对：${ms.excerpt}）`)
+                    : '';
                 const text = `${card.name}（${ms.field || '历程'}${floorTag}）：${confTag}${body}${excerptTag}`;
                 sources.push({
                     id: `vec-ms-${card.id}-${ms.id}`,
@@ -927,13 +935,16 @@ export function createVectorMemoryService({
                     immutable: !!ms.immutable,
                     verified: !!ms.verified,
                     confidence: ms.confidence || '',
+                    excerptSource: ms.excerptSource || '',
+                    ...(ms.sourceChatId ? { sourceChatId: ms.sourceChatId } : {}),
+                    ...(sourceFloor != null ? { sourceFloor } : {}),
                     cardRetired: card.status === 'retired',
                     messageId: floor != null ? floor : -1,
                     sourceMessageIds: floor != null ? [floor] : [],
                     role: 'memory',
                     isHidden: false,
                     isSavedSummary: false,
-                    title: `历史里程碑：${card.name}·${ms.field || '历程'}${floor != null ? ` #${floor}` : ''}`,
+                    title: `历史里程碑：${card.name}·${ms.field || '历程'}${floor != null ? ` #${floor}` : (sourceFloor != null ? `（前情 #${sourceFloor}）` : '')}`,
                     text,
                     summary: text,
                     embedText: text,
@@ -947,7 +958,7 @@ export function createVectorMemoryService({
 
     function getVectorSourceSignature(state = ensureState()) {
         const milestoneParts = getVectorFactMilestoneSources(state)
-            .map(item => `ms:${item.cardId}:${item.milestoneId}:${getHash(item.text || '')}`);
+            .map(item => `ms:${item.cardId}:${item.milestoneId}:${item.messageId}:${item.sourceFloor ?? ''}:${item.cardRetired ? 1 : 0}:${item.immutable ? 1 : 0}:${item.verified ? 1 : 0}:${item.confidence || ''}:${item.excerptSource || ''}:${getHash(item.text || '')}`);
         return [
             getEmbeddingSpaceKey(state),
             JSON.stringify(['index-v5', state.vectorMemory.summaryMaxChars ?? defaultVectorMemory.summaryMaxChars]),
@@ -960,22 +971,42 @@ export function createVectorMemoryService({
     }
     
     function getInjectedSummaryHashesForVector(state = ensureState()) {
+        if (typeof getInjectionSummaryPlan === 'function') {
+            const plan = getInjectionSummaryPlan(state, { forVectorIndex: true });
+            if (plan) return plan.enabled ? new Set(plan.keptSummaryHashes) : new Set();
+        }
         const coveredStoryHashes = activeStoryCoverage(state);
         const coveredStageHashes = getActiveCoveredStageHashes(state);
-        // What may go on demand has to be in the index whether or not recall works this round, or the index would change with it.
+        // What may go on demand or be omitted by memoryBudgetChars has to be in the index so it stays recallable.
         const stageBlocks = (getStageMemoryBlocks ? getStageMemoryBlocks(state) : state.stageSummaries || []).filter(summary => !coveredStageHashes.has(summary.hash));
-        const onDemand = new Set(planStageInjection(state, stageBlocks).onDemand.map(summary => summary.hash));
+        const stagePlan = planStageInjection(state, stageBlocks);
+        const epicBlocks = getActiveEpicMemoryBlocks(state) || [];
+        const storyBlocks = (state.storySummaries || [])
+            .filter(summary => (state.memoryStrategy === memoryStrategies.GENERIC || summary?.carriedOver || summary?.metadata?.carriedOver)
+                && summary.hash && isMemoryCurrent(state, summary) && !coveredStoryHashes.has(summary.hash));
+        const activeStageBlocks = stagePlan.always.filter(summary => summary.hash && isMemoryCurrent(state, summary));
+        const memoryBudget = Number(state.injection?.memoryBudgetChars) > 0 ? Number(state.injection.memoryBudgetChars) : 0;
+        if (memoryBudget > 0 && state.injection?.enabled !== false) {
+            const factsChars = Math.max(0, Number(state.facts?.lastInjection?.chars || 0));
+            const planned = planMemoryBudget({
+                enabled: true,
+                memoryBudget,
+                template: String(state.injection?.template || '{{memory}}'),
+                fallbackTemplate: '{{memory}}',
+                epicBlocks,
+                stageBlocks: activeStageBlocks,
+                storyBlocks,
+                timeText: '',
+                factsText: factsChars > 0 ? 'x'.repeat(factsChars) : '',
+                vectorText: '',
+            });
+            return new Set(planned.plan.keptSummaryHashes);
+        }
+        if (state.injection?.enabled === false) return new Set();
         return new Set([
-            ...(state.storySummaries || [])
-                .filter(summary => (state.memoryStrategy === memoryStrategies.GENERIC || summary?.carriedOver || summary?.metadata?.carriedOver)
-                    && summary.hash && isMemoryCurrent(state, summary) && !coveredStoryHashes.has(summary.hash))
-                .map(summary => summary.hash),
-            ...(state.stageSummaries || [])
-                .filter(summary => summary.hash && isMemoryCurrent(state, summary) && !coveredStageHashes.has(summary.hash) && !onDemand.has(summary.hash))
-                .map(summary => summary.hash),
-            ...getActiveEpicMemoryBlocks(state)
-                .map(summary => summary.hash)
-                .filter(Boolean),
+            ...storyBlocks.map(summary => summary.hash),
+            ...activeStageBlocks.map(summary => summary.hash),
+            ...epicBlocks.map(summary => summary.hash).filter(Boolean),
         ]);
     }
     
@@ -1897,6 +1928,9 @@ export function createVectorMemoryService({
             baselineGroups = groupRecallCandidates(baselineCandidates, recallRecords, bodies, rerankCandidateCount, state.vectorMemory, queries);
         }
         graphFunnelBase.groupKeptCount = groups.filter(group => Number(group.graphScore || 0) > 0 || group.graphRelation).length;
+        // Preserve pre-API-rerank local groups so PPR ablation stays apples-to-apples when external /v1/rerank runs.
+        const localGroups = groups;
+        let usedApiRerank = false;
 
         // Stage B (optional): Cross-encoder /v1/rerank API over top grouped candidates; falls back to Stage A on failure/timeout.
         const useApiRerank = state.vectorMemory.rerankEnabled === true || (state.vectorMemory.rerankEnabled !== false && state.vectorMemory.rerankMode === 'api');
@@ -1912,6 +1946,7 @@ export function createVectorMemoryService({
                     return clearVectorRecall('精排期间正文或配置发生变化，请刷新索引后重试。', state);
                 }
                 if (apiScores.size > 0) {
+                    usedApiRerank = true;
                     const blend = 0.72;
                     groups = groups.map((group, index) => {
                         if (!apiScores.has(index)) return group;
@@ -1930,11 +1965,11 @@ export function createVectorMemoryService({
             }
         }
 
-        // Build causal floor lookup pool from recallable records so 2-hop causal expansion can pull origin floors (#12 ← #58).
+        // Build causal floor lookup pool from real floor records only (never mix saved summaries or fact milestones into floor-keyed pool).
         const causalPool = new Map();
         if (factsCausalLinks.length) {
             for (const record of scored) {
-                if (record.isSavedSummary || record.memoryHash) continue;
+                if (record.isSavedSummary || record.memoryHash || record.isFactMilestone) continue;
                 const floorNo = Number(record.messageId);
                 if (!Number.isInteger(floorNo)) continue;
                 const existing = causalPool.get(floorNo) || {
@@ -1971,7 +2006,7 @@ export function createVectorMemoryService({
         state.vectorMemory.lastInferredKeywords = inferredKeywords;
         state.vectorMemory.lastFactsKeywords = factsKeywords;
         state.vectorMemory.lastFactsFloors = factsFloors;
-        const plan = { groups, baselineGroups, signature, fallback: !!fallbackReason, causalLinks: factsCausalLinks, causalPool, graphFunnelBase, lastHits: null };
+        const plan = { groups, localGroups, usedApiRerank, baselineGroups, signature, fallback: !!fallbackReason, causalLinks: factsCausalLinks, causalPool, graphFunnelBase, lastHits: null };
         recallPlans.set(state, plan);
         applyRecallPlan(state, plan);
         state.vectorMemory.lastRecallSkippedReason = fallbackReason || (state.vectorMemory.lastHits.length ? '' : '没有找到够像的内容。');
@@ -2027,20 +2062,47 @@ export function createVectorMemoryService({
             const isGraphItem = item => Number(item?.graphScore || 0) > 0 || item?.graphRelation === true;
             const injectedCount = result.hits.filter(isGraphItem).length;
             let pprExclusiveInjectedCount = 0;
+            let pprExclusiveRate = 0;
+            const apiRerankActive = !!plan.usedApiRerank;
+            const pprExclusiveBasis = apiRerankActive ? 'local_pre_rerank' : 'final';
             if (Array.isArray(plan.baselineGroups)) {
-                const baselineResult = selectRecallPlan(plan.baselineGroups, { ...defaultVectorMemory, ...state.vectorMemory }, {
+                const planOpts = {
                     isCurrent: hit => isRecallMemoryCurrent(hit, state),
                     events: getVectorSavedSummarySources(state).filter(source => source.type === blockTypes.STAGE),
                     causalLinks: plan.causalLinks || [],
                     causalPool: plan.causalPool || null,
                     requireEvidence: !!plan.fallback,
-                });
+                };
+                const baselineResult = selectRecallPlan(plan.baselineGroups, { ...defaultVectorMemory, ...state.vectorMemory }, planOpts);
                 const baselineInjectedKeys = new Set(baselineResult.hits.map(hit => hit.sourceGroup || hit.id));
-                for (const hit of result.hits) {
-                    if (isGraphItem(hit) && !baselineInjectedKeys.has(hit.sourceGroup || hit.id)) {
-                        hit.pprExclusive = true;
-                        pprExclusiveInjectedCount++;
+                if (apiRerankActive && Array.isArray(plan.localGroups)) {
+                    // Apples-to-apples local-stage PPR ablation (0 extra API rerank calls): compares local PPR plan
+                    // against local no-PPR baseline so external /v1/rerank reordering never inflates/distorts PPR attribution.
+                    const localPprResult = selectRecallPlan(plan.localGroups, { ...defaultVectorMemory, ...state.vectorMemory }, planOpts);
+                    const localPprExclusiveKeys = new Set();
+                    for (const hit of localPprResult.hits) {
+                        const key = hit.sourceGroup || hit.id;
+                        if (isGraphItem(hit) && !baselineInjectedKeys.has(key)) {
+                            localPprExclusiveKeys.add(key);
+                            pprExclusiveInjectedCount++;
+                        }
                     }
+                    pprExclusiveRate = localPprResult.hits.length > 0
+                        ? Number((pprExclusiveInjectedCount / localPprResult.hits.length).toFixed(3))
+                        : 0;
+                    for (const hit of result.hits) {
+                        if (localPprExclusiveKeys.has(hit.sourceGroup || hit.id)) hit.pprExclusive = true;
+                    }
+                } else {
+                    for (const hit of result.hits) {
+                        if (isGraphItem(hit) && !baselineInjectedKeys.has(hit.sourceGroup || hit.id)) {
+                            hit.pprExclusive = true;
+                            pprExclusiveInjectedCount++;
+                        }
+                    }
+                    pprExclusiveRate = result.hits.length > 0
+                        ? Number((pprExclusiveInjectedCount / result.hits.length).toFixed(3))
+                        : 0;
                 }
             }
             const droppedGraph = result.decisions.filter(item => item.recallTier === 'dropped' && isGraphItem(item));
@@ -2060,7 +2122,9 @@ export function createVectorMemoryService({
                 recordInjectionRate: hitCount > 0 ? Number((injectedCount / hitCount).toFixed(3)) : 0,
                 budgetDropRate: groupCount > 0 ? Number((droppedByBudgetCount / groupCount).toFixed(3)) : 0,
                 pprExclusiveInjectedCount,
-                pprExclusiveRate: result.hits.length > 0 ? Number((pprExclusiveInjectedCount / result.hits.length).toFixed(3)) : 0,
+                pprExclusiveRate,
+                pprExclusiveBasis,
+                apiRerankActive,
             };
         }
         plan.outputKey = recallOutputKey(state.vectorMemory.lastHits);
