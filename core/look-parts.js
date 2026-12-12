@@ -46,16 +46,19 @@ export const OUTFIT_PARTS = Object.freeze([
 ]);
 
 const BASIC = ['appearance', 'hair', 'face', 'features', 'accessories'];
+// The body is always whole: the picture model does not reason about what is "out of frame", so every composition takes every
+// part of the look (a 特写 still gets legs and feet). The names stay so macros written before keep working.
+const ALL_CHAR = CHAR_PARTS.map(p => p[0]);
 export const CHAR_MACROS = Object.freeze({
-  closeup: ['头部与面部特写', BASIC],
-  upper: ['上半身', [...BASIC, 'neck_shoulders', 'breasts', 'abdomen', 'arms', 'hands']],
-  cowboy: ['膝上七分身', [...BASIC, 'neck_shoulders', 'breasts', 'abdomen', 'arms', 'hands', 'hips', 'genitals', 'legs']],
-  full: ['全身', [...BASIC, 'neck_shoulders', 'breasts', 'abdomen', 'arms', 'hands', 'hips', 'genitals', 'anus', 'legs', 'feet']],
-  back: ['背影', ['appearance', 'hair', 'features', 'accessories', 'neck_shoulders', 'upper_back', 'arms', 'hands', 'hips', 'anus', 'legs', 'feet']],
-  lower: ['腰胯以下', ['hips', 'genitals', 'anus', 'legs', 'feet']],
-  foot: ['足部与下肢', ['legs', 'feet']],
-  bust: ['胸部特写', ['neck_shoulders', 'breasts']],
-  crotch: ['胯部局部', ['abdomen', 'hips', 'genitals', 'anus']]
+  closeup: ['头部与面部特写', ALL_CHAR],
+  upper: ['上半身', ALL_CHAR],
+  cowboy: ['膝上七分身', ALL_CHAR],
+  full: ['全身', ALL_CHAR],
+  back: ['背影', ALL_CHAR],
+  lower: ['腰胯以下', ALL_CHAR],
+  foot: ['足部与下肢', ALL_CHAR],
+  bust: ['胸部特写', ALL_CHAR],
+  crotch: ['胯部局部', ALL_CHAR]
 });
 export const OUTFIT_MACROS = Object.freeze({
   closeup: ['头部特写', ['headwear', 'top', 'accessories']],
@@ -223,7 +226,7 @@ export function macroRule(roles, only = null) {
   return [
     '角色宏：下面这些角色拆了部位，在他们的 角色 行的 tag 里用宏代替手写外貌和衣服，手机会按宏展开成他们存好的 tag。',
     '写法 $名称-构图-状态$：名称是角色名或服装档案名；构图和状态都只能用下面写的词，不要自己造。',
-    `角色构图：${Object.entries(CHAR_MACROS).map(([k, v]) => `${k}（${v[0]}）`).join('、')}。角色状态：${CHAR_STATES.map(s => `${s}（${CHAR_STATE_NOTES[s]}）`).join('、')}。`,
+    `角色构图（外貌部位不管选哪个都会全部带上）：${Object.entries(CHAR_MACROS).map(([k, v]) => `${k}（${v[0]}）`).join('、')}。角色状态：${CHAR_STATES.map(s => `${s}（${CHAR_STATE_NOTES[s]}）`).join('、')}。`,
     `服装构图：${Object.entries(OUTFIT_MACROS).map(([k, v]) => `${k}（${v[0]}）`).join('、')}。服装状态：${OUTFIT_STATES.map(s => `${s}（${OUTFIT_STATE_NOTES[s]}）`).join('、')}。`,
     '构图按这一幅画面能看到的范围选（特写用 closeup，半身 upper，全身 full，背影 back）；状态按身体此刻露出多少选；衣服的状态按穿得整不整齐选。一个角色可以同时写外貌宏和服装宏，如 $林澄-upper-covered$, $常服-upper-intact$。',
     '动作、表情、神情、视线、场景、光影仍然自己写，宏只管外貌和衣服。没有列在下面的角色照常写 tag。',

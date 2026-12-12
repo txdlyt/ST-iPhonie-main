@@ -727,17 +727,17 @@ export function rolesApp(ctx) {
     const name = String(current?.name || '').trim();
     if (!name) { ctx.notify('先写角色名', {error: true}); return; }
     button.disabled = true;
-    const tags = String(current?.appearance || '').trim();
-    ctx.notify(tags ? '正在把现有外貌 tag 分进部位……' : '正在读世界书和聊天，要等一会儿……');
+    ctx.notify('正在读世界书和聊天，要等一会儿……');
     let got;
     try { got = await api.readLook(name); } catch (error) { ctx.notify(error.message, {error: true}); return; } finally { button.disabled = false; }
-    const d = ctx.dialog('从世界书/正文读取', `<p class="hint">读出来的内容，先看一眼再决定写不写。</p>${field('外貌 tag', `<div class="code readonly">${esc(got.appearance || '（没读出来）')}</div>`)}${field('外貌 自然语言', `<div class="code readonly">${esc(got.appearanceNl || '（没读出来）')}</div>`)}${api.outfitSave ? field('这个聊天里现在穿的', `<div class="code readonly">${esc(got.outfit || '（没读出来）')}</div>`) : ''}<div class="actions">${btn('look-chat-all', '全部写入', 'primary')}${btn('look-chat-look', '只写外貌', 'secondary')}${api.outfitSave ? btn('look-chat-outfit', '只写服装', 'secondary') : ''}</div>`);
+    const d = ctx.dialog('从世界书/正文读取', `<p class="hint">读出来的内容，先看一眼再决定写不写。</p>${field('外貌 tag', `<div class="code readonly">${esc(got.appearance || '（没读出来）')}</div>`)}${field('外貌 自然语言', `<div class="code readonly">${esc(got.appearanceNl || '（没读出来）')}</div>`)}${field('原设里的固定着装', `<div class="code readonly">${esc(got.outfitFixed || '（没读出来）')}</div>`)}${api.outfitSave ? field('这个聊天里现在穿的', `<div class="code readonly">${esc(got.outfit || '（没读出来）')}</div>`) : ''}<div class="actions">${btn('look-chat-all', '全部写入', 'primary')}${btn('look-chat-look', '只写外貌', 'secondary')}${btn('look-chat-fixed', '只写固定着装', 'secondary')}${api.outfitSave ? btn('look-chat-outfit', '只写服装', 'secondary') : ''}</div>`);
     d.body.addEventListener('click', e => {
       const kind = e.target.closest('[data-action]')?.dataset.action; if (!kind) return;
       const look = kind === 'look-chat-all' || kind === 'look-chat-look', outfit = (kind === 'look-chat-all' || kind === 'look-chat-outfit') && api.outfitSave;
       if (look && got.appearance) current.appearance = got.appearance;
       if (look && got.appearanceNl) current.appearanceNl = got.appearanceNl;
       if (outfit && got.outfit) outfitDraft = got.outfit;
+      if ((kind === 'look-chat-all' || kind === 'look-chat-fixed') && got.outfitFixed) current.outfitFixed = got.outfitFixed;
       d.close(); changed(); render(); openLook(); ctx.notify('已写进表单，点保存生效');
     });
   }

@@ -994,22 +994,23 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     if (!lines.length) throw Error('这个聊天里还没有内容可读');
     const prompt = [
       `你是出图提示词助手。读下面的角色卡、世界书和聊天，只写「${name}」这一个人。`,
-      '输出恰好三行，不要别的话、不要引号、不要代码块：',
+      '输出恰好四行，不要别的话、不要引号、不要代码块：',
       '外貌：她固定的样子，用英文 tag，逗号分隔：发型发色、眼睛、体型、肤色、固定的特征（痣、疤、耳朵等）。不写衣服、配饰、表情、动作。',
       '自然语言：同样的外貌，写成一两句中文，不用 tag：年龄和性别、发型发色、瞳色、体型、肤色、固定的特征。同样不写衣服、配饰、表情、动作，内容和上一行一致。',
       outfitNl() ? '服装：聊天最后她身上穿戴的衣服和配饰，写成一句中文自然语言（如「白色护士服，肉色丝袜」），不用 tag。聊天里没有说，或脱了、没穿，就留空。' : '服装：聊天最后她身上穿戴的衣服和配饰，用英文 tag，逗号分隔。聊天里没有说，或脱了、没穿，就留空。',
+      '固定着装：角色卡和世界书里写的她平时的穿戴（原设），用英文 tag，逗号分隔。原设里写了的每一件都要写，不漏：头饰、颈部饰物、腕饰、衣服、袜子、鞋、其他配饰；写了全裸的部位就不写衣服，写 nude 即可。只看角色卡和世界书，不看聊天；没写就留空。',
       '只写文字里明确说了的；颜色写明了就原样用，没写的不要编。',
       '',
       cardText ? `【角色卡】\n${cardText}\n` : '',
       lore ? `【世界书】\n${lore}\n` : '',
       `【聊天，旧到新】\n${lines.join('\n')}`
     ].filter(x => x !== '').join('\n');
-    const answer = await askOnce(context(), prompt, 600);
+    const answer = await askOnce(context(), prompt, 1500);
     const text = String(answer || '');
     const pick = key => (text.match(new RegExp(`(?:^|\\n)\\s*${key}\\s*[:：]\\s*(.*)`)) || [])[1]?.trim().replace(/^["「]|["」]$/g, '').replace(/[,，]\s*$/, '') || '';
-    const appearance = pick('外貌'), appearanceNl = pick('自然语言'), outfit = pick('服装');
-    if (!appearance && !appearanceNl && !outfit) throw Error('模型没有读出内容，再试一次');
-    return {appearance, appearanceNl, outfit};
+    const appearance = pick('外貌'), appearanceNl = pick('自然语言'), outfit = pick('服装'), outfitFixed = pick('固定着装');
+    if (!appearance && !appearanceNl && !outfit && !outfitFixed) throw Error('模型没有读出内容，再试一次');
+    return {appearance, appearanceNl, outfit, outfitFixed};
   }
   /**
    * 拆成部位: the same sources as readLook (card, 世界书, latest chat) put into the 分部位外貌 and 服装档案 of one role
@@ -1021,14 +1022,14 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     // The role already has an 外貌 tag: it is only sorted into the parts (nothing added, nothing lost), not read again from the story.
     tags = String(tags || '').trim();
     if (tags) {
-      const sorted = parseSortedTags(await askOnce(context(), sortPartsPrompt(name, tags), 1200), tags);
+      const sorted = parseSortedTags(await askOnce(context(), sortPartsPrompt(name, tags), 1500), tags);
       if (!Object.keys(sorted.appearanceParts).length) throw Error('模型没有分出部位，再试一次');
       return sorted;
     }
     const src = await lookSources(name);
     if (!src.lines.length && !src.cardText && !src.lore) throw Error('角色卡、世界书和聊天里都没有内容可读');
     const prompt = [partsPrompt(name), '', src.cardText ? `【角色卡】\n${src.cardText}\n` : '', src.lore ? `【世界书】\n${src.lore}\n` : '', src.lines.length ? `【聊天，旧到新】\n${src.lines.join('\n')}` : ''].filter(x => x !== '').join('\n');
-    const answer = await askOnce(ctxNow(), prompt, 1500);
+    const answer = await askOnce(ctxNow(), prompt, 2500);
     const got = parsePartsAnswer(answer, [src.cardText, src.lore, ...src.lines].join('\n'));
     if (!Object.keys(got.appearanceParts).length && !got.outfitSets.length) throw Object.assign(Error(got.dropped ? '模型写的部位都在原文里找不到出处，没采用' : '模型没有读出部位，再试一次'), {empty: true});
     return got;
@@ -1047,7 +1048,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       '你是出图提示词助手。把下面这个角色的中文外貌描述写成英文 tag，逗号分隔，只输出这一行，不要解释、不要引号、不要代码块。',
       '第一个 tag 是 1girl 或 1boy（按描述判断），然后是发型发色、眼睛、体型、肤色、显眼的特征；不要编造，不写衣服、表情、动作。'
     ]).concat(name ? [`角色：${name}`] : [], [`【${toNl ? '外貌 tag' : '中文外貌'}】`, source]).join('\n');
-    const answer = await backend.generateText(context(), {use: 'picture', prompt, plainText: true, trimNames: false, responseLength: 500});
+    const answer = await backend.generateText(context(), {use: 'picture', prompt, plainText: true, trimNames: false, responseLength: 1500});
     const text = String(answer || '').trim().replace(/^(?:外貌 tag|外貌|自然语言)\s*[:：]\s*/, '').replace(/^["「]|["」]$/g, '').replace(/\s*\n+\s*/g, toNl ? '' : ', ');
     if (!text) throw Error('模型没有回内容，再试一次');
     return text;

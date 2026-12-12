@@ -22,10 +22,10 @@ test('layers: common always, a state only when asked; weights keep their commas'
 
 test('macros: parts in standard order, by composition and state', () => {
   const r = [role()];
-  assert.equal(expandMacros('$林澄-closeup-covered$', r).text, 'silver_hair, long_hair, purple_eyes');
-  assert.equal(expandMacros('$林澄-upper-exposed$', r).text, 'silver_hair, long_hair, purple_eyes, medium_breasts, cleavage');
+  assert.equal(expandMacros('$林澄-closeup-covered$', r).text, 'silver_hair, long_hair, purple_eyes, medium_breasts, barefoot');
+  assert.equal(expandMacros('$林澄-upper-exposed$', r).text, 'silver_hair, long_hair, purple_eyes, medium_breasts, cleavage, barefoot');
   assert.equal(expandMacros('$林澄-full-nude$', r).text, 'silver_hair, long_hair, purple_eyes, medium_breasts, nipples, pussy, barefoot');
-  assert.equal(expandMacros('$小澄-closeup$, smile', r).text, 'silver_hair, long_hair, purple_eyes, smile');
+  assert.equal(expandMacros('$小澄-closeup$, smile', r).text, 'silver_hair, long_hair, purple_eyes, medium_breasts, barefoot, smile');
   assert.equal(expandMacros('$常服-full-disheveled$', r).text, 'white_shirt, open_shirt, pleated_skirt, skirt_lift, loafers');
   assert.equal(expandMacros('$常服-full-intact$', r).text, 'white_shirt, pleated_skirt, loafers');
 });
@@ -112,11 +112,12 @@ test('从世界书/正文读取: the 世界书 reaches the model beside the card
     getWorldInfoPrompt: async () => ({worldInfoBefore: '小雪：银发紫瞳的少女。', worldInfoAfter: '', anBefore: [], anAfter: [], worldInfoDepth: [], worldInfoExamples: []})};
   const s = freshState();
   let seen = '';
-  const backend = {generateText: async (c, o) => { seen = o.prompt; return '外貌：1girl, silver_hair\n自然语言：银发少女\n服装：'; }, subscribe: () => () => {}};
+  const backend = {generateText: async (c, o) => { seen = o.prompt; return '外貌：1girl, silver_hair\n自然语言：银发少女\n服装：\n固定着装：bunny_hair_ornament, red_bowtie, white_knee_socks'; }, subscribe: () => () => {}};
   const host = createPictureHost({context: () => ctx, settings: () => s, backend, marker: {}, scheduleRender: () => {}, openDraw: () => {}, notice: () => {}});
   const got = await host.readLook('小雪');
   assert.equal(got.appearance, '1girl, silver_hair');
-  assert.ok(seen.includes('【世界书】') && seen.includes('银发紫瞳') && seen.includes('【角色卡】') && seen.includes('【聊天'));
+  assert.equal(got.outfitFixed, 'bunny_hair_ornament, red_bowtie, white_knee_socks');
+  assert.ok(seen.includes('固定着装：') && seen.includes('【世界书】') && seen.includes('银发紫瞳') && seen.includes('【角色卡】') && seen.includes('【聊天'));
 });
 
 test('拆成部位: the answer parses to parts and sets, and goes into the role', async () => {
@@ -241,4 +242,17 @@ test('读取: the chat preset\'s 世界书 switch decides, as in picture plannin
   };
   assert.ok((await run(true)).includes('银发紫瞳'));
   assert.ok(!(await run(false)).includes('银发紫瞳'));
+});
+
+test('读取: the 原设 clothes (nude included) come back as 固定着装', async () => {
+  globalThis.document = {querySelector: () => null, querySelectorAll: () => [], createElement: () => ({}), body: {}};
+  globalThis.window ??= globalThis;
+  const {createPictureHost} = await import('../host-pictures.js');
+  let seen = '';
+  const ctx = {chat: [{name: '小雪', mes: '她笑了。', is_user: false}], characterId: 0, characters: [{description: '躯干：全裸；头部：兔子发卡'}], substituteParams: t => t, getWorldInfoPrompt: async () => ({worldInfoBefore: '', worldInfoAfter: '', anBefore: [], anAfter: [], worldInfoDepth: [], worldInfoExamples: []})};
+  const backend = {generateText: async (c, o) => { seen = o.prompt; return '外貌：1girl\n自然语言：少女\n服装：\n固定着装：bunny_hair_ornament, nude'; }, subscribe: () => () => {}};
+  const host = createPictureHost({context: () => ctx, settings: () => freshState(), backend, marker: {}, scheduleRender: () => {}, openDraw: () => {}, notice: () => {}});
+  const got = await host.readLook('小雪');
+  assert.equal(got.outfitFixed, 'bunny_hair_ornament, nude');
+  assert.ok(seen.includes('固定着装：') && seen.includes('兔子发卡'));
 });

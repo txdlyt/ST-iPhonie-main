@@ -1476,7 +1476,7 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     /** 当前服装: what each person wears now in the open chat (kept in the chat's own data). */
     outfitsList?(): OutfitRow[];
     outfitSave?(name: string, outfit: string): OutfitRow[];
-    readLook?(name: string): Promise<{appearance: string; outfit: string}>;
+    readLook?(name: string): Promise<{appearance: string; appearanceNl?: string; outfit: string; outfitFixed?: string}>;
     readParts?(name: string, options?: {tags?: string}): Promise<{appearanceParts: Record<string, string>; outfitSets: {id: string; name: string; parts: Record<string, string>}[]}>;
     outfitDelete?(name: string): OutfitRow[];
     outfitsClear?(): OutfitRow[];
