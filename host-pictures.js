@@ -594,7 +594,10 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
           const sets = [...(now.outfitSets || []), ...got.outfitSets.filter(g => !(now.outfitSets || []).some(o => String(o.name).toLowerCase() === g.name.toLowerCase()))];
           backend.saveRoute({...now, appearanceParts: cleanCharParts(parts), outfitSets: cleanOutfitSets(sets), partsRead: true});
           notice(`已把「${name}」的外貌和服装拆进部位，可以在角色 App 里改`);
-        } catch { /* no answer this time: tried again the next time the app is opened */ }
+        } catch (e) {
+          // The model answered but nothing in it was backed by the text: marked as read, so it is not asked again every session.
+          if (e?.empty) { const now = settings().routes.find(x => x.id === route.id); if (now) backend.saveRoute({...now, partsRead: true}); }
+        }
       });
     }
   }
@@ -959,23 +962,38 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
    * 从世界书/正文读取 (was 从聊天读取): what this chat and the 世界书 say about one role's looks and what she wears now. The text model reads the card, the 世界书 and the
    * latest messages; nothing is saved here, the role page shows the answer and the person decides.
    */
+  // Reading sources for readLook/readParts. Kept short on purpose (tokens): the card and 世界书 are capped, and from the chat only the
+  // latest lines that name the role (the last 3 lines when none does). An unchanged prompt is answered from memory, not sent again.
+  const lookAnswers = new Map(), loreSeen = new Set();
+  const ctxNow = () => context();
+  async function askOnce(ctx, prompt, responseLength) {
+    if (lookAnswers.has(prompt)) return lookAnswers.get(prompt);
+    const answer = await backend.generateText(ctx, {use: 'picture', prompt, plainText: true, trimNames: false, responseLength});
+    if (String(answer || '').trim()) { lookAnswers.set(prompt, answer); if (lookAnswers.size > 30) lookAnswers.delete(lookAnswers.keys().next().value); }
+    return answer;
+  }
+  async function lookSources(name) {
+    const ctx = context(), all = [];
+    for (const m of (ctx.chat || []).slice(-40)) {
+      if (!m || m.is_system) continue;
+      const text = plainStory(withoutPictures(m.mes || ''), [], settings().narration);
+      if (text) all.push(`${m.name || (m.is_user ? '我' : '角色')}：${text}`);
+    }
+    const named = all.filter(l => l.toLowerCase().includes(name.toLowerCase()));
+    const lines = (named.length ? named.slice(-5) : all.slice(-3)).map(l => l.slice(0, 500));
+    const card = ctx.characters?.[ctx.characterId], cardText = card ? [card.description, card.personality, card.scenario].filter(Boolean).join('\n').slice(0, 1500) : '';
+    // 世界书 is read once per role (until the page is reloaded); after that only the chat is read.
+    const loreKey = `${backend.cardKey?.() || ''}|${name.toLowerCase()}`;
+    let lore = '';
+    if (!loreSeen.has(loreKey)) try { lore = String(await worldInfoFor(context, {...loreOptions(activeChatPreset(settings().chat)), always: [name], texts: lines.slice(-8), report: (...args) => backend.reportDiagnostic?.(...args), persona: String(ctx.powerUserSettings?.persona_description || '')}) || '').slice(0, 2000); } catch { lore = ''; }
+    loreSeen.add(loreKey);
+    return {lines, cardText, lore};
+  }
   async function readLook(name) {
     name = String(name || '').trim();
     if (!name) throw Error('先写角色名');
-    const ctx = context(), chat = ctx.chat || [];
-    const lines = [];
-    for (const m of chat.slice(-40)) {
-      if (!m || m.is_system) continue;
-      const text = plainStory(withoutPictures(m.mes || ''), [], settings().narration);
-      if (text) lines.push(`${m.name || (m.is_user ? '我' : '角色')}：${text.slice(0, 700)}`);
-    }
+    const {lines, cardText, lore} = await lookSources(name);
     if (!lines.length) throw Error('这个聊天里还没有内容可读');
-    const card = ctx.characters?.[ctx.characterId], cardText = card ? [card.description, card.personality, card.scenario].filter(Boolean).join('\n').slice(0, 2500) : '';
-    // 世界书: what the tavern would turn on for this name and the latest lines (the person asked for this read, so the chat preset's 世界书 switch does not hold it back).
-    let lore = '';
-    try {
-      lore = String(await worldInfoFor(context, {...loreOptions(activeChatPreset(settings().chat)), always: [name], texts: lines.slice(-8), report: (...args) => backend.reportDiagnostic?.(...args), persona: String(ctx.powerUserSettings?.persona_description || '').slice(0, 1500)}) || '').slice(0, 4000);
-    } catch { lore = ''; }
     const prompt = [
       `你是出图提示词助手。读下面的角色卡、世界书和聊天，只写「${name}」这一个人。`,
       '输出恰好三行，不要别的话、不要引号、不要代码块：',
@@ -988,7 +1006,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       lore ? `【世界书】\n${lore}\n` : '',
       `【聊天，旧到新】\n${lines.join('\n')}`
     ].filter(x => x !== '').join('\n');
-    const answer = await backend.generateText(ctx, {use: 'picture', prompt, plainText: true, trimNames: false, responseLength: 600});
+    const answer = await askOnce(context(), prompt, 600);
     const text = String(answer || '');
     const pick = key => (text.match(new RegExp(`(?:^|\\n)\\s*${key}\\s*[:：]\\s*(.*)`)) || [])[1]?.trim().replace(/^["「]|["」]$/g, '').replace(/[,，]\s*$/, '') || '';
     const appearance = pick('外貌'), appearanceNl = pick('自然语言'), outfit = pick('服装');
@@ -1002,20 +1020,12 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   async function readParts(name) {
     name = String(name || '').trim();
     if (!name) throw Error('先写角色名');
-    const ctx = context(), lines = [];
-    for (const m of (ctx.chat || []).slice(-40)) {
-      if (!m || m.is_system) continue;
-      const text = plainStory(withoutPictures(m.mes || ''), [], settings().narration);
-      if (text) lines.push(`${m.name || (m.is_user ? '我' : '角色')}：${text.slice(0, 700)}`);
-    }
-    const card = ctx.characters?.[ctx.characterId], cardText = card ? [card.description, card.personality, card.scenario].filter(Boolean).join('\n').slice(0, 2500) : '';
-    let lore = '';
-    try { lore = String(await worldInfoFor(context, {...loreOptions(activeChatPreset(settings().chat)), always: [name], texts: lines.slice(-8), report: (...args) => backend.reportDiagnostic?.(...args), persona: String(ctx.powerUserSettings?.persona_description || '').slice(0, 1500)}) || '').slice(0, 4000); } catch { lore = ''; }
-    if (!lines.length && !cardText && !lore) throw Error('角色卡、世界书和聊天里都没有内容可读');
-    const prompt = [partsPrompt(name), '', cardText ? `【角色卡】\n${cardText}\n` : '', lore ? `【世界书】\n${lore}\n` : '', lines.length ? `【聊天，旧到新】\n${lines.join('\n')}` : ''].filter(x => x !== '').join('\n');
-    const answer = await backend.generateText(ctx, {use: 'picture', prompt, plainText: true, trimNames: false, responseLength: 1500});
-    const got = parsePartsAnswer(answer);
-    if (!Object.keys(got.appearanceParts).length && !got.outfitSets.length) throw Error('模型没有读出部位，再试一次');
+    const src = await lookSources(name);
+    if (!src.lines.length && !src.cardText && !src.lore) throw Error('角色卡、世界书和聊天里都没有内容可读');
+    const prompt = [partsPrompt(name), '', src.cardText ? `【角色卡】\n${src.cardText}\n` : '', src.lore ? `【世界书】\n${src.lore}\n` : '', src.lines.length ? `【聊天，旧到新】\n${src.lines.join('\n')}` : ''].filter(x => x !== '').join('\n');
+    const answer = await askOnce(ctxNow(), prompt, 1500);
+    const got = parsePartsAnswer(answer, [src.cardText, src.lore, ...src.lines].join('\n'));
+    if (!Object.keys(got.appearanceParts).length && !got.outfitSets.length) throw Object.assign(Error(got.dropped ? '模型写的部位都在原文里找不到出处，没采用' : '模型没有读出部位，再试一次'), {empty: true});
     return got;
   }
   /**

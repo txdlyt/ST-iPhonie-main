@@ -40,10 +40,12 @@ export function removeOutfitSet(role, index) {
 }
 
 /** What the model read, as lines for the person to look at before anything is written. */
+const quoteOf = (got, id, esc) => got.quotes?.[id] ? `<div class="muted">原文：${esc(got.quotes[id])}</div>` : '';
 export function partsPreview(got, esc) {
   const rows = [];
-  for (const [key, text] of Object.entries(got.appearanceParts || {})) rows.push(`<div><b>${esc(CHAR_PARTS.find(p => p[0] === key)?.[1] || key)}</b>　${esc(text)}</div>`);
-  for (const set of got.outfitSets || []) for (const [key, text] of Object.entries(set.parts)) rows.push(`<div><b>${esc(set.name)} · ${esc(OUTFIT_PARTS.find(p => p[0] === key)?.[1] || key)}</b>　${esc(text)}</div>`);
+  for (const [key, text] of Object.entries(got.appearanceParts || {})) rows.push(`<div><b>${esc(CHAR_PARTS.find(p => p[0] === key)?.[1] || key)}</b>　${esc(text)}${quoteOf(got, 'A.' + key, esc)}</div>`);
+  for (const set of got.outfitSets || []) for (const [key, text] of Object.entries(set.parts)) rows.push(`<div><b>${esc(set.name)} · ${esc(OUTFIT_PARTS.find(p => p[0] === key)?.[1] || key)}</b>　${esc(text)}${quoteOf(got, 'O.' + set.name + '.' + key, esc)}</div>`);
+  if (got.dropped) rows.push(`<div class="muted">有 ${got.dropped} 项在原文里找不到出处，已丢掉。</div>`);
   return rows.join('') || '（没读出来）';
 }
 /** Puts what the model read into the role being edited: parts it gave replace those parts, a set of the same name is replaced, others stay. */

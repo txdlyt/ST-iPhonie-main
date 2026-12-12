@@ -143,11 +143,15 @@ test('拆成部位: the host sends card, 世界书 and chat, and answers the par
   const ctx = {chat: [{name: '小雪', mes: '<game>她笑了。</game>', is_user: false}], characterId: 0, characters: [{description: '银发少女'}], substituteParams: t => t,
     getWorldInfoPrompt: async () => ({worldInfoBefore: '小雪：银发紫瞳。', worldInfoAfter: '', anBefore: [], anAfter: [], worldInfoDepth: [], worldInfoExamples: []})};
   let seen = '';
-  const backend = {generateText: async (c, o) => { seen = o.prompt; return 'A.hair：silver_hair\nA.face：purple_eyes'; }, subscribe: () => () => {}};
+  const backend = {generateText: async (c, o) => { seen = o.prompt; return 'A.hair：silver_hair 〔原文：「银发」〕\nA.face：purple_eyes 〔原文：「紫瞳」〕\nA.legs：long_legs 〔原文：「修长的腿」〕'; }, subscribe: () => () => {}};
   const host = createPictureHost({context: () => ctx, settings: () => freshState(), backend, marker: {}, scheduleRender: () => {}, openDraw: () => {}, notice: () => {}});
   const got = await host.readParts('小雪');
   assert.deepEqual(got.appearanceParts, {hair: 'silver_hair', face: 'purple_eyes'});
+  assert.equal(got.dropped, 1);
+  assert.equal(got.quotes['A.hair'], '银发');
   assert.ok(seen.includes('【世界书】') && seen.includes('银发紫瞳') && seen.includes('【角色卡】') && seen.includes('A.hair'));
+  const again = seen; seen = ''; await host.readParts('小雪'); assert.ok(seen.includes('【聊天') && !seen.includes('【世界书】'), '世界书 only the first time, then the chat');
+  seen = ''; await host.readParts('小雪'); assert.equal(seen, '', 'same source: answered from memory, model not asked again');
 });
 
 test('autoParts: a role in a picture block with no parts is read once, empty parts only, and only with the switch on', async () => {
@@ -162,7 +166,7 @@ test('autoParts: a role in a picture block with no parts is read once, empty par
     const message = {name: '小雪', mes: '<game>她笑了。</game>\n<img>\n场景：indoors\n角色：小雪｜1girl, smile\n角色：有部位｜1girl\n</img>', is_user: false, swipe_id: 0};
     const ctx = {chat: [message], characterId: 0, characters: [{description: '黑发少女'}], substituteParams: t => t, getWorldInfoPrompt: async () => ({worldInfoBefore: '小雪：黑发红瞳。', worldInfoAfter: '', anBefore: [], anAfter: [], worldInfoDepth: [], worldInfoExamples: []})};
     let reads = 0; const saved = [], notes = [];
-    const backend = {generateText: async () => { reads++; return 'A.hair：black_hair\nA.face：red_eyes'; }, drawReady: () => true, subscribe: () => () => {}, here: () => ({}), cardKey: () => 'card', saveKey: () => 'card',
+    const backend = {generateText: async () => { reads++; return 'A.hair：black_hair 〔原文：「黑发」〕\nA.face：red_eyes 〔原文：「红瞳」〕'; }, drawReady: () => true, subscribe: () => () => {}, here: () => ({}), cardKey: () => 'card', saveKey: () => 'card',
       saveRoute: r => { saved.push(r); Object.assign(s.routes.find(x => x.id === r.id), r); return r; }};
     const host = createPictureHost({context: () => ctx, settings: () => s, backend, marker: {}, scheduleRender: () => {}, openDraw: () => {}, notice: t => notes.push(t)});
     try { await host.drawMessage(0); } catch { /* drawing itself is not under test */ }

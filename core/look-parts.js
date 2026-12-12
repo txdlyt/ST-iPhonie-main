@@ -240,23 +240,37 @@ export function partsPrompt(name) {
     `服装（资料里写了几套就写几套，没有就一套都不写）：O.套名.部位：tag，套名用资料里的叫法，不要带 - 和 $；部位只能是：${OUTFIT_PARTS.map(p => p[0] + '=' + p[1]).join('、')}`,
     '每个部位的写法：通用tag|[状态]tag|[状态]tag。通用 tag 是平时看得到的固定特征；状态层只有资料里明确写了才写：',
     `外貌状态 ${CHAR_STATES.join('/')}（exposed=局部露出，nude=全裸时才有的样子），服装状态 ${OUTFIT_STATES.join('/')}（disheveled=凌乱/敞开）。`,
-    '外貌部位只写身体本身固定的样子，不写衣服、表情、动作；衣服只写进服装。颜色资料里写明了就原样用。'
+    '外貌部位只写身体本身固定的样子，不写衣服、表情、动作；衣服只写进服装。颜色资料里写明了就原样用。',
+    '每一行末尾必须附上资料里支撑它的原文，格式：〔原文：「从资料里一字不改抄下来的一小段」〕。原文抄不出来的行不要写。只翻译资料说的，不推断、不补充、不改颜色。'
   ].join('\n');
 }
-/** The model's answer to partsPrompt as {appearanceParts, outfitSets}: lines 「A.部位：tag」 and 「O.套名.部位：tag」. */
-export function parsePartsAnswer(text) {
-  const appearance = {}, sets = new Map();
+/** Text compared without spaces and punctuation, so a quote still matches when the model changed the spacing. */
+const flat = text => String(text || '').replace(/[\s\p{P}\p{S}]+/gu, '').toLowerCase();
+/**
+ * The model's answer to partsPrompt as {appearanceParts, outfitSets, quotes, dropped}: lines 「A.部位：tag 〔原文：「…」〕」 and
+ * 「O.套名.部位：tag 〔原文：「…」〕」. With `source` (the text the model was given) a line whose quote is not found in it is dropped,
+ * so a part the model made up never reaches the role; `quotes` keeps the supporting text per part for the preview.
+ */
+export function parsePartsAnswer(text, source) {
+  const appearance = {}, sets = new Map(), quotes = {}, hay = source === undefined ? null : flat(source);
+  let dropped = 0;
   for (const line of String(text || '').split(/\r?\n/)) {
     const m = line.trim().match(/^([AO])\.([^：:]+?)(?:\.([a-z_]+))?\s*[:：]\s*(.+)$/i);
     if (!m) continue;
-    const value = m[4].trim();
+    let value = m[4].trim(), quote = '';
+    const q = value.match(/\s*〔\s*原文\s*[:：]\s*[「"]?([\s\S]*?)[」"]?\s*〕\s*$/);
+    if (q) { quote = q[1].trim(); value = value.slice(0, q.index).trim(); }
     if (!value || /^[（(]?(无|没有|未写|空)[）)]?$/.test(value)) continue;
-    if (m[1].toUpperCase() === 'A' && !m[3] && CHAR_KEYS.has(m[2].trim())) appearance[m[2].trim()] = value;
-    else if (m[1].toUpperCase() === 'O' && m[3] && OUTFIT_KEYS.has(m[3])) {
+    const isA = m[1].toUpperCase() === 'A';
+    if (isA ? (m[3] || !CHAR_KEYS.has(m[2].trim())) : (!m[3] || !OUTFIT_KEYS.has(m[3]))) continue;
+    if (hay !== null && (flat(quote).length < 2 || !hay.includes(flat(quote)))) { dropped++; continue; }
+    if (isA) { appearance[m[2].trim()] = value; quotes[`A.${m[2].trim()}`] = quote; }
+    else {
       const name = m[2].trim();
       if (!sets.has(name)) sets.set(name, {name, parts: {}});
       sets.get(name).parts[m[3]] = value;
+      quotes[`O.${name}.${m[3]}`] = quote;
     }
   }
-  return {appearanceParts: cleanCharParts(appearance), outfitSets: cleanOutfitSets([...sets.values()])};
+  return {appearanceParts: cleanCharParts(appearance), outfitSets: cleanOutfitSets([...sets.values()]), quotes, dropped};
 }
