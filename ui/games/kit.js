@@ -6,16 +6,36 @@ const KEY = 'st-iphonie-games';
 export function store(win, report = () => {}) {
   // A storage that fails is told once (to the 日志), not on every move.
   let readFailed = false, writeFailed = false;
+  let lastRaw = null, cached = null;
   const read = () => {
-    try { const value = JSON.parse(win.localStorage.getItem(KEY) || '{}') || {}; readFailed = false; return value; }
-    catch (error) { if (!readFailed) { readFailed = true; report({kind: '小游戏存档读取', message: error.message}); } return {}; }
+    try {
+      const raw = win.localStorage.getItem(KEY) || '{}';
+      if (cached && raw === lastRaw) return cached;
+      const value = JSON.parse(raw) || {};
+      lastRaw = raw; cached = value; readFailed = false;
+      return value;
+    } catch (error) {
+      if (!readFailed) { readFailed = true; report({kind: '小游戏存档读取', message: error.message}); }
+      return {};
+    }
   };
   const write = all => {
-    try { win.localStorage.setItem(KEY, JSON.stringify(all)); writeFailed = false; }
-    catch (error) { if (!writeFailed) { writeFailed = true; report({kind: '小游戏存档保存', message: error.message}); } }
+    try {
+      const raw = JSON.stringify(all);
+      if (raw === lastRaw && !writeFailed) return;
+      win.localStorage.setItem(KEY, raw);
+      lastRaw = raw; cached = all; writeFailed = false;
+    } catch (error) {
+      if (!writeFailed) { writeFailed = true; report({kind: '小游戏存档保存', message: error.message}); }
+    }
   };
   return {
     best: id => Number(read()[id]?.best) || 0,
+    // One storage read for the entire shelf, even with large saved boards.
+    summary(ids) {
+      const all = read();
+      return new Map(ids.map(id => [id, {best: Number(all[id]?.best) || 0, saved: !!all[id]?.saved}]));
+    },
     /** Keeps the score when it beats the best; true when it did. lower: smaller is better (times, moves). */
     offer(id, score, {lower = false} = {}) {
       const all = read(), was = Number(all[id]?.best) || 0;
@@ -25,20 +45,45 @@ export function store(win, report = () => {}) {
     played(id) { const all = read(); all[id] = {...all[id], plays: (Number(all[id]?.plays) || 0) + 1}; write(all); },
     /** The game left off (its state), to go on with next time; null when there is none. */
     saved: id => read()[id]?.saved || null,
-    keep(id, state) { const all = read(); if (state) all[id] = {...all[id], saved: state}; else if (all[id]) delete all[id].saved; write(all); },
+    keep(id, state, high = 0) {
+      const all = read();
+      if (high > (Number(all[id]?.best) || 0)) all[id] = {...all[id], best: high};
+      if (state) all[id] = {...all[id], saved: state};
+      else if (all[id]) delete all[id].saved;
+      write(all);
+    },
   };
 }
 
-/** A colour of the theme (CSS variable on the phone), for canvas drawing. */
-export const color = (el, name, fallback) => (el.ownerDocument.defaultView.getComputedStyle(el).getPropertyValue(name) || '').trim() || fallback;
+const colorCache = new WeakMap();
+/** A colour of the theme (CSS variable on the phone), cached per theme/skin epoch so 60fps draw loops never force style recalcs. */
+export function color(el, name, fallback) {
+  const doc = el?.ownerDocument, win = doc?.defaultView;
+  if (!win) return fallback;
+  const root = doc.documentElement;
+  const epoch = `${root?.dataset?.theme || ''}|${root?.dataset?.skin || ''}|${root?.style?.cssText || ''}`;
+  let bucket = colorCache.get(el);
+  if (!bucket || bucket.epoch !== epoch) {
+    bucket = {epoch, map: new Map()};
+    colorCache.set(el, bucket);
+  }
+  if (bucket.map.has(name)) return bucket.map.get(name) || fallback;
+  const value = (win.getComputedStyle(el).getPropertyValue(name) || '').trim();
+  bucket.map.set(name, value);
+  return value || fallback;
+}
 
-/** A canvas w×h CSS pixels, drawn at the screen's density. Returns {canvas, g}. */
+// Bound the cost of large, frequently redrawn surfaces on touch screens.
+export function density(win) {
+  const mobile = win.matchMedia?.('(pointer: coarse)')?.matches || win.navigator?.maxTouchPoints > 0;
+  return Math.min(mobile ? 1.5 : 2, win.devicePixelRatio || 1);
+}
 export function canvas(doc, w, h) {
-  const c = doc.createElement('canvas'), ratio = Math.min(3, doc.defaultView.devicePixelRatio || 1);
+  const c = doc.createElement('canvas'), ratio = density(doc.defaultView);
   c.width = Math.round(w * ratio); c.height = Math.round(h * ratio);
   c.style.width = w + 'px'; c.style.height = h + 'px';
   const g = c.getContext('2d');
-  g?.scale?.(ratio, ratio);
+  g?.scale?.(c.width / w, c.height / h);
   return {canvas: c, g};
 }
 
@@ -46,12 +91,19 @@ export function canvas(doc, w, h) {
  * Swipes on el: fn('up'|'down'|'left'|'right'). Short taps are left alone (tap(x, y, event) if given, in el's pixels).
  * The page does not scroll under the finger.
  */
-export function swipes(el, fn, {tap = null, min = 22} = {}) {
+export function swipes(el, fn, {tap = null, min = 22, immediate = false} = {}) {
   let start = null, swiped = 0;
   el.style.touchAction = 'none';
   // The click that a swipe ends with is not a tap on what it ended over.
   el.addEventListener('click', e => { if (Date.now() - swiped < 400) { e.stopPropagation(); e.preventDefault(); } }, true);
   el.addEventListener('pointerdown', e => { start = {x: e.clientX, y: e.clientY, id: e.pointerId}; });
+  if (immediate) el.addEventListener('pointermove', e => {
+    if (!start || e.pointerId !== start.id) return;
+    const dx = e.clientX - start.x, dy = e.clientY - start.y;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < min) return;
+    start = null; swiped = Date.now();
+    fn(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up'));
+  });
   el.addEventListener('pointerup', e => {
     if (!start || e.pointerId !== start.id) return;
     const dx = e.clientX - start.x, dy = e.clientY - start.y;
@@ -92,11 +144,19 @@ export function padKeys(root, fn, {hold = 0} = {}) {
 
 /** A loop calling step(dt in ms) every frame while running; start/stop. */
 export function loop(win, step) {
-  let raf = 0, last = 0, on = false;
-  const frame = now => { if (!on) return; const dt = last ? Math.min(100, now - last) : 16; last = now; step(dt); raf = win.requestAnimationFrame(frame); };
+  let raf = null, last = null, on = false;
+  // A step can stop or even restart its own loop. Never enqueue a second chain.
+  const frame = now => {
+    raf = null;
+    if (!on) return;
+    const dt = last == null ? 1000 / 60 : Math.min(100, Math.max(0, now - last));
+    last = now;
+    step(dt);
+    if (on && raf === null) raf = win.requestAnimationFrame(frame);
+  };
   return {
-    start() { if (on) return; on = true; last = 0; raf = win.requestAnimationFrame(frame); },
-    stop() { on = false; win.cancelAnimationFrame(raf); },
+    start() { if (on) return; on = true; last = null; raf = win.requestAnimationFrame(frame); },
+    stop() { on = false; if (raf !== null) win.cancelAnimationFrame(raf); raf = null; },
     get running() { return on; },
   };
 }
