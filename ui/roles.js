@@ -746,7 +746,8 @@ export function rolesApp(ctx) {
     const name = String(current?.name || '').trim();
     if (!name) { ctx.notify('先写角色名', {error: true}); return; }
     button.disabled = true;
-    ctx.notify('正在读世界书和聊天，要等一会儿……');
+    const tags = String(current?.appearance || '').trim();
+    ctx.notify(tags ? '正在把现有外貌 tag 分进部位……' : '正在读世界书和聊天，要等一会儿……');
     let got;
     try { got = await api.readParts(name, {tags}); } catch (error) { ctx.notify(error.message, {error: true}); return; } finally { button.disabled = false; }
     const d = ctx.dialog('拆成部位', `<p class="hint">${tags ? '只是把你现有的外貌 tag 分进部位，没有新增也没有丢；拿不准的放在「外貌」。' : '读出来的部位，先看一眼再决定写不写。'}同名的部位和服装会被换掉，别的不动。</p><div class="code readonly">${partsPreview(got, esc)}</div><div class="actions">${btn('parts-chat-apply', '写进表单', 'primary')}</div>`);
