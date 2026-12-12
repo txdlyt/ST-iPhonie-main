@@ -588,7 +588,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       partsTried.add(id);
       partsQueue = partsQueue.then(async () => {
         try {
-          const got = await readParts(name, {tags: route.appearance}), now = settings().routes.find(x => x.id === route.id);
+          const got = await readParts(name, {tags: route.appearance, outfit: route.outfitFixed}), now = settings().routes.find(x => x.id === route.id);
           if (!now) return;
           const mine = now.appearanceParts || {}, parts = {...got.appearanceParts, ...mine};
           const sets = [...(now.outfitSets || []), ...got.outfitSets.filter(g => !(now.outfitSets || []).some(o => String(o.name).toLowerCase() === g.name.toLowerCase()))];
@@ -1016,17 +1016,17 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
    * 拆成部位: the same sources as readLook (card, 世界书, latest chat) put into the 分部位外貌 and 服装档案 of one role
    * (core/look-parts.js). Nothing is saved here; the role page shows the answer and the person decides.
    */
-  async function readParts(name, {tags = ''} = {}) {
+  async function readParts(name, {tags = '', outfit = ''} = {}) {
     name = String(name || '').trim();
     if (!name) throw Error('先写角色名');
     // The role already has an 外貌 tag: it is kept whole and sorted into the parts; details the card/世界书/chat state and the tag lacks
     // are added per part, each with its source quote (one without a found quote is dropped).
-    tags = String(tags || '').trim();
-    if (tags) {
+    tags = String(tags || '').trim(); outfit = String(outfit || '').trim();
+    if (tags || outfit) {
       const s = await lookSources(name), source = [s.cardText, s.lore, ...s.lines].join('\n');
-      const prompt = [sortPartsPrompt(name, tags, true), '', s.cardText ? `【角色卡】\n${s.cardText}\n` : '', s.lore ? `【世界书】\n${s.lore}\n` : '', s.lines.length ? `【聊天，旧到新】\n${s.lines.join('\n')}` : ''].filter(x => x !== '').join('\n');
-      const sorted = parseSortedTags(await askOnce(context(), prompt, 2500), tags, source);
-      if (!Object.keys(sorted.appearanceParts).length) throw Error('模型没有分出部位，再试一次');
+      const prompt = [sortPartsPrompt(name, tags || '（没写）', true, outfit), '', s.cardText ? `【角色卡】\n${s.cardText}\n` : '', s.lore ? `【世界书】\n${s.lore}\n` : '', s.lines.length ? `【聊天，旧到新】\n${s.lines.join('\n')}` : ''].filter(x => x !== '').join('\n');
+      const sorted = parseSortedTags(await askOnce(context(), prompt, 3000), tags, source, outfit);
+      if (!Object.keys(sorted.appearanceParts).length && !sorted.outfitSets.length) throw Error('模型没有分出部位，再试一次');
       return sorted;
     }
     const src = await lookSources(name);

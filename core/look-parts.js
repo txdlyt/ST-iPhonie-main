@@ -46,19 +46,16 @@ export const OUTFIT_PARTS = Object.freeze([
 ]);
 
 const BASIC = ['appearance', 'hair', 'face', 'features', 'accessories'];
-// The body is always whole: the picture model does not reason about what is "out of frame", so every composition takes every
-// part of the look (a 特写 still gets legs and feet). The names stay so macros written before keep working.
-const ALL_CHAR = CHAR_PARTS.map(p => p[0]);
 export const CHAR_MACROS = Object.freeze({
-  closeup: ['头部与面部特写', ALL_CHAR],
-  upper: ['上半身', ALL_CHAR],
-  cowboy: ['膝上七分身', ALL_CHAR],
-  full: ['全身', ALL_CHAR],
-  back: ['背影', ALL_CHAR],
-  lower: ['腰胯以下', ALL_CHAR],
-  foot: ['足部与下肢', ALL_CHAR],
-  bust: ['胸部特写', ALL_CHAR],
-  crotch: ['胯部局部', ALL_CHAR]
+  closeup: ['头部与面部特写', BASIC],
+  upper: ['上半身', [...BASIC, 'neck_shoulders', 'breasts', 'abdomen', 'arms', 'hands']],
+  cowboy: ['膝上七分身', [...BASIC, 'neck_shoulders', 'breasts', 'abdomen', 'arms', 'hands', 'hips', 'genitals', 'legs']],
+  full: ['全身', [...BASIC, 'neck_shoulders', 'breasts', 'abdomen', 'arms', 'hands', 'hips', 'genitals', 'anus', 'legs', 'feet']],
+  back: ['背影', ['appearance', 'hair', 'features', 'accessories', 'neck_shoulders', 'upper_back', 'arms', 'hands', 'hips', 'anus', 'legs', 'feet']],
+  lower: ['腰胯以下', ['hips', 'genitals', 'anus', 'legs', 'feet']],
+  foot: ['足部与下肢', ['legs', 'feet']],
+  bust: ['胸部特写', ['neck_shoulders', 'breasts']],
+  crotch: ['胯部局部', ['abdomen', 'hips', 'genitals', 'anus']]
 });
 export const OUTFIT_MACROS = Object.freeze({
   closeup: ['头部特写', ['headwear', 'top', 'accessories']],
@@ -226,7 +223,7 @@ export function macroRule(roles, only = null) {
   return [
     '角色宏：下面这些角色拆了部位，在他们的 角色 行的 tag 里用宏代替手写外貌和衣服，手机会按宏展开成他们存好的 tag。',
     '写法 $名称-构图-状态$：名称是角色名或服装档案名；构图和状态都只能用下面写的词，不要自己造。',
-    `角色构图（外貌部位不管选哪个都会全部带上）：${Object.entries(CHAR_MACROS).map(([k, v]) => `${k}（${v[0]}）`).join('、')}。角色状态：${CHAR_STATES.map(s => `${s}（${CHAR_STATE_NOTES[s]}）`).join('、')}。`,
+    `角色构图：${Object.entries(CHAR_MACROS).map(([k, v]) => `${k}（${v[0]}）`).join('、')}。角色状态：${CHAR_STATES.map(s => `${s}（${CHAR_STATE_NOTES[s]}）`).join('、')}。`,
     `服装构图：${Object.entries(OUTFIT_MACROS).map(([k, v]) => `${k}（${v[0]}）`).join('、')}。服装状态：${OUTFIT_STATES.map(s => `${s}（${OUTFIT_STATE_NOTES[s]}）`).join('、')}。`,
     '构图按这一幅画面能看到的范围选（特写用 closeup，半身 upper，全身 full，背影 back）；状态按身体此刻露出多少选；衣服的状态按穿得整不整齐选。一个角色可以同时写外貌宏和服装宏，如 $林澄-upper-covered$, $常服-upper-intact$。',
     '动作、表情、神情、视线、场景、光影仍然自己写，宏只管外貌和衣服。没有列在下面的角色照常写 tag。',
@@ -285,41 +282,49 @@ const tagKey = tag => String(tag || '').toLowerCase().replace(/[\s_]+/g, ' ').re
  * the part it belongs to; the code then keeps only tags that are in the pile, and a tag the model did not place goes to 外貌 (appearance),
  * so the parts hold exactly the tags the person already had.
  */
-export function sortPartsPrompt(name, tags, withSource = false) {
+export const FIXED_SET = '原设';
+export function sortPartsPrompt(name, tags, withSource = false, outfit = '') {
   return [
-    `你是出图提示词助手。下面是角色「${name}」已有的外貌 tag${withSource ? '，和角色卡、世界书、聊天资料' : ''}。把它们分进部位，目标是尽量还原这个角色的细节。`,
-    '规则：已有的每个 tag 都要保留、一字不改，只放进它所属的部位；整个人的特征（年龄、身高、体型、肤色、发型发色、瞳色）放 A.appearance、A.hair、A.face 这些对应的部位，不要放进腿、手、脚这类局部部位；拿不准的放 A.appearance。',
-    ...(withSource ? ['另外：资料里明确写了、而已有 tag 里没有的细节（某个部位的特征），可以用英文 tag 新增到对应部位；有新增的那一行末尾必须附 〔原文：「从资料里一字不改抄下来的一小段」〕。抄不出原文的新增不要写，不推断、不补充、不改颜色。'] : ['不许新增、改写、翻译、合并；每个 tag 只放一个部位。']),
+    `你是出图提示词助手。下面是角色「${name}」已有的外貌 tag${outfit ? '、固定着装 tag' : ''}${withSource ? '，和角色卡、世界书、聊天资料' : ''}。把它们分进部位，目标是尽量还原这个角色的细节。`,
+    '规则：已有的每个 tag 都要保留、一字不改，只放进它所属的部位；整个人的特征（年龄、身高、体型、肤色、发型发色、瞳色）放 A.appearance、A.hair、A.face 这些对应的部位，不要放进腿、手、脚这类局部部位；拿不准的放 A.appearance（服装的放 O.style）。',
+    ...(withSource ? ['另外：资料里明确写了、而已有 tag 里没有的细节（某个部位的特征，某件衣服或配饰），可以用英文 tag 新增到对应部位；有新增的那一行末尾必须附 〔原文：「从资料里一字不改抄下来的一小段」〕。抄不出原文的新增不要写，不推断、不补充、不改颜色。全裸的部位不写衣服，写 nude 即可。'] : ['不许新增、改写、翻译、合并；每个 tag 只放一个部位。']),
     '只输出下面格式的行，没有内容的部位整行不写，不要别的话、不要代码块：',
     ...CHAR_PARTS.map(([key, label, hint]) => `A.${key}：${label}（${hint}）的 tag，逗号分隔`),
-    '', '【已有外貌 tag】', tags
+    ...OUTFIT_PARTS.map(([key, label, hint]) => `O.${key}：服装的${label}（${hint}）的 tag，逗号分隔`),
+    '', '【已有外貌 tag】', tags, ...(outfit ? ['', '【已有固定着装 tag】', outfit] : [])
   ].join('\n');
 }
 /**
- * The answer to sortPartsPrompt as {appearanceParts, outfitSets: [], added, quotes}: every tag of the pile once; a tag that is not in the
- * pile is kept only when `source` is given and the line's 〔原文：「…」〕 is found in it (added: {part: [tags]}).
+ * The answer to sortPartsPrompt as {appearanceParts, outfitSets, added, quotes, dropped}. Every tag of the 外貌 pile (and of the 固定着装
+ * pile) comes back once; one not in the pile is kept only when `source` is given and the line's 〔原文：「…」〕 is found in it
+ * (added: {'A.hair': [tags], 'O.shoes': [tags]}). The clothes go into one set named 原设.
  */
-export function parseSortedTags(text, tags, source) {
-  const pile = splitTags(tags), byKey = new Map(pile.map(t => [tagKey(t), t])), used = new Set(), parts = {}, added = {}, quotes = {};
-  const hay = source === undefined ? null : flat(source);
+export function parseSortedTags(text, tags, source, outfit = '') {
+  const piles = {A: splitTags(tags), O: splitTags(outfit)}, parts = {A: {}, O: {}}, used = {A: new Set(), O: new Set()}, added = {}, quotes = {};
+  const maps = {A: new Map(piles.A.map(t => [tagKey(t), t])), O: new Map(piles.O.map(t => [tagKey(t), t]))};
+  const keys = {A: CHAR_KEYS, O: OUTFIT_KEYS}, hay = source === undefined ? null : flat(source);
   let dropped = 0;
   for (const line of String(text || '').split(/\r?\n/)) {
-    const m = line.trim().match(/^A\.([a-z_]+)\s*[:：]\s*(.+)$/i);
-    if (!m || !CHAR_KEYS.has(m[1])) continue;
-    let value = m[2], quote = '';
+    const m = line.trim().match(/^([AO])\.([a-z_]+)\s*[:：]\s*(.+)$/i);
+    if (!m) continue;
+    const side = m[1].toUpperCase(), part = m[2];
+    if (!keys[side].has(part)) continue;
+    let value = m[3], quote = '';
     const q = value.match(/\s*〔\s*原文\s*[:：]\s*[「"]?([\s\S]*?)[」"]?\s*〕\s*$/);
     if (q) { quote = q[1].trim(); value = value.slice(0, q.index); }
     const backed = hay !== null && flat(quote).length >= 2 && hay.includes(flat(quote));
     for (const tag of splitTags(value)) {
-      const key = tagKey(tag), own = byKey.get(key);
-      if (own) { if (used.has(key)) continue; used.add(key); (parts[m[1]] ||= []).push(own); }
-      else if (backed && !Object.values(parts).some(l => l.some(x => tagKey(x) === key))) { (parts[m[1]] ||= []).push(tag); (added[m[1]] ||= []).push(tag); quotes[`A.${m[1]}`] = quote; }
+      const key = tagKey(tag), own = maps[side].get(key);
+      if (own) { if (used[side].has(key)) continue; used[side].add(key); (parts[side][part] ||= []).push(own); }
+      else if (backed && !Object.values(parts[side]).some(l => l.some(x => tagKey(x) === key))) { (parts[side][part] ||= []).push(tag); (added[`${side}.${part}`] ||= []).push(tag); quotes[side === 'A' ? `A.${part}` : `O.${FIXED_SET}.${part}`] = quote; }
       else dropped++;
     }
   }
-  const rest = pile.filter(t => !used.has(tagKey(t)));
-  if (rest.length) parts.appearance = [...(parts.appearance || []), ...rest];
-  const out = {};
-  for (const [key, list] of Object.entries(parts)) out[key] = list.join(', ');
-  return {appearanceParts: cleanCharParts(out), outfitSets: [], sorted: true, unplaced: rest.length, added, quotes, dropped};
+  for (const [side, fallback] of [['A', 'appearance'], ['O', 'style']]) {
+    const rest = piles[side].filter(t => !used[side].has(tagKey(t)));
+    if (rest.length) parts[side][fallback] = [...(parts[side][fallback] || []), ...rest];
+  }
+  const join = obj => Object.fromEntries(Object.entries(obj).map(([k, l]) => [k, l.join(', ')]));
+  const outfitSets = Object.keys(parts.O).length ? cleanOutfitSets([{name: FIXED_SET, parts: join(parts.O)}]) : [];
+  return {appearanceParts: cleanCharParts(join(parts.A)), outfitSets, sorted: true, added, quotes, dropped};
 }

@@ -22,10 +22,10 @@ test('layers: common always, a state only when asked; weights keep their commas'
 
 test('macros: parts in standard order, by composition and state', () => {
   const r = [role()];
-  assert.equal(expandMacros('$林澄-closeup-covered$', r).text, 'silver_hair, long_hair, purple_eyes, medium_breasts, barefoot');
-  assert.equal(expandMacros('$林澄-upper-exposed$', r).text, 'silver_hair, long_hair, purple_eyes, medium_breasts, cleavage, barefoot');
+  assert.equal(expandMacros('$林澄-closeup-covered$', r).text, 'silver_hair, long_hair, purple_eyes');
+  assert.equal(expandMacros('$林澄-upper-exposed$', r).text, 'silver_hair, long_hair, purple_eyes, medium_breasts, cleavage');
   assert.equal(expandMacros('$林澄-full-nude$', r).text, 'silver_hair, long_hair, purple_eyes, medium_breasts, nipples, pussy, barefoot');
-  assert.equal(expandMacros('$小澄-closeup$, smile', r).text, 'silver_hair, long_hair, purple_eyes, medium_breasts, barefoot, smile');
+  assert.equal(expandMacros('$小澄-closeup$, smile', r).text, 'silver_hair, long_hair, purple_eyes, smile');
   assert.equal(expandMacros('$常服-full-disheveled$', r).text, 'white_shirt, open_shirt, pleated_skirt, skirt_lift, loafers');
   assert.equal(expandMacros('$常服-full-intact$', r).text, 'white_shirt, pleated_skirt, loafers');
 });
@@ -264,9 +264,24 @@ test('拆成部位（有外貌 tag）: the pile is kept whole, details with a fo
   const answer = 'A.appearance：1girl, fair_skin\nA.breasts：small breasts\nA.legs：slender_legs 〔原文：「纤细的小腿」〕\nA.hands：glowing_hands 〔原文：「发光的手」〕\nA.feet：barefoot';
   const got = parseSortedTags(answer, tags, source);
   assert.equal(got.appearanceParts.legs, 'slender_legs');
-  assert.deepEqual(got.added, {legs: ['slender_legs']});
+  assert.deepEqual(got.added, {'A.legs': ['slender_legs']});
   assert.ok(!JSON.stringify(got.appearanceParts).includes('glowing') && !JSON.stringify(got.appearanceParts).includes('barefoot'));
   assert.equal(got.dropped, 2);
   const kept = Object.values(got.appearanceParts).join(', ');
   for (const t of tags.split(', ')) assert.ok(kept.includes(t), t);
+});
+
+test('拆成部位: the 固定着装 goes into a 原设 outfit set, details need a quote', async () => {
+  const {parseSortedTags, sortPartsPrompt} = await import('../core/look-parts.js');
+  const outfit = 'nude, white_thighhighs';
+  const source = '头部：兔子发卡；颈部：二年级红色领结；腿部：纯白色及膝丝袜，学园制服皮鞋';
+  assert.ok(sortPartsPrompt('小雪', '1girl', true, outfit).includes(outfit));
+  const answer = 'A.appearance：1girl\nO.style：nude\nO.legwear：white_thighhighs\nO.headwear：bunny_hair_ornament 〔原文：「兔子发卡」〕\nO.shoes：loafers 〔原文：「学园制服皮鞋」〕\nO.accessories：gold_crown';
+  const got = parseSortedTags(answer, '1girl', source, outfit);
+  assert.equal(got.outfitSets.length, 1);
+  assert.equal(got.outfitSets[0].name, '原设');
+  assert.deepEqual(got.outfitSets[0].parts, {style: 'nude', legwear: 'white_thighhighs', headwear: 'bunny_hair_ornament', shoes: 'loafers'});
+  assert.deepEqual(got.added, {'O.headwear': ['bunny_hair_ornament'], 'O.shoes': ['loafers']});
+  assert.equal(got.dropped, 1);
+  assert.equal(got.quotes['O.原设.headwear'], '兔子发卡');
 });

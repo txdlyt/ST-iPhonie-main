@@ -746,11 +746,11 @@ export function rolesApp(ctx) {
     const name = String(current?.name || '').trim();
     if (!name) { ctx.notify('先写角色名', {error: true}); return; }
     button.disabled = true;
-    const tags = String(current?.appearance || '').trim();
-    ctx.notify(tags ? '正在把现有外貌 tag 分进部位……' : '正在读世界书和聊天，要等一会儿……');
+    const tags = String(current?.appearance || '').trim(), outfit = String(current?.outfitFixed || '').trim();
+    ctx.notify(tags || outfit ? '正在把现有外貌 tag 分进部位……' : '正在读世界书和聊天，要等一会儿……');
     let got;
-    try { got = await api.readParts(name, {tags}); } catch (error) { ctx.notify(error.message, {error: true}); return; } finally { button.disabled = false; }
-    const d = ctx.dialog('拆成部位', `<p class="hint">${tags ? '你现有的外貌 tag 一个不丢地分进部位；资料里写了、tag 里没有的细节会标成「新增」，附原文出处。' : '读出来的部位，先看一眼再决定写不写。'}同名的部位和服装会被换掉，别的不动。</p><div class="code readonly">${partsPreview(got, esc)}</div><div class="actions">${btn('parts-chat-apply', '写进表单', 'primary')}</div>`);
+    try { got = await api.readParts(name, {tags, outfit}); } catch (error) { ctx.notify(error.message, {error: true}); return; } finally { button.disabled = false; }
+    const d = ctx.dialog('拆成部位', `<p class="hint">${tags ? '你现有的外貌 tag 和固定着装 tag 一个不丢地分进部位（服装进「原设」这一套）；资料里写了、tag 里没有的细节会标成「新增」，附原文出处。' : '读出来的部位，先看一眼再决定写不写。'}同名的部位和服装会被换掉，别的不动。</p><div class="code readonly">${partsPreview(got, esc)}</div><div class="actions">${btn('parts-chat-apply', '写进表单', 'primary')}</div>`);
     d.body.addEventListener('click', e => {
       if (!e.target.closest('[data-action="parts-chat-apply"]')) return;
       applyParts(current, got);
