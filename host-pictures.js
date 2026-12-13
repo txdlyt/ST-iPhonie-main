@@ -39,7 +39,7 @@ const versionsOf = record => !record ? [] : Array.isArray(record.versions) ? rec
 // the viewer (image-viewer.js) is loaded the first time a picture is opened, not with the tavern
 let viewerLoad = null;
 const viewerCode = () => viewerLoad ||= import('./image-viewer.js').catch(error => { viewerLoad = null; throw error; });
-export function createPictureHost({context, redrawMessage = (id, message) => context().updateMessageBlock?.(id, message), settings, backend, marker, scheduleRender, openDraw, notice, voice = null, phone = null, audio = null, speakers = () => [], voiced: lined = () => {}, outfitChanged = () => {}, wardrobeTags = () => null}) {
+export function createPictureHost({context, redrawMessage = (id, message) => context().updateMessageBlock?.(id, message), settings, backend, marker, scheduleRender, openDraw, notice, voice = null, phone = null, audio = null, speakers = () => [], voiced: lined = () => {}, outfitChanged = () => {}, wardrobeTags = () => null, wardrobeReady = () => Promise.resolve(null)}) {
   const storyLooks = new WeakMap(), parsedPics = new WeakMap();
   function messagePics(message) {
     const raw = message?.mes || '';
@@ -179,6 +179,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     if (!words) throw Object.assign(Error('请先写提示词'), {code: 'NO_PROMPT'});
     if (!backend.drawReady()) throw Object.assign(Error(backend.drawMissing()), {code: 'NOT_READY'});
     const s = settings(), own = {...sizeFor(s.draw.params, size), ...(Number.isInteger(seed) && seed >= 0 ? {seed} : {})};
+    await wardrobeReady?.().catch(() => null);
     const inputs = inputsFor({...s, draw: {...s.draw, params: {...s.draw.params, ...own}}}, {prompt: words, characters: characters.map(String), spec: null});
     const permission = await allowed(ask, inputs.params, who || '其他插件');
     if (!permission) throw Object.assign(Error(ask ? '这张图要花钱，没有确认' : '这张图要花钱，需要确认后再画'), {code: 'PAID'});
@@ -231,15 +232,22 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     if (!message || preparingImages.has(key) || selectionJobs.has(message)) return;
     if (jobs.get(key)?.state === 'generating') { if (interactive) notice('这张图已经在画了（或卡在队列里）。点「取消」后再重画'); return; }
     const source = storyDrawSource(settings().draw);
-    const inputs = prepared?.inputs ?? inputsFor(settings(), tag, message.mes, message), plan = prepared?.plan ?? storyReferences(message, tag, inputs);
-    const current = () => {
-      const live = context().chat[id];
-      return sameStoryMsg(live, message) && live.swipe_id === swipe && storyDrawSource(settings().draw) === source &&
-        (!plan.refs.length || settings().draw.storyNaiRef === true) && (!valid || valid()) &&
-        (permission !== 'free' || backend.drawQuote(inputs.params, {refs:plan.refs}).free === true);
-    };
+    let inputs, plan, current;
     preparingImages.add(key);
     try {
+      if (!prepared) {
+        await wardrobeReady?.().catch(() => null);
+        const live = context().chat[id];
+        if (!sameStoryMsg(live, message) || live.swipe_id !== swipe || storyDrawSource(settings().draw) !== source || (valid && !valid()) || selectionJobs.has(message)) return;
+      }
+      inputs = prepared?.inputs ?? inputsFor(settings(), tag, message.mes, message);
+      plan = prepared?.plan ?? storyReferences(message, tag, inputs);
+      current = () => {
+        const live = context().chat[id];
+        return sameStoryMsg(live, message) && live.swipe_id === swipe && storyDrawSource(settings().draw) === source &&
+          (!plan.refs.length || settings().draw.storyNaiRef === true) && (!valid || valid()) &&
+          (permission !== 'free' || backend.drawQuote(inputs.params, {refs:plan.refs}).free === true);
+      };
       await plan.ready;
       if (!current()) return;
       permission ??= await allowed(interactive, inputs.params, '', plan.refs);
@@ -684,6 +692,8 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     // Subscription lookup can be asynchronous. Recheck the exact branch and connection before queueing.
     if (!backend.drawReady()) return;
     if (!valid()) return;
+    await wardrobeReady?.().catch(() => null);
+    if (!valid()) return;
     let unreadTold = false;
     for (const tag of tags) {
       const curMsg = liveMsg();
@@ -885,8 +895,8 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       } else generate(id, tag, {interactive: true});
     }
     if (action === 'cancel') backend.drawQueue?.cancel?.(jobKey(id, tag));
-    if (action === 'open') openDraw({...inputsFor(settings(), tag, message.mes, message), tag: tag.prompt, seed: pic?.seed});
-    if (action === 'fold' || action === 'unfold') { folds.set(id + ':' + tag.hash, action === 'fold'); paint(id); }
+    if (action === 'open') Promise.resolve(wardrobeReady?.()).catch(() => null).then(() => openDraw({...inputsFor(settings(), tag, message.mes, message), tag: tag.prompt, seed: pic?.seed}));
+    if (action === 'fold' || action === 'unfold') { folds.set(id + ':' + tag.hash, action === 'fold'); scheduleRender([id]); }
     if ((action === 'prev' || action === 'next') && pic) {
       keep(message, tag.hash, versionsOf(stored(message, tag.hash)), pic.index + (action === 'next' ? 1 : -1));
       saveSoon();
@@ -1317,6 +1327,8 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       storyDrawSource(settings().draw) === source && !!settings().draw.storyNaiRef === useRef;
     const tags = parsePictures(raw).filter(tag => !shown(message, tag.hash));
     if (!tags.length) { notice('这层楼的图片已经生成'); return false; }
+    await wardrobeReady?.().catch(() => null);
+    if (!valid()) return false;
     const shots = [];
     for (const tag of tags) {
       const inputs = inputsFor(settings(), tag, raw, message), plan = storyReferences(message, tag, inputs);

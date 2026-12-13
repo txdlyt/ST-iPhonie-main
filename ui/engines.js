@@ -680,7 +680,12 @@ export function enginesApp(ctx) {
   }
   function renderList() {
     delete v.root.dataset.engine;
+    const vault = api.syncStatus?.()?.vault;
+    const vaultCard = vault?.needsUnlock
+      ? `<div class="vault-banner" data-engines-vault><span class="vault-banner-ico" aria-hidden="true">${icon('lock')}</span><div class="vault-banner-copy"><strong>酒馆里有加密保存的 ${vault.remote?.count || 0} 个密钥</strong><small>${vault.passwordChanged ? '另一台设备已更换主密码，重新输入主密码即可恢复。' : '不用一个个重填，输入主密码一键恢复全部引擎密钥。'}</small></div>${btn('vault-unlock', icon('unlock') + '恢复密钥', 'chip-button')}</div>`
+      : '';
     v.draw(heading('引擎', help('卡片分四个卡包：音乐（写歌时唱歌的服务，在音乐 App 的「写歌」里用；ElevenLabs 和 MiniMax 也能唱，用语音卡的密钥）、图像（绘图用的 NovelAI、GPT 生图、ComfyUI，绘图 App 里选用哪个画）、语音（Fish Audio、MiniMax、ElevenLabs、小米 MiMo）、文字（写手机里的字的文字模型，和给聊天记忆找旧聊天的向量模型）。点一张卡片把它抽到这个卡包的最前面，再点一下打开，查看连接和全部参数。ElevenLabs 和 Fish 的卡片上显示剩余额度。\n卡片只显示密钥是否保存，不显示内容；“已保存”不代表鉴权成功。'), `Wallet · ${String(GROUPS.reduce((n, g) => n + g.ids.length, 0)).padStart(2, '0')}`)
+      + vaultCard
       + GROUPS.map(g => {
         const [note, count] = pocketNote(g), stack = g.ids.slice().sort((a, b) => order.indexOf(a) - order.indexOf(b));
         return `<section class="card-pocket" data-pocket="${g.id}" data-engine="${stack.at(-1)}" aria-label="${g.title}卡包">
@@ -928,24 +933,27 @@ export function enginesApp(ctx) {
       if (!t.profile) list.unshift(['', '请选择一个酒馆连接配置']);
       return list;
     };
-    const modeHelp = '· 填写接口地址（浏览器直连）：从当前浏览器直接请求你的 OpenAI 兼容接口。\n· 填写接口地址（经酒馆后端代理）：由酒馆后端（/proxy/）转发聊天与读取模型请求，可解决跨域（CORS）或手机访问电脑中转的问题；需要在酒馆 config.yaml 里把 enableCorsProxy 设为 true 并重启酒馆。\n· 使用酒馆连接配置（Connection Profile）：直接选用酒馆「API 连接 → 连接配置」里保存的其他模型，全程走酒馆后端，不影响正文主模型，也不必重复填密钥。\n\n三种方式都会将请求与回复完整记录在小手机「日志」中。';
+    const isArk = /volces\.com|volcengine/i.test(t.url || '');
+    const isArkCoding = /volces\.com\/api\/coding/i.test(t.url || '');
+    const modeHelp = '· 填写接口地址（浏览器直连）：从当前浏览器直接请求你的 OpenAI 兼容接口。\n· 填写接口地址（经酒馆后端转发）：经酒馆原生后端接口转发聊天与读取模型，不走 /proxy/，既能解决跨域（CORS），也不会与云酒馆的 Basic Auth 账号密码登录冲突，也无需手动开启 enableCorsProxy。\n· 使用酒馆连接配置（Connection Profile）：直接选用酒馆「API 连接 → 连接配置」里保存的其他模型，全程走酒馆后端，不影响正文主模型，也不必重复填密钥。\n\n三种方式都会将请求与回复完整记录在小手机「日志」中。';
     v.root.dataset.engine = 'llm';
     v.draw(heading('文字模型', custom && (saved || all.presets.length > 1) ? moreButton() : '', 'Text Card')
       + card('llm', 'div')
-      + groupTitle('谁来写手机里的字', help('手机里的字：聊天回复、朋友圈、来电，以及正文配图时挑画面。正文本身始终用酒馆的模型。\n酒馆主模型：和正文一样，用酒馆当前连接的模型，换了酒馆的模型手机也跟着换。\n自定义接口：用你自己的 OpenAI 兼容接口（可选浏览器直连或经酒馆后端代理），或直接选用酒馆里保存的其他「连接配置（Connection Profile）」，正文和手机可以用不同的模型。'))
+      + groupTitle('谁来写手机里的字', help('手机里的字：聊天回复、朋友圈、来电，以及正文配图时挑画面。正文本身始终用酒馆的模型。\n酒馆主模型：和正文一样，用酒馆当前连接的模型，换了酒馆的模型手机也跟着换。\n自定义接口：用你自己的 OpenAI 兼容接口（可选浏览器直连或经酒馆后端转发），或直接选用酒馆里保存的其他「连接配置（Connection Profile）」，正文和手机可以用不同的模型。'))
       + `<div class="group pad"><div class="segmented" style="margin:0">${[['tavern', '酒馆主模型'], ['custom', '自定义接口']].map(([k, l]) => `<button type="button" data-action="text-source" data-source="${k}" aria-pressed="${all.source === k}">${l}</button>`).join('')}</div>
 </div>`
       + (custom ? groupTitle('接口', help('可以存好几套自定义接口：连接方式、地址/配置、模型、密钥、温度、长度各一份，点一下切换正在用的那套。每套的密钥分开保存；删掉一套（右上角「⋯」），它的密钥也一起删掉。切换、新建、删除和改名都要点下面的「保存」才生效。'))
         + `<div class="group pad"><div class="text-presets">${all.presets.map(p => `<button type="button" class="combo-chip" data-action="text-preset" data-id="${esc(p.id)}" aria-pressed="${p.id === all.active}">${esc(p.name)}</button>`).join('')}${btn('text-new', icon('add'), 'chip-button', 'aria-label="新建一套接口"')}</div>
           ${field('名字', input('text-name', t.name, 'text', 'maxlength="40" autocomplete="off"'))}
-          ${field('连接方式', select('text-mode', mode, [['direct', '填写接口地址（浏览器直连）'], ['proxy', '填写接口地址（经酒馆后端代理）'], ['profile', '使用酒馆连接配置（Connection Profile）']]), modeHelp)}
+          ${field('连接方式', select('text-mode', mode, [['direct', '填写接口地址（浏览器直连）'], ['proxy', '填写接口地址（经酒馆后端转发）'], ['profile', '使用酒馆连接配置（Connection Profile）']]), modeHelp)}
           ${mode === 'profile'
             ? (tavernProfiles.available && (tavernProfiles.profiles.length || t.profile)
               ? field('酒馆连接配置', select('text-profile', t.profile || '', profileOptions()), '来自酒馆「API 连接 → 连接配置」。小手机会在后台通过所选配置向酒馆后端发请求，不会切走当前写正文的主模型。')
-              : `<p class="hint">${tavernProfiles.available ? '酒馆里还没有可用的连接配置：请先到酒馆顶部「API 连接 → 连接配置」新建并保存一套配置，再回到这里选择。' : '当前酒馆未启用「连接配置（Connection Manager）」扩展或版本不支持。可以在酒馆扩展管理里开启，或改用「经酒馆后端代理」。'}</p>`)
-            : `${field('接口地址', input('text-url', t.url, 'url', 'autocomplete="off" placeholder="https://api.openai.com/v1"'), '填到 /v1 为止，后面的 /chat/completions 不用写。OpenAI 格式的服务都可以：OpenAI、DeepSeek、OpenRouter、硅基流动、各种中转站。如果接口不允许网页直接访问（CORS），把上面的「连接方式」改成「经酒馆后端代理」即可。')}
-          ${keyBox('API Key', saved && hint, '这个接口的密钥（本地模型可以不填）', '填完点一下别处就保存了。密钥只保存在当前浏览器和酒馆地址，不会写进设置或备份。', t.id)}
-          ${field('模型', /volces\.com|volcengine/i.test(t.url || '') ? input('text-model', t.model, 'text', 'autocomplete="off" placeholder="推理接入点 ID（ep- 开头）或模型名"') : `<div class="music-selfhost">${input('text-model', t.model, 'text', 'autocomplete="off" placeholder="例如 gpt-4o-mini、deepseek-chat"')}${btn('text-models', icon('refresh') + '读取', 'secondary small')}</div>`, /volces\.com|volcengine/i.test(t.url || '') ? '火山方舟没有模型列表：直接填推理接入点 ID（ep- 开头）或开通了的模型名，在火山方舟控制台的「在线推理」或「开通管理」里能看到。' : '「读取」列出这个接口有哪些模型，点一个就选上。')}
+              : `<p class="hint">${tavernProfiles.available ? '酒馆里还没有可用的连接配置：请先到酒馆顶部「API 连接 → 连接配置」新建并保存一套配置，再回到这里选择。' : '当前酒馆未启用「连接配置（Connection Manager）」扩展或版本不支持。可以在酒馆扩展管理里开启，或改用「经酒馆后端转发」。'}</p>`)
+            : `${field('接口地址', input('text-url', t.url, 'url', 'autocomplete="off" placeholder="https://api.openai.com/v1"'), '填到 /v1（或火山方舟 /v3）为止，后面的 /chat/completions 不用写。OpenAI 格式的服务都可以：OpenAI、DeepSeek、OpenRouter、硅基流动、火山方舟、各种中转站。如果接口不允许网页直接访问（CORS），或使用火山 Coding Plan（https://ark.cn-beijing.volces.com/api/coding/v3），把「连接方式」改成「经酒馆后端转发」即可。')}
+          ${isArkCoding && mode === 'direct' ? '<p class="hint">火山方舟 Coding Plan 建议把上面的「连接方式」切换为「经酒馆后端转发」或「使用酒馆连接配置」，并填写 Coding Plan 专属密钥与套餐支持的模型名（官方对非编程场景可能有风控与限额）。</p>' : ''}
+          ${keyBox('API Key', saved && hint, isArkCoding ? 'Coding Plan 专属 API Key' : '这个接口的密钥（本地模型可以不填）', '填完点一下别处就保存了。密钥只保存在当前浏览器和酒馆地址，不会写进设置或备份。', t.id)}
+          ${field('模型', isArk ? input('text-model', t.model, 'text', `autocomplete="off" placeholder="${isArkCoding ? '例如 ark-code-latest、doubao-seed-2.0-code' : '推理接入点 ID（ep- 开头）或模型名'}"`) : `<div class="music-selfhost">${input('text-model', t.model, 'text', 'autocomplete="off" placeholder="例如 gpt-4o-mini、deepseek-chat"')}${btn('text-models', icon('refresh') + '读取', 'secondary small')}</div>`, isArkCoding ? '火山方舟 Coding Plan 没有公开模型列表：直接填套餐支持的模型名（如 ark-code-latest、doubao-seed-2.0-code 等，以火山方舟控制台为准），请使用 Coding Plan 专属密钥并开启「经酒馆后端转发」或「使用酒馆连接配置」。注意：火山官方 Coding Plan 面向编程工具，非编程调用可能有风控或限额。' : isArk ? '火山方舟没有模型列表：直接填推理接入点 ID（ep- 开头）或开通了的模型名，在火山方舟控制台的「在线推理」或「开通管理」里能看到；Coding Plan 请填 https://ark.cn-beijing.volces.com/api/coding/v3 与专属密钥。' : '「读取」列出这个接口有哪些模型，点一个就选上。')}
           <div class="combo-menu model-list" data-model-list ${models.length ? '' : 'hidden'}>${models.map(m => `<button type="button" class="combo-chip" data-action="text-pick" data-model="${esc(m)}" aria-pressed="${m === t.model}">${esc(m)}</button>`).join('')}</div>
           <p class="hint" data-text-status></p>`}
           ${field('温度', input('text-temperature', t.temperature, 'number', 'min="0" max="2" step="0.05"'), '越高越随性，越低越稳定。0.7–1 比较常用。')}
@@ -1057,6 +1065,7 @@ export function enginesApp(ctx) {
     return true;
   };
   v.refresh = () => { if (!engine) render(); };
+  v.onSync = () => { if (!engine) render(); };
   if (api.keyStatus('nai')) loadSubscription(false);
 
   v.on('input', '[data-field]', el => {
@@ -1117,8 +1126,13 @@ export function enginesApp(ctx) {
         return;
       }
       if (!['name', 'url', 'model', 'temperature', 'maxTokens', 'thinking', 'stream'].includes(key)) return;
+      const prevUrl = preset.url || '';
       preset[key] = key === 'stream' ? el.value !== 'off' : ['temperature', 'maxTokens'].includes(key) ? Number(el.value) : el.value.trim();
       changed();
+      if (key === 'url' && (/volces\.com|volcengine/i.test(prevUrl) !== /volces\.com|volcengine/i.test(preset.url || '')
+        || /volces\.com\/api\/coding/i.test(prevUrl) !== /volces\.com\/api\/coding/i.test(preset.url || ''))) {
+        render();
+      }
       return;
     }
     if (el.dataset.field === 'gpt-model') { api.saveDraw({gpt: {model: el.value.trim()}}); updateGptModels(); return; }
@@ -1244,6 +1258,28 @@ export function enginesApp(ctx) {
   v.on('click', '[data-action]', (el, event) => act(el.dataset.action, el, event));
   async function act(action, el, event) {
     switch (action) {
+      case 'vault-unlock': {
+        const vault = api.syncStatus?.()?.vault || {};
+        const d = ctx.dialog('恢复酒馆加密密钥', `<p class="help-copy" data-keep-hint>酒馆里加密保存着 ${vault.remote?.count || 0} 个引擎的密钥${vault.remote?.deviceName ? `（来自 ${esc(vault.remote.deviceName)}）` : ''}。输入主密码即可恢复到当前浏览器。</p>
+          <div class="group pad">${field('主密码', input('engines-vault-pass', '', 'password', 'autocomplete="current-password" placeholder="输入加密密钥主密码"'))}</div>
+          <div class="actions">${btn('engines-vault-go', icon('unlock') + '解锁并恢复', 'primary')}</div>`);
+        d.body.addEventListener('click', async e => {
+          const go = e.target.closest('[data-action=engines-vault-go]');
+          if (!go || go.disabled) return;
+          const pass = d.body.querySelector('[data-field=engines-vault-pass]')?.value || '';
+          if (!pass) { ctx.notify('请先输入主密码', {error: true}); return; }
+          go.disabled = true;
+          try {
+            const res = await api.unlockKeyVault(pass, {mode: 'merge'});
+            d.close();
+            if (api.keyStatus('nai')) loadSubscription(true);
+            for (const id of PRICED) balances.delete(id);
+            render();
+            ctx.notify(res.restored ? `已恢复 ${res.restored} 个引擎密钥` : '主密码已解锁，密钥已是最新');
+          } catch (error) { go.disabled = false; ctx.notify(error.message, {error: true}); }
+        });
+        break;
+      }
       case 'choose-voice-model': {
         const id = engine, connection = draft();
         if (!id || !connection) break;

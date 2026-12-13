@@ -395,9 +395,11 @@ export interface VoiceTextOptions { mode: 'translation' | 'original' | 'both'; a
 /** 朋友圈 options; its rules are the chat preset's rules used in 朋友圈. */
 /** 来电: characters call by themselves every `every` story replies, at most `dailyMax` a day; `ring` seconds before a missed call. */
 /** 文字模型: who writes the phone's text. 'tavern' = the tavern's connected model; 'custom' = an OpenAI-compatible API (key kept as KeyEngine 'llm'). */
-export interface SyncSettings { enabled: boolean; /** false until the person has chosen what to keep after switching on */ chosen?: boolean; /** parts not kept in the tavern */ skip: string[]; }
-export interface SyncStatus { enabled: boolean; chosen?: boolean; skip: string[]; available: boolean; parts: Record<string, string>; busy: boolean; pending: boolean; error: string; lastAt: number; memoryAt: number;
-    remote: { savedAt: number; deviceName: string; device: string } | null; lastResult?: { pulled: string[]; pushed: string[]; merged: string[] }; }
+export interface SyncSettings { enabled: boolean; /** false until the person has chosen what to keep after switching on */ chosen?: boolean; /** parts not kept in the tavern */ skip: string[]; bookshelfFiles?: boolean; phoneAppearance?: boolean; keyVault?: boolean; hintDismissed?: boolean; }
+export interface KeyVaultRemoteMeta { updatedAt: number; device: string; deviceName: string; engines: KeyEngine[]; count: number; salt: string; rounds: number; }
+export interface KeyVaultStatus { busy: boolean; unlocked: boolean; hasRemote: boolean; needsUnlock: boolean; passwordChanged: boolean; pendingPush: boolean; error: string; syncedAt: number; remote: KeyVaultRemoteMeta | null; cryptoAvailable: boolean; }
+export interface SyncStatus { enabled: boolean; chosen?: boolean; skip: string[]; bookshelfFiles: boolean; phoneAppearance: boolean; keyVault: boolean; hintDismissed: boolean; available: boolean; parts: Record<string, string>; busy: boolean; pending: boolean; error: string; lastAt: number; memoryAt: number;
+    remote: { savedAt: number; deviceName: string; device: string } | null; lastResult?: { pulled: string[]; pushed: string[]; merged: string[] }; vault: KeyVaultStatus; }
 export interface TextPreset { id: string; name: string; url: string; model: string; temperature: number; maxTokens: number; /** 关掉思考 sends enable_thinking: false and thinking: disabled */ thinking?: 'auto' | 'off'; stream?: boolean; /** Route direct OpenAI-compatible requests through SillyTavern's /proxy/ endpoint. */ proxy?: boolean; /** Route requests through a saved SillyTavern Connection Manager profile id. */ profile?: string; }
 export interface TextSettings { source: 'tavern' | 'custom'; active: string; presets: TextPreset[]; }
 /** 向量模型: an OpenAI-compatible Embeddings API; off = 记忆 searches locally. */
@@ -437,7 +439,7 @@ export interface PeekSnapshot { id: string; kind: 'peek'; name: string; at: numb
 export interface PeekPicture { text: string; tags: string; photoId?: string; imageVersions?: string[]; state?: 'waiting' | 'done' | 'failed'; note?: string; }
 export interface MomentComment { id: string; from: string; to?: string; text: string; at: number; }
 /** author and comment names are 'me' for the user. */
-export interface MomentPost { id: string; author: string; text: string; at: number; source: 'manual' | 'auto' | 'me'; photoId?: string; imageTags?: string; imageVersions?: string[]; imageState?: 'waiting' | 'done' | 'failed'; imageNote?: string; likes: string[]; comments: MomentComment[]; }
+export interface MomentPost { id: string; author: string; text: string; at: number; source: 'manual' | 'auto' | 'me'; photoId?: string; imageTags?: string; imageCaption?: string; imageVersions?: string[]; imageState?: 'waiting' | 'done' | 'failed'; imageNote?: string; likes: string[]; comments: MomentComment[]; }
 /** 表情包: a picture on the web by name (the name is what the model writes). */
 export interface Sticker { name: string; url: string; }
 export interface WebPageShare {
@@ -807,6 +809,10 @@ export interface BackendFacade {
     saveVoicePool(list: VoicePoolEntry[], groups?: DrawStyleGroup[] | null): VoicePoolEntry[];
     /** 自动挑音色 for one character again (in the tavern): resolves to the saved route, marked autoVoice. */
     autoPickVoice?(name: string): Promise<Route>;
+    /** Lists available character card, user persona and world-info sources for one-click role extraction. */
+    roleExtractSources?(): Promise<{ cardName: string; hasCharCard: boolean; cardChars: number; userName: string; hasUserPersona: boolean; userChars: number; books: Array<{ name: string; from: string[]; entryCount: number; chars: number; defaultChecked: boolean }> }>;
+    /** Extracts candidate roles from selected character card, user persona and world-info sources. */
+    roleExtractRun?(options?: { includeChar?: boolean; includeUser?: boolean; books?: string[]; includeAppearance?: boolean; signal?: AbortSignal }): Promise<{ roles: Array<{ name: string; aliases: string[]; gender: string; relation: string; persona: string; appearance?: string; exists: boolean; existingName: string }>; stats: { truncated: boolean; totalChars: number; loreCount: number } }>;
     deleteRoute(id: string): Settings;
     /** Several at once: one save. */
     deleteRoutes(ids: string[]): Settings;
@@ -1247,6 +1253,20 @@ export interface BackendFacade {
     syncNow(): Promise<SyncStatus>;
     /** Deletes the phone's copy in the tavern; resolves to how many files went (0: there was none). */
     clearSyncFiles(): Promise<number>;
+    /** Inspects whether an encrypted key vault exists in the tavern without changing local keys. */
+    inspectKeyVault(): Promise<KeyVaultStatus>;
+    /** Enables encrypted key vault sync to the tavern using a master password (>= 6 chars). */
+    enableKeyVault(password: string): Promise<{ count: number; restored: number; status: SyncStatus }>;
+    /** Unlocks and restores keys from the tavern's encrypted key vault using the master password. */
+    unlockKeyVault(password: string, options?: { mode?: 'merge' | 'replace' }): Promise<{ restored: number; engines: KeyEngine[]; status: SyncStatus }>;
+    /** Re-encrypts local keys under a new master password and uploads to the tavern. */
+    changeKeyVaultPassword(password: string): Promise<{ count: number; status: SyncStatus }>;
+    /** Turns off encrypted key vault sync (optionally deleting the remote encrypted file; local keys stay untouched). */
+    disableKeyVault(options?: { removeRemote?: boolean }): Promise<SyncStatus>;
+    /** Deletes only the encrypted key vault file from the tavern; local keys stay untouched. */
+    clearKeyVault(): Promise<SyncStatus>;
+    /** Runs one encrypted key vault sync cycle with the tavern. */
+    syncKeyVaultNow(): Promise<KeyVaultStatus>;
     /** Model ids the custom text API lists (a free connection check); `draft` are options not saved yet. */
     textModels(draft?: TextPatch): Promise<string[]>;
     /** Checks NovelAI or the relay: the drawing route (an empty request, nothing drawn, no Anlas) and the subscription. */
@@ -1271,7 +1291,7 @@ export interface BackendFacade {
     listMoments(): Promise<MomentPost[]>;
     getMoment(id: string): Promise<MomentPost | null>;
     /** A post by the user. */
-    postMoment(post: { text: string; photoId?: string }): Promise<MomentPost>;
+    postMoment(post: { text: string; photoId?: string; imageCaption?: string }): Promise<MomentPost>;
     likeMoment(id: string, on?: boolean): Promise<MomentPost>;
     /** One of the pictures drawn for a post (its photoId or imageVersions) becomes the one shown. */
     momentsPickImage(id: string, photoId: string, replace?: boolean): Promise<unknown>;
