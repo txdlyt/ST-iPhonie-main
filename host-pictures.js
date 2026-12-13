@@ -324,7 +324,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   }
   /** The picture planner's request for one reply, with the story's 世界书 and the card's 名单. */
   async function pictureRequest(id, source, {manual = false} = {}) {
-    const s = settings(), baibai = usesBaibai(s.draw), prior = baibai ? floorsBefore(id) : before(id);
+    const s = settings(), baibai = usesBaibai(s.draw), prior = baibai ? floorsBefore(id) : before(id, 2, true);
     // manual: someone asked for this floor's pictures: at least one, even where 柏宝绘 may come back with none.
     return planRequest(s, {message: source, before: prior, only: castNow(), lore: await storyLore(prior, source), outfits: wantsOutfits(s.draw) ? outfitsNow(id) : [], min: manual ? 1 : null,
       ...(baibai ? {charCard: cardText(), persona: personaText(), target: {role: 'assistant', name: context().chat?.[id]?.name}} : {})});
@@ -374,13 +374,14 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   function outfitDelete(name) { saveBook(forgetOutfit(outfitBook(), name)); return outfitsList(); }
   function outfitsClear() { saveBook({}); return []; }
   /** Earlier messages for the planner: names and plain text, oldest first. */
-  function before(id, limit = 2) {
+  // tail: the end of each floor (where it stopped: who has what on by then) instead of its first 600 characters. Pictures use it.
+  function before(id, limit = 2, tail = false) {
     const chat = context().chat, out = [];
     for (let i = id - 1; i >= 0 && out.length < limit; i--) {
       const m = chat[i];
       if (!m || m.is_system) continue;
       const text = plainStory(withoutPictures(m.mes), [], settings().narration);
-      if (text) out.unshift({name: m.name || (m.is_user ? '我' : '角色'), text: text.slice(0, 600)});
+      if (text) out.unshift({name: m.name || (m.is_user ? '我' : '角色'), text: tail ? text.slice(-600) : text.slice(0, 600)});
     }
     return out;
   }
