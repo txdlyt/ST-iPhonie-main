@@ -141,6 +141,8 @@ export interface GeneralSettings {
     autoplay?: boolean;
     /** 衣柜's 正在穿 and the picture planner's 当前服装 follow each other (default on). */
     outfitSync?: boolean;
+    /** 新角色自动读外貌 (on unless false). */
+    autoLook?: boolean;
     floatingEnabled: boolean;
     waveformEnabled: boolean;
     /** Built-in wallpapers move slowly (clouds, stars, bubbles, leaves, fireflies). */

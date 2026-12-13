@@ -28,7 +28,7 @@ import {DRAW_ENGINES, DRAW_ENGINE_NAMES, defaultGpt, normalizeGpt, defaultComfy,
 import {defaultPixai, normalizePixai} from './pixai.js';
 import {escapeHTML, isPlaceholderRole} from './protocol.js';
 import {baibaiDrawPreset, baibaiMessages, baibaiBodies, baibaiOutfits, isBaibai} from './draw-baibai.js';
-import {OUTFIT_RULE, OUTFIT_RULE_NL, outfitBlock, outfitLines} from './outfits.js';
+import {OUTFIT_RULE, OUTFIT_RULE_NL, outfitBlock, outfitLines, changeLines} from './outfits.js';
 
 const primaryRoleRule = draw => draw?.engine === 'nai' && draw.storyNaiRef ? '\n多人配图可在出图块里写一行「主角：名字」，名字取自本张图的角色行。' : '';
 // (fork) The registered looks are put in front of every person by the phone; the planner must not say them again in other words, or the two disagree.
@@ -703,6 +703,8 @@ export function readOutfits(answer) {
   for (const o of [...baibaiOutfits(answer), ...outfitLines(answer)]) found.set(o.name, o);
   return [...found.values()];
 }
+/** Who changed some of their clothes, by garment: the phone's 换装 lines. [{name, ops}] */
+export const readOutfitChanges = answer => changeLines(answer);
 /** The preset in use keeps 当前服装 (the clothes each person wears, per chat). */
 export const wantsOutfits = draw => !!activePreset(draw)?.outfits;
 /** 柏宝绘's range of pictures for a reply: {min, max}; null for the other presets (a fixed number of them). */
@@ -934,7 +936,7 @@ export function hashText(value) {
 
 /** 姐姐、阿姨、护士… are how people are called or what they do, not who they are: never a name to register. */
 export const isAddressTerm = name => /^(?:[大小老]?(?:姐姐?|哥哥?|妹妹?|弟弟?|姨|阿姨|叔叔?|伯伯?|姑姑?|舅舅?|妈妈?|爸爸?|奶奶|爷爷|婆婆|公公|嫂子|姐夫)|(?:护士|医生|大夫|老师|老板|老板娘|店员|服务员|师傅|同学|女士|先生|小姐|美女|帅哥|姑娘|大妈|大爷|路人|陌生人|她|他)(?:们)?)$/.test(String(name || '').trim());
-const FIELDS = {去掉: 'dropLook', 画幅: 'size', 尺寸: 'size', 场景: 'tags', 基础: 'tags', 描述: 'nl', 角色: 'cast', 人物: 'cast', 主角: 'primary', 新外貌: 'register', 登记: 'register', 思路: 'thought', 位置: 'at', 负面: 'negative', 原样: 'whole', 服装: 'outfitLine', 外貌变化: 'appearance'};
+const FIELDS = {去掉: 'dropLook', 画幅: 'size', 尺寸: 'size', 场景: 'tags', 基础: 'tags', 描述: 'nl', 角色: 'cast', 人物: 'cast', 主角: 'primary', 新外貌: 'register', 登记: 'register', 思路: 'thought', 位置: 'at', 负面: 'negative', 原样: 'whole', 服装: 'outfitLine', 换装: 'outfitLine', 外貌变化: 'appearance'};
 const BLOCK_LINE_SPLIT = /\r?\n|\s+(?=(?:画幅|尺寸|场景|基础|描述|角色|人物|主角|新外貌|登记|外貌变化|位置)\s*\d*\s*[:：])/;
 const GRID_POS = /^[A-Ea-e][1-5]$/;
 const LOOSE_POS_WORD = /^(?:left|right|center|middle|top|bottom|far left|far right|左|右|中|中间|左侧|右侧|偏左|偏右)$/i;

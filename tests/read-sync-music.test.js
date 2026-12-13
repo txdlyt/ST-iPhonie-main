@@ -94,3 +94,25 @@ test('playlistLink: a pasted NetEase playlist link gives its id', async () => {
   assert.equal(playlistLink('我怕会想你'), null);
   assert.equal(playlistLink('123456'), null);
 });
+
+test('新角色自动读外貌: an empty 外貌 is filled once from the reading, a written one is kept, the switch turns it off', async () => {
+  globalThis.document = {querySelector: () => null, querySelectorAll: () => [], createElement: () => ({}), body: {}};
+  globalThis.window ??= globalThis;
+  const {createPictureHost} = await import('../host-pictures.js');
+  const ctx = {chat: [{name: '梵雷', mes: '梵雷站在门口，银发红瞳，穿着黑色风衣。', is_user: false}], characterId: 0, characters: [{description: ''}], substituteParams: t => t};
+  const make = (on, routes) => {
+    const s = freshState(); s.routes = routes; if (on === false) s.general.autoLook = false;
+    let asked = 0, saved = [];
+    const backend = {generateText: async () => { asked++; return '外貌：1boy, silver_hair, red_eyes\n服装：black_coat\n固定着装：black_coat'; }, subscribe: () => () => {}, saveRoute: r => { saved.push(r); return r; }};
+    const host = createPictureHost({context: () => ctx, settings: () => s, backend, marker: {}, scheduleRender: () => {}, openDraw: () => {}, notice: () => {}});
+    return {host, saved, asked: () => asked};
+  };
+  const a = make(true, [{id: '1', name: '梵雷', appearance: ''}]);
+  a.host.autoFillLook(['梵雷']); a.host.autoFillLook(['梵雷']);
+  await new Promise(r => setTimeout(r, 50));
+  assert.equal(a.asked(), 1);
+  assert.equal(a.saved[0].appearance, '1boy, silver_hair, red_eyes');
+  assert.equal(a.saved[0].outfitFixed, 'black_coat');
+  const b = make(true, [{id: '1', name: '梵雷', appearance: 'mine'}]); b.host.autoFillLook(['梵雷']); await new Promise(r => setTimeout(r, 20)); assert.equal(b.asked(), 0);
+  const c = make(false, [{id: '1', name: '梵雷', appearance: ''}]); c.host.autoFillLook(['梵雷']); await new Promise(r => setTimeout(r, 20)); assert.equal(c.asked(), 0);
+});

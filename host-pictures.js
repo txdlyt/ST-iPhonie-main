@@ -15,13 +15,14 @@ import {storyScope, skippedRanges, mapStory, cleanBody, cleanSkip, NARRATION_BOD
 // When the last version is deleted the record becomes {removed: true, versions: []}, so it is not drawn again
 // automatically. Older records ({url, seed, …}) read as a single version.
 import {storyReply} from './core/outgoing.js';
-import {OUTFIT_KEY, normalizeBook, outfitsBefore, currentOutfits, recordOutfits, forgetOutfit} from './core/outfits.js';
-import {lookOf, naturalLooks, drawSeparate, readOutfits, wantsOutfits, noneOk, usesBaibai, tavernPicture, sizeFor, parsePictures, pictureInputs, planRequest, planLength, tagTextRequest, tagTextAnswer, insertPlanned, withoutPictures, sameExact, suggestRequest, writeRequest, promptLength, readSuggestion, selectionRequest, selectionBlock, budgetNumbers, fillUpRequest, sameName, sentenceCount} from './core/draw.js';
+import {OUTFIT_KEY, normalizeBook, outfitsBefore, currentOutfits, recordOutfits, forgetOutfit, withChanges} from './core/outfits.js';
+import {lookOf, naturalLooks, drawSeparate, readOutfits, readOutfitChanges, wantsOutfits, noneOk, usesBaibai, tavernPicture, sizeFor, parsePictures, pictureInputs, planRequest, planLength, tagTextRequest, tagTextAnswer, insertPlanned, withoutPictures, sameExact, suggestRequest, writeRequest, promptLength, readSuggestion, selectionRequest, selectionBlock, budgetNumbers, fillUpRequest, sameName, sentenceCount} from './core/draw.js';
 import {tokenBudget, loadCounter, countField, tagCost, estimateTokens} from './core/tokens.js';
 import {editTags} from './host-ask.js';
 import {downloadAction} from './download.js';
 import {plainStory, activeChatPreset} from './core/chat.js';
 import {worldInfoFor, loreOptions} from './host-lore.js';
+import {isPlaceholderRole} from './core/protocol.js';
 import {voicePlanBody, emptyVoiceBody, voicePlanRequest, combinedRequest, voicedRows, insertVoiced, audioPlanRequest, withAudio, audioSection, insertAudio} from './core/voice-plan.js';
 import {parseBgm} from './core/music.js';
 import {parseSounds} from './core/sounds.js';
@@ -342,7 +343,9 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   function keepOutfits(id, reply, quiet = false) {
     try {
       if (!wantsOutfits(settings().draw)) return;
-      const found = readOutfits(reply);
+      const full = readOutfits(reply), changes = readOutfitChanges(reply);
+      const {list: found, rejected} = withChanges(outfitBook(), id, full, changes, outfitNl());
+      if (rejected.length) backend.reportDiagnostic?.('当前服装', {message: '换装里有对不上记录的衣服，已丢掉：' + rejected.map(r => `${r.name}｜${r.op.op}:${r.op.a}${r.op.b ? '>' + r.op.b : ''}`).join('；'), reply: String(reply ?? '').slice(0, 1500)}, 'warn');
       if (!found.length && !quiet && /<img\b/i.test(String(reply ?? ''))) backend.reportDiagnostic?.('当前服装', {message: '这次回复的出图块里没有「服装：名字｜衣服」行，当前服装没有更新（模型没按规则写）', reply: String(reply ?? '').slice(0, 1500)}, 'warn');
       if (found.length) { saveBook(recordOutfits(outfitBook(), id, found, 'ai', outfitNl())); try { outfitChanged(id, found); } catch { /* the 衣柜 not following is not worth a failed reply */ } }
     } catch { /* a record that could not be kept is not worth a failed reply */ }
@@ -581,6 +584,28 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     } finally { planning.delete(id); }
   }
 
+  // 新角色自动读外貌 (general.autoLook, on unless switched off): a role with no 外貌 tag yet (a new card, a new chat) gets it read once in the
+  // background from the card, 世界书 and chat (readLook); only an empty 外貌 / 固定着装 is filled, what the person wrote stays.
+  const lookTried = new Set();
+  let lookQueue = Promise.resolve();
+  function autoFillLook(names) {
+    if (settings().general?.autoLook === false) return;
+    const key = backend.cardKey?.() || '';
+    for (const name of [...new Set(names)].filter(Boolean)) {
+      const route = settings().routes.find(x => sameExact(x.name, name));
+      const id = `${key}|${name}`;
+      if (!route || route.appearance?.trim() || lookTried.has(id) || isPlaceholderRole(name)) continue;
+      lookTried.add(id);
+      lookQueue = lookQueue.then(async () => {
+        try {
+          const got = await readLook(name), now = settings().routes.find(x => x.id === route.id);
+          if (!now || now.appearance?.trim() || !String(got.appearance || '').trim()) return;
+          backend.saveRoute({...now, appearance: got.appearance, outfitFixed: now.outfitFixed?.trim() ? now.outfitFixed : (got.outfitFixed || ''), ...(now.appearanceNl?.trim() || !got.appearanceNl ? {} : {appearanceNl: got.appearanceNl})});
+          notice(`已读出「${name}」的外貌，可以在角色 App 里改`);
+        } catch { /* nothing to read yet (an empty chat, a model that failed): asked again next session */ }
+      });
+    }
+  }
   /** Saves 新外貌 lines of a reply to the 角色 App: new named characters, or roles that have no appearance yet. */
   function registerAppearances(message) {
     const added = [];
@@ -604,6 +629,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       } catch { /* an unusable name is skipped */ }
     }
     if (added.length) notice(`已记下新角色的外貌：${added.join('、')}。可以在小手机的角色 App 里修改`);
+    autoFillLook([...added, ...parsePictures(message?.mes || '').flatMap(tag => (tag.spec?.cast || []).map(c => c.name))]);
     return added;
   }
 
@@ -1313,5 +1339,5 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     registerAppearances(context().chat[id]);
     await drawMessage(id);
   }
-  return {outfitNatural: outfitNl, redrawAll, replanAndDraw, drawFor, tagText, readLook, completeLook, drawSelection, drawMessage, prepareReply, keepInlineOutfits, outfitsList, outfitSave, outfitAt, outfitDelete, outfitsClear, decorate, click, autoPictures, planPictures, planLatest, voiceLatest, voiceMessage, registerAppearances, recentMessages, insertImage, suggestPrompt, writePrompt, subscriptionLabel, pictureStats, clearPictures};
+  return {outfitNatural: outfitNl, redrawAll, replanAndDraw, drawFor, tagText, readLook, autoFillLook, completeLook, drawSelection, drawMessage, prepareReply, keepInlineOutfits, outfitsList, outfitSave, outfitAt, outfitDelete, outfitsClear, decorate, click, autoPictures, planPictures, planLatest, voiceLatest, voiceMessage, registerAppearances, recentMessages, insertImage, suggestPrompt, writePrompt, subscriptionLabel, pictureStats, clearPictures};
 }

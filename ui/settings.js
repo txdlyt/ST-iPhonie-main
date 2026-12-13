@@ -108,6 +108,7 @@ export function settingsApp(ctx) {
         <div class="group pad">${toggle('selectionDraw', '划选文字生图', w.selectionDraw !== false, '在酒馆正文和书架的文字选择菜单中显示生图入口。')}
           ${toggle('drawFold', '正文图片默认收起', w.fold, '收起后正文里只留一个小缩略图，点开再看，手机上不占地方。每张图也可以单独收起或展开。')}
           ${toggle('drawStrip', '发给模型时去掉旧出图块', w.strip, '出图块留在聊天记录里（图片靠它显示），但之后每次请求模型时会把它们去掉，省下上下文。正文出图关着时也照样去掉。')}
+          ${toggle('autoLook', '新角色自动读外貌', api.getState().general.autoLook !== false, '角色没有外貌 tag 时（换卡、新聊天），在后台读一次世界书、角色卡和聊天，把外貌和固定着装补进去，只补空着的，不覆盖你写的。每个角色每次打开只读一次，会多花一次文字模型的请求。')}
         </div>`;
       restoreScroll(d.body, saved);
     };
@@ -125,6 +126,7 @@ export function settingsApp(ctx) {
         finally { paint(); }
         return;
       }
+      if (e.target.dataset.field === 'autoLook') { try { api.updateGeneral({autoLook: e.target.checked}); } catch (error) { ctx.notify(error.message, {error: true}); } paint(); return; }
       if (e.target.dataset.field === 'outfitSync') { try { api.updateGeneral({outfitSync: e.target.checked}); } catch (error) { ctx.notify(error.message, {error: true}); } paint(); return; }
       const key = KEYS[e.target.dataset.field];
       if (!key) return;
