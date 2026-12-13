@@ -116,3 +116,19 @@ test('新角色自动读外貌: an empty 外貌 is filled once from the reading,
   const b = make(true, [{id: '1', name: '梵雷', appearance: 'mine'}]); b.host.autoFillLook(['梵雷']); await new Promise(r => setTimeout(r, 20)); assert.equal(b.asked(), 0);
   const c = make(false, [{id: '1', name: '梵雷', appearance: ''}]); c.host.autoFillLook(['梵雷']); await new Promise(r => setTimeout(r, 20)); assert.equal(c.asked(), 0);
 });
+
+test('读取: an empty 外貌 line stays empty (the next line\'s label is not taken as its value); a leftover label is cleaned from a saved role', async () => {
+  globalThis.document = {querySelector: () => null, querySelectorAll: () => [], createElement: () => ({}), body: {}};
+  globalThis.window ??= globalThis;
+  const {createPictureHost} = await import('../host-pictures.js');
+  const ctx = {chat: [{name: '唐唐', mes: '他笑了。', is_user: false}], characterId: 0, characters: [{description: ''}], substituteParams: t => t};
+  const backend = {generateText: async () => '外貌：\n自然语言：\n服装：\n固定着装：', subscribe: () => () => {}};
+  const host = createPictureHost({context: () => ctx, settings: () => freshState(), backend, marker: {}, scheduleRender: () => {}, openDraw: () => {}, notice: () => {}});
+  await assert.rejects(() => host.readLook('唐唐'), /没有读出内容/);
+  const backend2 = {generateText: async () => '外貌：\n自然语言：一个男人\n服装：\n固定着装：black_collar', subscribe: () => () => {}};
+  const host2 = createPictureHost({context: () => ctx, settings: () => freshState(), backend: backend2, marker: {}, scheduleRender: () => {}, openDraw: () => {}, notice: () => {}});
+  const got = await host2.readLook('唐唐');
+  assert.deepEqual([got.appearance, got.appearanceNl, got.outfit, got.outfitFixed], ['', '一个男人', '', 'black_collar']);
+  const r = normalizeRoute({id: '1', name: '唐唐', engine: 'fish', voice: '', model: '', language: '', appearance: '自然语言：', appearanceNl: '外貌：x', outfitFixed: 'black_collar'});
+  assert.deepEqual([r.appearance, r.appearanceNl, r.outfitFixed], ['', '', 'black_collar']);
+});

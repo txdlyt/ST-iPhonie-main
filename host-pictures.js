@@ -1015,7 +1015,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     ].filter(x => x !== '').join('\n');
     const answer = await askOnce(context(), prompt, 1500);
     const text = String(answer || '');
-    const pick = key => (text.match(new RegExp(`(?:^|\\n)\\s*${key}\\s*[:：]\\s*(.*)`)) || [])[1]?.trim().replace(/^["「]|["」]$/g, '').replace(/[,，]\s*$/, '') || '';
+    const pick = key => (text.match(new RegExp(`(?:^|\\n)[ \\t]*${key}[ \\t]*[:：][ \\t]*([^\\n]*)`)) || [])[1]?.trim().replace(/^["「]|["」]$/g, '').replace(/[,，]\s*$/, '') || '';
     const appearance = pick('外貌'), appearanceNl = pick('自然语言'), outfit = pick('服装'), outfitFixed = pick('固定着装');
     if (!appearance && !appearanceNl && !outfit && !outfitFixed) throw Error('模型没有读出内容，再试一次');
     return {appearance, appearanceNl, outfit, outfitFixed};
@@ -1331,13 +1331,15 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const permission = await allowed(true); if (!permission) return;
     for (const tag of tags) { if (context().chat[id] !== message) break; await generate(id, tag, {permission, interactive: true}); }
   }
-  /** 重新生成提示词: the model picks the moments and writes the blocks again (old blocks dropped), then the pictures are drawn. */
+  /** 重新生成提示词: the model picks the moments and writes the blocks again (old blocks dropped), then the pictures are drawn (only when 新回复自动出图 is on). */
   async function replanAndDraw(id) {
     const message = context().chat[id];
     if (!storyReply(message)) throw Error('找不到这层楼的回复');
     if (!backend.drawReady()) throw Error('请先在小手机的绘图 App 配好绘图接口');
     if (!await planPictures(id, {force: true})) return;
     registerAppearances(context().chat[id]);
+    // 新回复自动出图 off: only the prompts are written again; the pictures wait for 给这层楼生图 / 重新配图.
+    if (settings().draw.mode !== 'manual' && !settings().draw.auto) { notice('提示词已重新生成。「新回复自动出图」关着，没有出图；要画点「给这层楼生图」'); return; }
     await drawMessage(id);
   }
   return {outfitNatural: outfitNl, redrawAll, replanAndDraw, drawFor, tagText, readLook, autoFillLook, completeLook, drawSelection, drawMessage, prepareReply, keepInlineOutfits, outfitsList, outfitSave, outfitAt, outfitDelete, outfitsClear, decorate, click, autoPictures, planPictures, planLatest, voiceLatest, voiceMessage, registerAppearances, recentMessages, insertImage, suggestPrompt, writePrompt, subscriptionLabel, pictureStats, clearPictures};

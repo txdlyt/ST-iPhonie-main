@@ -18,11 +18,13 @@ import { captureChronicle, storyTimeContext } from './core/story/memory/story-st
 import { getSummaryStatus, resolveSummaryGraph, summarySourceFloors } from './core/story/memory/summary-provenance.js';
 import { createSendTrim } from './core/story/features/send-trim.js';
 import { factsRecallHints } from './core/story/facts/recall.js';
-import { deriveSceneFrame } from './core/story/facts/scene-frame.js';
+import { summarizeFactsChanges } from './core/story/facts/diff.js';
+import { deriveSceneFrame, resolveFloorStoryTime } from './core/story/facts/scene-frame.js';
+import { recallDisplayDetails } from './core/story/vector/recall-plan.js';
 import { createSummarySourceService } from './core/story/features/summary-source-service.js';
 import { createSharedInlineGenerationConfig, createSharedVectorConfig, isStateConfigNewerThanActive, markActiveConfigApplied, mergeSharedInlineGenerationConfig, mergeSharedVectorConfig, readActiveConfig, sharedConfigVersion, shouldBootstrapSharedConfig, shouldSyncActiveConfig } from './core/story/core/config-sync.js';
 import { persistChatState, persistGlobalSettings } from './core/story/core/persistence.js';
-import { installCompactStateSerializer } from './core/story/core/persisted-chat-state.js';
+import { installCompactStateSerializer, stageFactWrite } from './core/story/core/persisted-chat-state.js';
 import { createVectorSidecar } from './core/story/vector/sidecar.js';
 import { createSummaryRecoveryJournal } from './core/story/core/summary-recovery-journal.js';
 import { migrateGenerationPrompts, migrateInlineSummaryPrompt, migratePromptPresetTimelines, migrateTurnSummaryPrompt, migrateVectorQueryRewritePrompt } from './core/story/core/prompt-migrations.js';
@@ -608,7 +610,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
   let saveChatChain = Promise.resolve();
 
-  function saveChatConditional({ requireDurable = false } = {}) {
+  function saveChatConditional({ requireDurable = false, stage } = {}) {
     const owner = chatGate.token();
     if (!owner) {
       recordStoryDiagnostic('save_chat_blocked_not_ready', { requireDurable });
@@ -630,6 +632,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         metadataSaveTimer = null;
         metadataSaveTimerOwner = null;
       }
+      const release = stage?.();
       const ctx = getCtx();
       try {
         if (typeof ctx?.saveChat === 'function') {
@@ -675,7 +678,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         return requireDurable
           ? { ok: false, durable: false, mode: 'error', code: 'SAVE_FAILED', error, reason: error?.message || '写入酒馆聊天存档失败' }
           : false;
-      }
+      } finally { release?.(); }
       if (requireDurable) {
         recordStoryDiagnostic('save_chat_unavailable', { requireDurable: true });
         return { ok: false, durable: false, mode: 'unavailable', code: 'SAVE_UNAVAILABLE', reason: '当前宿主未提供聊天存档保存接口' };
@@ -1228,7 +1231,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   }
 
   // Bridge to ST-iPhonie's unified text engine (supports tavern main, custom direct, /proxy/, and Tavern Connection Profile, with full Logs & Ledger!).
-  async function generateViaPhone({ prompt, systemPrompt, signal }) {
+  async function generateViaPhone({ prompt, systemPrompt, signal, storyTrace = {kind:"查询改写"} }) {
     const ctx = getCtx();
     if (backend?.generateText) {
       const messages = systemPrompt
@@ -1239,11 +1242,17 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         prompt: messages,
         plainText: true,
         responseLength: 4000,
-        signal,
+        signal, storyTrace,
       });
     }
     if (typeof ctx?.generateRaw === 'function') {
-      return await ctx.generateRaw({ prompt, systemPrompt });
+            const log = backend?.requestLog;
+            storyTrace.id = log?.add('剧情 · 酒馆主模型', {prompt, systemPrompt, taskId:storyTrace.taskId, kind:storyTrace.kind});
+            try {
+                const value = await ctx.generateRaw({prompt,systemPrompt});
+                log?.finish(storyTrace.id, {answer:value});
+                return value;
+            } catch (error) { log?.finish(storyTrace.id,error,true); throw error; }
     }
     throw new Error('当前环境没有可用的文字模型接口');
   }
@@ -1256,7 +1265,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     normalizeCustomApiBaseUrl,
     getCustomChatCompletionsUrl,
     defaultAutomation,
-    fetchImpl,
+    fetchImpl, requestLog:backend?.requestLog,
+    recordText:(prompt, answer) => backend?.ledger?.text?.('story',prompt,answer),
     getTavernHeaders: () => getCtx()?.getRequestHeaders?.() || {},
     readCustomApiFieldsFromUi: () => {},
     toastr: toastrAdapter,
@@ -1279,7 +1289,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     }),
     embed: async (texts, options) => {
       if (!backend?.embed) throw new Error('小手机向量模型未就绪');
-      return await backend.embed(texts, null, options);
+            const send = backend.embedFetch;
+            const fetch = send && backend.requestLog?.fetch?.(send,options?.requestKind === 'cardEmbedding' ? '剧情 · 实体向量' : '剧情 · 小手机向量',{compact:true});
+            return await backend.embed(texts, null, {...options, ...(fetch ? {fetch,story:true} : {})});
     },
   };
 
@@ -1374,7 +1386,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     countKeywordHits,
     selectHybridCandidates,
     auditStaleEvidence: s => factsController?.auditStaleEvidence?.(s),
-    fetchImpl,
+    fetchImpl, requestLog:backend?.requestLog,
   });
   const {
     buildVectorMemoryIndex,
@@ -1773,6 +1785,22 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     summaryStatus: (state, item, graph) => getSummaryStatus(state, item, graph),
     getSummaryGraph: state => resolveSummaryGraph(state),
     saveState,
+      persistFacts:async (state, write, verify) => {
+        verify();
+        const result = await saveChatConditional({requireDurable:true, stage:() => {
+          verify();
+          return stageFactWrite(state, write);
+        }});
+        if (result?.ok && ensureState() === state) {
+          try { verify(); }
+          catch (error) {
+            await saveChatConditional({requireDurable:true});
+            throw error;
+          }
+          cancelVectorRecall();
+        }
+        return result;
+        },
     enqueueSummaryTask: (...args) => summaryTaskQueue.enqueueSummaryTask(...args),
     blockTypes,
     getBlockPlainText,
@@ -1808,6 +1836,12 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   });
 
   const summaryTaskQueue = createSummaryTaskQueue({
+        requestLog:backend?.requestLog,
+        validateFactsTask:(task,state) => {
+        factsController.checkMaterials(task,state);
+            if (task.metadata.factsStamp && task.metadata.factsStamp !== factsController.factStamp(factsController.facts(state)))
+                throw Object.assign(Error('依据的事实已变化，请移除旧任务并重新整理。'), {code:'stale_facts',stage:'validation'});
+        },
     explainFailure: (error, task) => explainContextOverflow(error?.message || String(error), task?.kind),
     summarySources,
     rebuildMissingTask: task => summaryBackfillController.rebuildMissingTask(task),
@@ -2240,7 +2274,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
   function generationStopped() {
     if (isConflicted() || !isActivated()) return;
-    cancelVectorRecall();
+    vectorAutoRecall.cancel();
   }
 
   function dispose() {
@@ -2254,7 +2288,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     cancelAutoHideRecent?.();
     cancelInlineCapture?.();
     cancelVectorTimers?.();
-    cancelVectorRecall();
+    vectorAutoRecall.dispose();
     clearAllStoryPrompts();
   }
 
@@ -2605,6 +2639,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const totalTokens = sections.reduce((sum, s) => sum + s.tokens, 0);
     const sendTrimInfo = sendTrim.summary(null, state);
     const factsData = factsController.facts(state);
+        const eligibility = factsController.inspectSummaries(state).report;
+        const recentFactsTask = (state.taskQueue || []).filter(t => t.kind === blockTypes.FACTS)
+            .sort((a,b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))[0];
     const lastFactsInj = factsController.lastInjection(state);
     const injectedCardIds = new Set(lastFactsInj?.plan?.injectedIds || lastFactsInj?.injectedIds || lastFactsInj?.plan?.cards?.map(c => c.id) || []);
     const sceneFrame = deriveCurrentSceneFrame(state, { factsData });
@@ -2631,6 +2668,11 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         inputError: String(draft.metadata?.inputError || ''),
         isMissing: draft.trigger === 'missing_summary' || draft.trigger === 'missing_summary_batch' || draft.metadata?.isMissingSummary === true || draft.metadata?.appendMode === 'missing_summary',
         isFacts: draft.kind === blockTypes.FACTS,
+        isPartialReview: Boolean(draft.metadata?.factsPartialReview),
+        factsValidCount: Number(draft.metadata?.factsValidCount) || 0,
+        factsPreviewSummary: draft.kind === blockTypes.FACTS && draft.metadata?.factsPreview ? summarizeFactsChanges(draft.metadata.factsPreview) : '',
+        factsRepairs: Array.isArray(draft.metadata?.factsRepairs) ? draft.metadata.factsRepairs : [],
+        factsQuarantined: Array.isArray(draft.metadata?.factsQuarantined) ? draft.metadata.factsQuarantined : [],
       };
     });
     const tasks = (state.taskQueue || []).slice(-30).map(task => ({
@@ -2640,6 +2682,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       status: task.status,
       error: task.error || '',
       updatedAt: task.updatedAt || '',
+            canReparse:summaryTaskQueue.canReparse(task), phase:task.metadata?.phase,
     }));
 
     const unsummarizedStoryCount = getUnsummarizedStoryBlocks().length;
@@ -2720,7 +2763,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         review: !!factsData.settings?.review,
         everySummaries: factsData.settings?.everySummaries ?? 6,
         idleMinutes: factsData.settings?.idleMinutes ?? 10,
-        pendingCount: factsController.pendingSummaries(state).length,
+                pendingCount: eligibility.counts.ready, eligibility, recent:factOutcome(state,recentFactsTask),
         pendingDeepCount: factsController.pendingDeepStages(state).length,
         lastIntegratedFloor: factsData.lastIntegratedFloor ?? -1,
         lastRunAt: factsData.lastRunAt || '',
@@ -2805,10 +2848,11 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
             lastRecallAt: (displayRecall ? displayRecall.at : vector.lastRecallAt) || '',
             lastRecallQuery: (displayRecall ? displayRecall.query : vector.lastRecallQuery) || '',
             lastRewriteIntent: (displayRecall ? displayRecall.rewriteIntent : vector.lastRewriteIntent) || '',
+            recallDiagnostics: vector.enabled ? vector.lastDisplayRecall?.diagnostics || null : null,
             lastRecallSkippedReason: displayRecall ? (displayRecall.skippedReason || '') : liveSkipped,
             lastRecallReused: !!(displayRecall ? displayRecall.reused : (hasLiveHits && vector.lastDisplayRecall?.reused)),
             graphFunnel: (displayRecall ? displayRecall.graphFunnel : vector.lastGraphFunnel) || null,
-            lastRecallHits: rawHits.map(hit => ({
+            lastRecallHits: vectorMemoryService.formatRecallHits(state, rawHits).map(hit => ({
               id: hit.id,
               title: hit.title || `楼层 #${hit.messageId}`,
               messageId: hit.messageId,
@@ -2821,6 +2865,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
               graphPathText: hit.graphPathText || '',
               preview: hit.preview || toPlainPreview(hit.text || '', 200),
               text: hit.text || '',
+              ...recallDisplayDetails(hit),
               matchedTerms: hit.matchedTerms || [],
               matchedKeywords: hit.matchedKeywords || [],
               decisionReason: hit.decisionReason || '',
@@ -3411,7 +3456,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   async function testStoryModel(kind) {
     const state = requireActive(), vector = state.vectorMemory;
     const prompt = '请只回复 OK', signal = AbortSignal.timeout(30000);
-    if (kind === 'llm') await callGenerationModel({ prompt, systemPrompt: '', signal });
+    if (kind === 'llm') await callGenerationModel({ prompt, requestKind:'模型测试', systemPrompt: '', signal });
     else if (kind === 'queryRewrite') await vectorMemoryService.callVectorQueryRewriteModel(prompt, '', state, { signal });
     else if (kind === 'rerank') await vectorMemoryService.fetchCustomRerank('雨', ['雨天', '晴天'], state, { signal });
     else if (kind === 'embedding') {
@@ -3454,9 +3499,10 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     let notice = catalog?.notice || '';
     if (!allModels) {
       let liveError = null;
+        const modelsFetch = backend?.requestLog?.fetch?.(fetchImpl, '剧情 · 模型列表', {extra:[resolvedKey]}) || fetchImpl;
       try {
         if (useTavern) {
-          const response = await fetchImpl(tavernModelsUrl, {
+          const response = await modelsFetch(tavernModelsUrl, {
             method: 'POST',
             headers: { ...(getCtx()?.getRequestHeaders?.() || {}), 'Content-Type': 'application/json' },
             body: JSON.stringify(buildTavernCustomRequest(resolvedUrl, resolvedKey)),
@@ -3470,7 +3516,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
           if (data?.error) throw new Error('拉取模型失败（经酒馆转发）：请检查接口地址和密钥');
           allModels = extractCustomModelIds(data);
         } else {
-          const response = await fetchImpl(getCustomModelsUrl(resolvedUrl), {
+          const response = await modelsFetch(getCustomModelsUrl(resolvedUrl), {
             method: 'GET',
             headers: { ...(resolvedKey ? { Authorization: `Bearer ${resolvedKey}` } : {}) },
           });
@@ -3618,7 +3664,21 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       }
       saveState();
       reviewResult.remainingCount = (state.drafts || []).length;
-    } else if (action === 'apply' && id) {
+    } else if (action === 'reparse' && id) {
+      const draft = (state.drafts || []).find(item => item.id === id && item.kind === blockTypes.FACTS);
+      if (!draft) throw new Error('找不到这条事实草稿');
+      const reparsed = factsController.reparseDraft(id, content !== undefined ? String(content) : undefined);
+      reviewResult = {
+        ok: Boolean(reparsed?.ok),
+        action: 'reparse',
+        beforeCount: reviewResult.beforeCount,
+        committedCount: 0,
+        remainingCount: (ensureState().drafts || []).length,
+        repairs: reparsed?.repairs || [],
+        quarantined: reparsed?.quarantined || [],
+        ...(reparsed?.error ? { error: reparsed.error } : {}),
+      };
+    } else if ((action === 'apply' || action === 'applyValid') && id) {
       const draft = (state.drafts || []).find(item => item.id === id);
       if (!draft) throw new Error('找不到这条草稿');
       if (content !== undefined) {
@@ -3627,7 +3687,10 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
           draft.title = getBlockTitle(draft.content, draft.metadata?.suggestedTitle || summaryDraftService.getDefaultDraftTitle(draft.kind, state));
         }
       }
-      const applied = await commitDraft(draft.id, content !== undefined ? String(content) : null, { callerReportsFailure: true });
+      const applied = await commitDraft(draft.id, content !== undefined ? String(content) : null, {
+        callerReportsFailure: true,
+        ...(action === 'applyValid' ? { acceptValidOnly: true } : {}),
+      });
       const liveState = ensureState();
       const stillPending = (liveState.drafts || []).some(item => item.id === id);
       if (!applied || stillPending || isDetachedChatState(liveState)) {
@@ -3637,7 +3700,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       }
       reviewResult = {
         ok: true,
-        action: 'apply',
+        action,
         beforeCount: reviewResult.beforeCount,
         committedCount: 1,
         remainingCount: (liveState.drafts || []).length,
@@ -3659,6 +3722,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     else if (action === 'resume') await summaryTaskQueue.resumeQueue();
     else if (action === 'stop') summaryTaskQueue.stopCurrentTask();
     else if (action === 'retry' && taskId) await summaryTaskQueue.retryQueueTask(taskId);
+        else if (action === 'reparse' && taskId) await summaryTaskQueue.reparse(taskId);
     else if (action === 'remove' && taskId) summaryTaskQueue.removeQueueTask(taskId);
     else if (action === 'clearFinished') summaryTaskQueue.clearFinishedQueueTasks();
     emitStory({ scope: RENDER_SCOPES.DRAFTS });
@@ -3720,18 +3784,63 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     return snapshot();
   }
 
-  async function consolidateFacts({ deep = false } = {}) {
-    const state = requireActive();
-    if (state.taskQueuePaused) {
-      state.taskQueuePaused = false;
-      saveState();
+    function factOutcome(state, task) {
+        if (!task) return null;
+        const groupId = task.metadata?.groupId || task.id;
+        const group = (state.taskQueue || []).filter(t => (t.metadata?.groupId || t.id) === groupId)
+            .sort((a,b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+        const last = group.at(-1) || task;
+        const meta = last.metadata || {};
+        const completed = group.filter(t => t.status === 'done' && !t.metadata?.factsDraftId);
+        const stats = {added:0, edited:0, merged:0, retired:0};
+        for (const t of completed) for (const key of Object.keys(stats)) stats[key] += t.metadata?.result?.[key] || 0;
+        const prefix = completed.length && group.length > 1 ? '已完成 ' + completed.length + ' 批。' : '';
+        const status = last.status === 'done' && meta.factsDraftId ? (state.drafts?.some(d => d.id === meta.factsDraftId) ? 'review' : 'discarded')
+            : last.status === 'queued' && state.taskQueuePaused ? 'paused' : last.status;
+        const message = {queued:'已排队 · ' + last.label, paused:'任务已排队，队列暂停中', running:(meta.phase || '正在处理') + ' · ' + last.label,
+            discarded:'草稿已移除，未应用到卡片', review:'已生成草稿，等待确认', failed:last.error || '整理失败，请查看任务', cancelled:'整理已取消',
+            done:meta.result?.message || '任务已完成'}[status];
+        return {taskId:last.id, groupId, requestId:meta.requestId, status, completed:completed.length, stats,
+            deep:!!meta.factsDeep, message:prefix + (message || last.label), parse:meta.parse, briefCount:meta.factsBriefCount || 0, included:meta.factsCardIds?.length || 0,
+            repairs: meta.factsRepairsCount || meta.parse?.repairs?.length || 0,
+            quarantined: meta.factsQuarantinedCount || meta.parse?.quarantinedCount || 0};
     }
-    if (deep) await factsController.runDeepManual();
-    else await factsController.runManual();
-    await waitQueueIdle();
-    emitStory({ scope: RENDER_SCOPES.DRAFTS });
-    return snapshot();
-  }
+
+    async function consolidateFacts({ deep = false, inspect = false } = {}) {
+        let state = requireActive();
+        // A prior automatic save may rotate the tavern's metadata object.
+        // Wait only for that write, then recheck ownership and material.
+        if (!inspect && state.taskQueue.some(t => t.kind === blockTypes.FACTS && t.status === 'running' && t.metadata?.phase === '保存' && !t.trigger?.includes('manual'))) {
+            const initialOwner = captureCurrentOwnership();
+            await saveChatChain;
+            await new Promise(resolve => setTimeout(resolve, 0));
+            if (!initialOwner || !verifyCapturedOwnership(initialOwner)?.same) return {operation:{status:'chat_switched', message:'聊天已切换，未创建任务'}};
+            state = requireActive();
+        }
+        const check = factsController.inspectSummaries(state, inspect);
+        if (inspect) return {diagnostic:check.report};
+        const result = operation => ({...snapshot(), operation});
+        const blocker = check.report.blocker;
+        if (blocker && (!deep || ['not_ready','disabled','busy'].includes(blocker))) {
+            const active = (state.taskQueue || []).find(t => t.kind === blockTypes.FACTS && ['queued','running'].includes(t.status));
+            return result({status:blocker, message:check.report.message, taskId:active?.id});
+        }
+        const owner = captureCurrentOwnership();
+        const same = () => (!owner || verifyCapturedOwnership(owner)?.same) && isSameSaveState(state,ensureState());
+        const switched = {operation:{status:'chat_switched',message:'聊天已切换，请回原聊天查看结果'}};
+        const task = deep ? await factsController.runDeepManual() : await factsController.runManual();
+        if (!same()) return switched;
+        if (!task) return result({status:'skipped', message:deep ? '没有可对账的在场卡片，或已有任务正在处理' : '未加入队列，请检查材料和任务状态'});
+        let operation = factOutcome(ensureState(), task);
+        // Wait only for this group, bounded so the phone can return to a live queue.
+        for (let i = 0; i < 60 && ['running','queued'].includes(operation.status); i++) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+            if (!same()) return switched;
+            operation = factOutcome(ensureState(), task);
+        }
+        emitStory({ scope: RENDER_SCOPES.DRAFTS });
+        return result(operation);
+    }
 
   async function saveFactCard(card = {}) {
     requireActive();
@@ -3792,13 +3901,24 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     return snapshot();
   }
 
-  async function vectorSearch(query = '') {
+  async function vectorSearch(query = '', { previewOnly = false } = {}) {
     const state = requireActive();
+    if (previewOnly) {
+      const trial = await vectorMemoryService.previewVectorSearch(String(query || ''), state);
+      return {
+        query, hits: vectorMemoryService.formatRecallHits(state, trial.hits).map(hit => ({ ...hit, ...recallDisplayDetails(hit) })),
+        recallDiagnostics: trial.diagnostics || null, lastRewriteIntent: trial.rewriteIntent || '',
+        lastRecallSkippedReason: trial.skippedReason, graphFunnel: trial.graphFunnel || null,
+      };
+    }
     const hits = await retrieveVectorMemoryHits(String(query || ''), state);
     emitStory({ scope: RENDER_SCOPES.VECTOR });
     return {
       query: String(query || ''),
-      hits: (hits || []).map(hit => ({
+      recallDiagnostics: state.vectorMemory.lastDisplayRecall?.diagnostics || null,
+      lastRewriteIntent: state.vectorMemory.lastRewriteIntent || '',
+      lastRecallSkippedReason: state.vectorMemory.lastRecallSkippedReason || '',
+      hits: vectorMemoryService.formatRecallHits(state, hits || []).map(hit => ({
         id: hit.id,
         title: hit.title || `楼层 #${hit.messageId}`,
         messageId: hit.messageId,
@@ -3811,6 +3931,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         graphPathText: hit.graphPathText || '',
         preview: hit.preview || toPlainPreview(hit.text || '', 220),
         text: hit.text || '',
+        ...recallDisplayDetails(hit),
         matchedTerms: hit.matchedTerms || [],
         matchedKeywords: hit.matchedKeywords || [],
         decisionReason: hit.decisionReason || '',
@@ -4023,6 +4144,14 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       oldFloorFp.set(fl, fp);
       return fp;
     };
+    const oldFloorStoryTime = new Map();
+    const getOldFloorStoryTime = fl => {
+      if (!Number.isInteger(fl) || fl < 0 || fl >= oldChat.length) return '';
+      if (oldFloorStoryTime.has(fl)) return oldFloorStoryTime.get(fl);
+      const t = resolveFloorStoryTime(state, fl, oldChat);
+      oldFloorStoryTime.set(fl, t);
+      return t;
+    };
 
     const carriedSummaries = { story: [], stage: [], epic: [] };
     if (includeSummaries) {
@@ -4120,6 +4249,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       configPayload,
       rawCarriedFacts,
       getOldFloorFp,
+      getOldFloorStoryTime,
       carriedSummaries,
       tailEntries,
       tailMessages,
@@ -4130,6 +4260,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   function remapCarriedFactsPayload(rawCarriedFacts, {
     oldSourceChatId,
     getOldFloorFp,
+    getOldFloorStoryTime = () => '',
     carriedFloorMap = new Map(),
     liveFpForNewFloor = () => null,
   } = {}) {
@@ -4151,6 +4282,10 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       const next = { ...item };
       if (Number.isInteger(next.floor)) {
         const oldFloor = next.floor;
+        if (!next.storyTime && typeof getOldFloorStoryTime === 'function') {
+          const resolvedTime = getOldFloorStoryTime(oldFloor);
+          if (resolvedTime) next.storyTime = resolvedTime;
+        }
         const validBeforeCarry = isEvidenceValidInOldChat(item);
         if (carriedFloorMap.has(oldFloor)) {
           const mappedFloor = carriedFloorMap.get(oldFloor);
@@ -4898,6 +5033,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       configPayload,
       rawCarriedFacts,
       getOldFloorFp,
+      getOldFloorStoryTime,
       carriedSummaries,
       tailEntries,
       tailMessages,
@@ -4996,6 +5132,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       nextState.facts = remapCarriedFactsPayload(rawCarriedFacts, {
         oldSourceChatId,
         getOldFloorFp,
+        getOldFloorStoryTime,
         carriedFloorMap,
         liveFpForNewFloor,
       });

@@ -133,6 +133,8 @@ export function roleVolume(route) {
 export function normalizeRoute(value) {
  const route = structuredClone(value);
  if (route.storyAppearance !== true) delete route.storyAppearance;
+ // A reading that came back with an empty line leaves only its label ("自然语言：", "服装：…") behind: that is no look.
+ for (const key of ['appearance', 'appearanceNl', 'outfitFixed']) if (typeof route[key] === 'string' && /^\s*(?:外貌|自然语言|服装|固定着装)\s*[:：]/.test(route[key])) route[key] = '';
  if (route.volume !== undefined) {
   const n = Number(route.volume);
   if (Number.isFinite(n) && n >= 0.2 && n <= 2 && Math.abs(n - 1) > 0.001) route.volume = Math.round(n * 100) / 100;

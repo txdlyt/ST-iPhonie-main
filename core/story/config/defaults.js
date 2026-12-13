@@ -573,7 +573,7 @@ export function createDefaultConfiguration({
             backfillBatchSize: 50,
             epicEnabled: true,
             epicMode: 'commit',
-            epicAfterStages: 6,
+            epicAfterStages: 4,
             apiProvider: 'tavern',
             customApi: {
                 baseUrl: '',
@@ -609,7 +609,7 @@ export function createDefaultConfiguration({
         // Chapters left out of any 多次总结: at this many the older ones are offered as one (the latest two stay).
         epicEnabled: true,
         epicMode: 'commit',
-        epicAfterStages: 6,
+        epicAfterStages: 4,
         lastEpicSignature: '',
         apiProvider: 'tavern',
         customApi: {
@@ -629,14 +629,16 @@ export function createDefaultConfiguration({
     
     const defaultVectorQueryRewritePrompt = `你是剧情记忆检索器。请只根据最近剧情，写出需要回忆的旧剧情问题。
     
-    输出必须严格为 6 行：
-    INTENT: 用中文写一句检索目标
+    输出必须严格为 7 行：
+    INTENT: 写清谁在什么情境下要回忆哪件旧事、需要核实什么
     Q1: 用中文写第一条旧记忆检索问题
     Q2: 用中文写第二条旧记忆检索问题
     Q3: 用中文写第三条旧记忆检索问题
     Q4: 用中文写第四条旧记忆检索问题
     Q5: 用中文写第五条旧记忆检索问题
     
+    KEYWORDS: 原文出现的关键人名、地点、物品，用顿号分隔
+
     要求：
     - 只写中文，不写英文。
     - 不解释，不分析，不复述规则，不输出 JSON。

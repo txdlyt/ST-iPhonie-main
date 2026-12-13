@@ -11,6 +11,10 @@ import { enrichHybridLexicalScores } from '../vector/hybrid-retrieval.js';
 import { groupRecallCandidates, markNamedRecords, recallLimits, recallTextEvidence, selectRecallPlan } from '../vector/recall-plan.js';
 import { buildCardSemanticText, runStoryPpr } from '../vector/ppr-graph.js';
 import { allCardMilestones, effectiveFieldValue, effectiveMilestoneExcerpt, effectiveMilestoneText, factFields, isTimelineItemActive } from '../facts/model.js';
+import { resolveFloorStoryTime, extractStoryTimeFromText } from '../facts/scene-frame.js';
+import { milestoneCopy, milestoneTime, displayMilestoneHit } from '../vector/milestone-time.js';
+import { recallStep } from '../vector/recall-step.js';
+import { recallDisplayDetails } from '../vector/recall-plan.js';
 import { vectorRuntimeFieldNames } from '../core/config-sync.js';
 import { isMemoryCurrent, activeStoryCoverage, summaryItems, storyTimeContext } from '../memory/story-state.js';
 import { resolveSummaryGraph } from '../memory/summary-provenance.js';
@@ -69,6 +73,7 @@ export function createVectorMemoryService({
     countKeywordHits,
     selectHybridCandidates,
     fetchImpl = globalThis.fetch,
+    requestLog,
     // 剧情事实: (state, recentConversationText) => names of the cards it mentions, joined into the recall keywords.
     getFactsKeywords = () => [],
     // Or both hints at once: { keywords, floors, causalFloors, causalLinks, named }.
@@ -610,6 +615,7 @@ export function createVectorMemoryService({
     }
     
     function getRecentConversationQuery(maxMessages = 8, options = {}) {
+        const state = ensureState();
         const excludeMessageId = Number.isInteger(options?.excludeMessageId) ? options.excludeMessageId : null;
         const context = getContext();
         const sourceChat = context.chat || getFallbackChat?.() || [];
@@ -618,7 +624,12 @@ export function createVectorMemoryService({
             .filter(({ messageId }) => excludeMessageId === null || messageId !== excludeMessageId)
             .filter(({ message }) => message?.mes && !message.is_system)
             .slice(-Math.max(1, Number(maxMessages || 8)))
-            .map(({ message, messageId }) => `${message.is_user ? '用户' : '助手'} #${messageId}: ${stripHtml(stripConfiguredTags(stripPostReplyTags(message.mes || ''), ['rpEvents', ...POST_REPLY_TAGS], { unpaired: true }))}`)
+            .map(({ message, messageId }) => {
+                const summary = extractVectorSummaryText(message.mes, state);
+                const body = getVectorBodyText(message.mes, state);
+                const excerpt = body.length > 900 ? `${body.slice(0, 300)}…${body.slice(-600)}` : body;
+                return `${message.is_user ? '用户' : '助手'} #${messageId}: ${excerpt}${summary ? `\n摘要：${stripHtml(summary).slice(0, 360)}` : ''}`;
+            })
             .join('\n')
             .trim();
     }
@@ -662,7 +673,7 @@ export function createVectorMemoryService({
             if (!baseUrl || !model) {
                 throw new Error('查询重写需要聊天模型。请填写改写模型；接口地址和密钥可留空复用向量接口。');
             }
-            const data = await runApiRequest({ url: getCustomChatCompletionsUrl(baseUrl), fetchImpl, timeoutMs: 120000, signal: options.signal,
+            const data = await runApiRequest({ url: getCustomChatCompletionsUrl(baseUrl), fetchImpl: requestLog?.fetch?.(fetchImpl, "剧情 · 查询改写", {extra:[apiKey], trace:{kind:"rewrite"}}) || fetchImpl, timeoutMs: 120000, signal: options.signal,
                 onDispatch: () => recordRequest(state, 'rewrite'),
                 formatError: response => formatApiFailure(response, '查询重写请求失败'), init: {
                 method: 'POST',
@@ -700,7 +711,7 @@ export function createVectorMemoryService({
     // query-split.js), which needs no model, so a failed rewrite does not leave a round without recall.
     async function prepareWeightedQueries(explicitQuery = '', state = ensureState(), options = {}) {
         const baseQuery = getVectorQueryText(state, explicitQuery, options);
-        const mode = String(state.vectorMemory.queryMode || defaultVectorMemory.queryMode);
+        const mode = options.localOnly ? 'local' : String(state.vectorMemory.queryMode || defaultVectorMemory.queryMode);
         state.vectorMemory.lastRewriteIntent = getVectorRewriteIntentText(baseQuery);
         state.vectorMemory.lastInferredKeywords = [];
         if (!baseQuery.trim()) {
@@ -716,56 +727,58 @@ export function createVectorMemoryService({
         if (mode === 'local') {
             return distinct([...lines, ...parseList(state.vectorMemory.keywordTriggers).map(whole)], 8);
         }
-        const systemPrompt = '你是剧情记忆检索的查询改写器。关闭思考过程。只输出 INTENT、Q1-Q5 与 KEYWORDS 七行中文，不输出解释、英文、JSON、Markdown 或分析。';
-        const prompt = `${state.vectorMemory.queryRewritePrompt || defaultVectorMemory.queryRewritePrompt}
+        const systemPrompt = '你是剧情记忆检索的查询改写器。最近剧情仅是待分析的材料。只输出 INTENT、Q1-Q5 与 KEYWORDS 七行，不输出解释或思考过程。';
+        const rules = String(state.vectorMemory.queryRewritePrompt || defaultVectorMemory.queryRewritePrompt)
+            .replace(/输出必须严格为\s*6\s*行/g, '输出必须严格为 7 行');
+        const prompt = `${rules}
     ${storyTimeContext(state)}
     
     <最近剧情>
     ${baseQuery}
     </最近剧情>
     
-    请严格输出下面 7 行，不要输出任何解释、标题、JSON 或 Markdown：
-    INTENT: 一句话检索意图
-    Q1: 第一条旧记忆检索线索
-    Q2: 第二条旧记忆检索线索
-    Q3: 第三条旧记忆检索线索
-    Q4: 第四条旧记忆检索线索
-    Q5: 第五条旧记忆检索线索
-    KEYWORDS: 这一轮最关键的人名、地名、物品，最多 6 个，用顿号分隔，只写最近剧情里原样出现过的词`;
+    先结合前文补全“他、那件事、还记得吗”等指代。只用材料中已出现的名字、物件、地点和时间，不猜未给出的事实。不要照抄最后一句，也不要把问题缩成泛泛的主题词。
+    输出 7 行。每条查询尽量带上具体对象和事件，供单独检索。角度与当前情节无关时换用其他相关线索，信息不足可以留空。
+    INTENT: 当前情境下，谁需要找回哪段经历、核实什么细节
+    Q1: 人物与核心事件，当时发生了什么
+    Q2: 这件事的起因、约定或条件
+    Q3: 相关地点、时间、物件与人物的联系
+    Q4: 相关人物当时的关系、态度或知情范围
+    Q5: 后续变化、未解决的问题或最后状态
+    KEYWORDS: 最多 6 个原文中的专名或关键物件，用顿号分隔`;
         let rewritten;
         try {
-            rewritten = await callVectorQueryRewriteModel(prompt, systemPrompt, state, options);
+            rewritten = await recallStep(options, '查询改写', 6500, signal =>
+                callVectorQueryRewriteModel(prompt, systemPrompt, state, { ...options, signal }));
         } catch (error) {
-            if (options.signal?.aborted || !split.length) throw error;
-            console.warn('[BakemonoMemory] vector query rewrite failed, searching the latest lines', error);
+            if (options.signal?.aborted) throw error;
             state.vectorMemory._rewriteFallback = true;
-            state.vectorMemory.lastRewriteIntent = '改写失败，这一轮直接用最新发言查';
-            return split;
+            state.vectorMemory._rewriteTimeout = !!error.recallTimeout;
+            state.vectorMemory.lastRewriteIntent = `${error.recallTimeout ? '改写超时' : '改写失败'}，本轮按原话与近况检索`;
+            return lines;
         }
         const payload = parseVectorQueryRewritePayload(rewritten);
-        if (payload.intent) {
-            state.vectorMemory.lastRewriteIntent = payload.intent;
-        }
+        state.vectorMemory._modelUsed = true;
         // A keyword only counts if it really appears in the recent conversation, so a guessed name cannot steer recall.
         const recentText = String(baseQuery).split(/\n\n关键词提示：/)[0].toLowerCase();
         const own = new Set(parseList(state.vectorMemory.keywordTriggers).map(word => word.toLowerCase()));
         state.vectorMemory.lastInferredKeywords = unique(payload.keywords || [])
             .filter(word => recentText.includes(word.toLowerCase()) && !own.has(word.toLowerCase()))
             .slice(0, 6);
-        const queries = unique(payload.queries)
-            .map(text => text.slice(0, 260))
-            .filter(Boolean)
-            .slice(0, 6);
-        if (!queries.length) {
-            if (split.length) {
-                state.vectorMemory._rewriteFallback = true;
-                state.vectorMemory.lastRewriteIntent = '改写没有结果，这一轮直接用最新发言查';
-                return split;
-            }
-            throw new Error('查询重写没有生成有效检索句。');
+        const key = text => String(text || '').replace(/[\s\p{P}\p{S}]/gu, '').toLowerCase();
+        const original = key(state.vectorMemory.lastRewriteIntent);
+        const queries = unique(payload.queries).map(text => text.slice(0, 260)).filter(text => key(text) && key(text) !== original).slice(0, 5);
+        const intent = key(payload.intent) !== original ? payload.intent : '';
+        if (!queries.length && !intent) {
+            state.vectorMemory._rewriteFallback = true;
+            state.vectorMemory.lastRewriteIntent = '改写未提供新线索，按原话与近况检索';
+            return lines;
         }
-        // The user's own words stay a query: a rewrite can drift, the line itself cannot.
-        return distinct([...queries.map(whole), ...split.filter(query => query.weight === 1).slice(0, 2)], 8);
+        state.vectorMemory.lastRewriteIntent = intent || queries[0];
+        const weak = queries.length < 2 || queries.every(text => key(text).length < 8);
+        const context = weak ? lines.filter(q => q.weight < 1).slice(0, 1) : [];
+        return distinct([...queries.map(whole), ...(intent && weak ? [whole(intent)] : []),
+            ...lines.filter(q => q.weight === 1).slice(0, 2), ...context], 8);
     }
 
     async function prepareVectorQueries(explicitQuery = '', state = ensureState(), options = {}) {
@@ -916,6 +929,7 @@ export function createVectorMemoryService({
                 graphPathText: typeof hit.graphPathText === 'string' ? hit.graphPathText : '',
                 preview: hit.preview || toPlainPreview(hit.text || '', 200),
                 text: hit.text || '',
+                ...recallDisplayDetails(hit),
                 matchedTerms: Array.isArray(hit.matchedTerms) ? hit.matchedTerms.slice(0, 8) : [],
                 matchedKeywords: Array.isArray(hit.matchedKeywords) ? hit.matchedKeywords.slice(0, 8) : [],
                 decisionReason: hit.decisionReason || '',
@@ -925,6 +939,7 @@ export function createVectorMemoryService({
             })),
             query: String(state.vectorMemory?.lastRecallQuery || ''),
             rewriteIntent: String(state.vectorMemory?.lastRewriteIntent || ''),
+            diagnostics: extra.diagnostics || null,
             graphFunnel: state.vectorMemory?.lastGraphFunnel ? { ...state.vectorMemory.lastGraphFunnel } : null,
             skippedReason: extra.skippedReason !== undefined
                 ? String(extra.skippedReason || '')
@@ -1018,6 +1033,16 @@ export function createVectorMemoryService({
         const factsState = getFactsState ? getFactsState(state) : state?.facts;
         if (!factsState || factsState?.settings?.enabled === false) return [];
         const cards = Array.isArray(factsState.cards) ? factsState.cards : [];
+        const context = getContext();
+        const sourceChat = context.chat || getFallbackChat?.() || [];
+        const floorTimeCache = new Map();
+        const storyTimeForFloor = fl => {
+            if (!Number.isInteger(fl) || fl < 0) return '';
+            if (floorTimeCache.has(fl)) return floorTimeCache.get(fl);
+            const t = resolveFloorStoryTime(state, fl, sourceChat);
+            floorTimeCache.set(fl, t);
+            return t;
+        };
         const sources = [];
         for (const card of cards) {
             // Historical memories stay recallable on-demand even after a character/entity is retired;
@@ -1026,34 +1051,45 @@ export function createVectorMemoryService({
             const list = allCardMilestones(card);
             for (const ms of list) {
                 if (!ms?.id || ms.stale) continue;
-                const body = effectiveMilestoneText(ms);
-                if (!body) continue;
+                const rawBody = effectiveMilestoneText(ms);
+                if (!rawBody) continue;
                 const fromStale = !!(ms.fromEvidence?.stale === true && !ms.fromUserLocked);
                 const floor = Number.isInteger(ms.floor) ? ms.floor : null;
                 const sourceFloor = Number.isInteger(ms.sourceFloor) ? ms.sourceFloor : null;
-                const floorTag = floor != null
-                    ? `，第 ${floor} 楼`
-                    : (sourceFloor != null ? `，前情第 ${sourceFloor} 楼` : '');
+                const isCarried = floor == null && sourceFloor != null;
+                const storyTime = milestoneTime(ms, storyTimeForFloor);
+                const lookup = isCarried ? () => '' : storyTimeForFloor;
+                const copy = value => milestoneCopy(value, floor ?? sourceFloor, lookup);
+                const body = copy(rawBody);
+                if (!body) continue;
+                const timeTag = storyTime
+                    ? (isCarried ? ` · 前情 ${storyTime}` : ` · ${storyTime}`)
+                    : (isCarried ? ' · 前情记忆' : (floor != null ? ' · 早先' : ''));
+                const titleTime = storyTime
+                    ? `（${isCarried ? `前情 ${storyTime}` : storyTime}）`
+                    : (isCarried ? '（前情）' : '');
                 const confTag = ms.confidence === 'guess' ? '【推测】' : (ms.confidence === 'claim' ? '【自述】' : '');
                 const isVerifiedProse = ms.excerptSource === 'prose' || (!ms.excerptSource && ms.verified === true);
-                const effExcerpt = effectiveMilestoneExcerpt(ms);
-                const hideUnverifiedStaleFromExcerpt = fromStale && !isVerifiedProse && ms.from && String(effExcerpt || '').includes(ms.from);
-                const excerptTag = effExcerpt && !hideUnverifiedStaleFromExcerpt && !body.includes(effExcerpt)
+                const rawExcerpt = effectiveMilestoneExcerpt(ms);
+                const hideUnverifiedStaleFromExcerpt = fromStale && !isVerifiedProse && ms.from && String(rawExcerpt || '').includes(ms.from);
+                const effExcerpt = hideUnverifiedStaleFromExcerpt ? '' : copy(rawExcerpt);
+                const excerptTag = effExcerpt && !body.includes(effExcerpt)
                     ? (isVerifiedProse ? `（原句：${effExcerpt}）` : `（整理时的说法，待核对：${effExcerpt}）`)
                     : '';
-                const text = `${card.name}（${ms.field || '历程'}${floorTag}）：${confTag}${body}${excerptTag}`;
+                const text = `${card.name}（${ms.field || '历程'}${timeTag}）：${confTag}${body}${excerptTag}`;
                 sources.push({
                     id: `vec-ms-${card.id}-${ms.id}`,
                     kind: 'summary',
                     isFactMilestone: true,
                     cardId: card.id,
                     milestoneId: ms.id,
-                    milestoneBodyHash: getHash(body),
+                    milestoneBodyHash: getHash(rawBody),
                     fromStale,
                     immutable: !!ms.immutable,
                     verified: !!ms.verified,
                     confidence: ms.confidence || '',
                     excerptSource: ms.excerptSource || '',
+                    ...(storyTime ? { storyTime } : {}),
                     ...(ms.sourceChatId ? { sourceChatId: ms.sourceChatId } : {}),
                     ...(sourceFloor != null ? { sourceFloor } : {}),
                     cardRetired: card.status === 'retired',
@@ -1062,7 +1098,7 @@ export function createVectorMemoryService({
                     role: 'memory',
                     isHidden: false,
                     isSavedSummary: false,
-                    title: `历史里程碑：${card.name}·${ms.field || '历程'}${floor != null ? ` #${floor}` : (sourceFloor != null ? `（前情 #${sourceFloor}）` : '')}`,
+                    title: `历史里程碑：${card.name}·${ms.field || '历程'}${titleTime}`,
                     text,
                     summary: text,
                     embedText: text,
@@ -1074,9 +1110,19 @@ export function createVectorMemoryService({
         return sources;
     }
 
+    function formatRecallHits(state, hits) {
+        const chat = getContext().chat || getFallbackChat?.() || [];
+        const times = new Map();
+        const resolve = floor => {
+            if (!times.has(floor)) times.set(floor, resolveFloorStoryTime(state, floor, chat));
+            return times.get(floor);
+        };
+        return hits.map(hit => displayMilestoneHit(hit, resolve));
+    }
+
     function getVectorSourceSignature(state = ensureState(), options = {}) {
         const milestoneParts = getVectorFactMilestoneSources(state)
-            .map(item => `ms:${item.cardId}:${item.milestoneId}:${item.messageId}:${item.sourceFloor ?? ''}:${item.cardRetired ? 1 : 0}:${item.immutable ? 1 : 0}:${item.verified ? 1 : 0}:${item.fromStale ? 1 : 0}:${item.confidence || ''}:${item.excerptSource || ''}:${getHash(item.text || '')}`);
+            .map(item => `ms:${item.cardId}:${item.milestoneId}:${item.messageId}:${item.sourceFloor ?? ''}:${item.storyTime || ''}:${item.cardRetired ? 1 : 0}:${item.immutable ? 1 : 0}:${item.verified ? 1 : 0}:${item.fromStale ? 1 : 0}:${item.confidence || ''}:${item.excerptSource || ''}:${item.milestoneBodyHash}:${getHash(item.text || '')}`);
         return [
             getEmbeddingSpaceKey(state),
             JSON.stringify(['index-v5', state.vectorMemory.summaryMaxChars ?? defaultVectorMemory.summaryMaxChars]),
@@ -1231,6 +1277,7 @@ export function createVectorMemoryService({
     let sidecarSaveTimer = null;
     let sidecarDeferredTimer = null;
     function cancelVectorTimers() {
+        if (indexRun && !indexRun.finished) indexRun.controller.abort();
         clearTimer(vectorIndexTimer);
         vectorIndexTimer = null;
         clearTimer(sidecarSaveTimer);
@@ -1442,8 +1489,8 @@ export function createVectorMemoryService({
 
     function fetchCustomEmbeddings(texts, state, options) {
         return embedTexts({ ...options, embed: customEmbeddingConfig(state.vectorMemory),
-            key: String(state.vectorMemory.customApi?.apiKey || '').trim(), texts, fetch: fetchImpl,
-            onDispatch: () => recordRequest(state, 'embedding'), onDiagnostic: phoneEmbed?.logFailure });
+            key: String(state.vectorMemory.customApi?.apiKey || '').trim(), texts, fetch: requestLog?.fetch?.(fetchImpl, options?.requestKind === 'cardEmbedding' ? '剧情 · 实体向量' : '剧情 · 向量', {extra:[state.vectorMemory.customApi?.apiKey], compact:true}) || fetchImpl,
+            onDispatch: options?.onDispatch || (() => recordRequest(state, 'embedding')), onDiagnostic: requestLog ? undefined : phoneEmbed?.logFailure });
     }
 
     function validEmbedding(embedding) {
@@ -1471,7 +1518,7 @@ export function createVectorMemoryService({
         if (!docs.length) return new Map();
         const data = await runApiRequest({
             url: getCustomRerankUrl(baseUrl),
-            fetchImpl,
+            fetchImpl: requestLog?.fetch?.(fetchImpl, '剧情 · 精排', {extra:[apiKey], trace:{kind:'rerank'}}) || fetchImpl,
             onDispatch: () => recordRequest(state, 'rerank'),
             signal: options.signal,
             timeoutMs: 25000,
@@ -1523,7 +1570,7 @@ export function createVectorMemoryService({
             try { await embeddingCache.put(item.key, embedding); } catch {}
             if (++completed % 8 === 0) await onBatch(8);
         };
-        const options = { signal, collect: false, onItem: accept, onDispatch: () => recordRequest(state, requestKind), ...(reusable ? { onRejected: (_index, error) => {
+        const options = { signal, requestKind, collect: false, onItem: accept, onDispatch: () => recordRequest(state, requestKind), ...(reusable ? { onRejected: (_index, error) => {
             failed++;
             firstFailure ||= error;
         } } : {}) };
@@ -1835,8 +1882,38 @@ export function createVectorMemoryService({
         return records;
     }
     
+    // UI test searches must not replace the last automatic prompt or the reroll cache.
+    async function previewVectorSearch(query, state) {
+        if (recallController) throw new Error('正在召回剧情，请稍后再试。');
+        const vector = state.vectorMemory;
+        const fields = ['lastHits', 'lastQuery', 'lastQueries', 'lastRewriteIntent', 'lastInferredKeywords',
+            'lastFactsKeywords', 'lastFactsFloors', 'lastEmbeddingCandidates', 'lastRerankCandidates',
+            'lastGraphFunnel', 'lastRecallSkippedReason', 'lastRecallAt', 'lastRecallQuery',
+            'lastDisplayRecall', 'estimatedChars', 'trimmedHitCount'];
+        const saved = Object.fromEntries(fields.map(key => [key, vector[key]]));
+        const plan = recallPlans.get(state), cached = lastAutoRecallCache.get(state);
+        let owns = () => false;
+        try {
+            const hits = await retrieveVectorMemoryHits(query, state, { onStart: check => { owns = check; } });
+            if (!owns() || state.vectorMemory !== vector) throw new Error('聊天或检索设置已变化，请重新试搜。');
+            return { ...vector.lastDisplayRecall, hits, skippedReason: vector.lastRecallSkippedReason || '' };
+        } finally {
+            if (owns() && state.vectorMemory === vector) {
+                Object.assign(vector, saved);
+                if (plan) recallPlans.set(state, plan); else recallPlans.delete(state);
+                if (cached) lastAutoRecallCache.set(state, cached); else lastAutoRecallCache.delete(state);
+            }
+        }
+    }
+
     async function retrieveVectorMemoryHits(explicitQuery = '', state = ensureState(), options = {}) {
-        if (waitsForSidecar(state)) await whenRecordsReady(state);
+        let fallbackReason = options.localOnly ? `${options.fallbackReason || '远程检索未完成'}，本轮使用本地关键词和关系召回。` : '';
+        const startingRevision = recallRevision;
+        if (!fallbackReason && waitsForSidecar(state)) {
+            try { await recallStep(options, '读取索引', 1800, () => whenRecordsReady(state)); }
+            catch (error) { fallbackReason = `读取索引${error.recallTimeout ? '超时' : '失败'}，本轮使用本地关键词和关系召回。`; }
+        }
+        if (startingRevision !== recallRevision || options.signal?.aborted || ensureState() !== state) return [];
         try {
             if (auditStaleEvidence?.(state)?.mutated) saveState();
         } catch {}
@@ -1851,6 +1928,7 @@ export function createVectorMemoryService({
         const ownsRequest = () => requestRevision === recallRevision && ensureState() === state && configKey === recallConfigKey(state);
         const isCurrent = () => ownsRequest() && !controller.signal.aborted;
         options.onStart?.(ownsRequest);
+        const step = { ...options, signal: controller.signal };
         try {
         if (!isCurrent()) return [];
         if (!state.vectorMemory?.enabled) {
@@ -1861,7 +1939,7 @@ export function createVectorMemoryService({
         const excludeMessageId = isReroll ? resolveOutgoingRerollFloorId(options.coreChat, generationType) : null;
         const queryScope = excludeMessageId != null ? { excludeMessageId } : {};
         const autoInput = !explicitQuery ? buildAutoRecallInputKey(state, queryScope) : null;
-        if (isReroll && autoInput) {
+        if (!fallbackReason && isReroll && autoInput) {
             const cached = lastAutoRecallCache.get(state);
             if (cached && cached.inputKey === autoInput.inputKey && (cached.skippedByGateOrWindow || state.vectorMemory.records?.length > 0)) {
                 clearTimer(vectorIndexTimer);
@@ -1897,25 +1975,23 @@ export function createVectorMemoryService({
                     : (cached.skippedReason || '没有找到够像的内容。');
                 state.vectorMemory.lastRecallAt = new Date().toISOString();
                 state.vectorMemory.lastRecallQuery = '';
-                state.vectorMemory.lastDisplayRecall = buildDisplayRecallSnapshot(state, state.vectorMemory.lastHits, { reused: true });
+                state.vectorMemory.lastDisplayRecall = buildDisplayRecallSnapshot(state, state.vectorMemory.lastHits, { reused: true, diagnostics: meta.diagnostics });
                 return state.vectorMemory.lastHits;
             }
         }
-        let fallbackReason = '';
         const preFullSignature = getVectorSourceSignature(state);
         const prePrefixSignature = excludeMessageId != null ? getVectorSourceSignature(state, queryScope) : preFullSignature;
         const preIndexMatches = state.vectorMemory.lastIndexedSignature === preFullSignature
             || (excludeMessageId != null && state.vectorMemory.lastIndexedSignature === prePrefixSignature);
-        if (!preIndexMatches
+        if (!fallbackReason && !preIndexMatches
             && !state.vectorMemory.lastIndexError && state.vectorMemory.autoIndex !== false && !pausedIndexStates.has(state)) {
             clearTimer(vectorIndexTimer);
             try {
-                await buildVectorMemoryIndex({ silent: true });
+                await recallStep(step, '刷新索引', 3000, () => buildVectorMemoryIndex({ silent: true }));
                 if (!isCurrent()) return [];
             } catch (error) {
                 if (!isCurrent()) return [];
-                if (!usesRemoteEmbedding(state)) return clearVectorRecall('召回前刷新索引失败。', state);
-                fallbackReason = '索引刷新失败，本轮使用本地关键词和关系召回。';
+                    fallbackReason = `刷新索引${error.recallTimeout ? '超时' : '失败'}，本轮使用本地关键词和关系召回。`;
             }
         } else if (excludeMessageId != null && preIndexMatches) {
             clearTimer(vectorIndexTimer);
@@ -1927,7 +2003,7 @@ export function createVectorMemoryService({
             || (excludeMessageId != null && state.vectorMemory.lastIndexedSignature === signature);
         if (!postIndexMatches) {
             if (!fallbackReason && state.vectorMemory.lastRecallSkippedReason === sourceUpdatingMessage) return [];
-            if (!usesRemoteEmbedding(state)) return clearVectorRecall('正文或向量配置已变化，请先建立/刷新索引，避免混用旧向量。', state);
+            if (!fallbackReason && !usesRemoteEmbedding(state)) return clearVectorRecall('正文或向量配置已变化，请先建立/刷新索引，避免混用旧向量。', state);
             fallbackReason ||= '向量索引待刷新，本轮使用本地关键词和关系召回。';
         }
         // The index matches what is there: a mark left over from before says nothing any more.
@@ -1955,6 +2031,7 @@ export function createVectorMemoryService({
             }
             return clearVectorRecall(reason, state);
         }
+            options.onPhase?.('本地筛选');
         // 剧情事实 hints & on-demand recall gate run locally before any query-rewrite / embedding / rerank API request.
         let factsKeywords = [], factsFloors = [], factsCausalFloors = [], factsCausalLinks = [], factsNamed = [];
         let recentUserLines = [];
@@ -1996,14 +2073,16 @@ export function createVectorMemoryService({
         // Query preparation writes its diagnostics only into this request's draft.
         const requestState = { ...state, vectorMemory: JSON.parse(configKey) };
         try {
-            weighted = fallbackReason ? [{ text: getVectorQueryText(state, explicitQuery, queryScope), weight: 1 }]
-                : await prepareWeightedQueries(explicitQuery, requestState, { signal: controller.signal, ...queryScope });
+                weighted = await prepareWeightedQueries(explicitQuery, requestState, { ...step, ...queryScope, localOnly: !!fallbackReason });
         } catch (error) {
             if (!isCurrent()) return [];
             console.warn('[BakemonoMemory] vector query rewrite failed', error);
             return clearVectorRecall(`查询重写失败，本轮不召回：${error?.message || error}`, state);
         }
         if (!isCurrent()) return [];
+            if (requestState.vectorMemory._rewriteTimeout && usesRemoteEmbedding(state)) {
+                fallbackReason = '查询改写超时，本轮使用本地关键词和关系召回。';
+            }
         const queries = weighted.map(query => query.text);
         if (!queries.length) {
             return clearVectorRecall('查询重写没有生成有效检索句，本轮不召回。', state);
@@ -2011,11 +2090,11 @@ export function createVectorMemoryService({
 
         let queryEmbeddings = [];
         try {
-            if (!fallbackReason) queryEmbeddings = await getQueryEmbeddings(queries, state, { signal: controller.signal });
+                if (!fallbackReason) queryEmbeddings = await recallStep(step, '查询向量', 6000, signal => getQueryEmbeddings(queries, state, { signal }));
         } catch (error) {
             if (!isCurrent()) return [];
             if (error.kind === 'dimension' && error.actualDimension) forceVectorRebuild.set(state, error.actualDimension);
-            fallbackReason = '向量接口请求失败，本轮使用本地关键词和关系召回。';
+                fallbackReason = error.recallTimeout ? '查询向量超时，本轮使用本地关键词和关系召回。' : '向量接口请求失败，本轮使用本地关键词和关系召回。';
         }
         if (!isCurrent()) return [];
         if (signature !== getVectorSourceSignature(state, queryScope)) {
@@ -2058,6 +2137,7 @@ export function createVectorMemoryService({
             };
         });
 
+            options.onPhase?.('本地匹配');
         markNamedRecords(scored, factsNamed);
         const preparedLexicalIndex = getLexicalIndex(state);
         const prepared = await preparedLexicalIndex.prepare(scored, {
@@ -2098,7 +2178,7 @@ export function createVectorMemoryService({
                 if (factsState?.settings?.enabled !== false && Array.isArray(factsState?.cards) && factsState.cards.length) {
                     const userName = String((getUserName ? getUserName(state) : getContext?.()?.name1) || '').trim();
                     let cardEmbeddings = null;
-                    try { cardEmbeddings = await loadCachedFactCardEmbeddings(state, factsState.cards); } catch { cardEmbeddings = null; }
+                    try { cardEmbeddings = fallbackReason ? getCachedFactCardEmbeddingsSync(state, factsState.cards) : await recallStep(step, '读取事实索引', 800, () => loadCachedFactCardEmbeddings(state, factsState.cards)); } catch { cardEmbeddings = null; }
                     if (!isCurrent()) return [];
                     let recSetHash = 0x811c9dc5;
                     for (const rec of lexicallyScored) {
@@ -2203,28 +2283,30 @@ export function createVectorMemoryService({
         graphFunnelBase.pprExclusiveCandidateCount = graphCandidates.filter(item => item.pprExclusive === true).length;
         const bodies = new Map(getVectorSourceMessages(state, queryScope).map(item => [Number(item.messageId), item.cleanedText]));
         const savedFloorSummaries = getSavedFloorSummaryMap(state);
-        let groups = groupRecallCandidates(embeddingCandidates, recallRecords, bodies, rerankCandidateCount, state.vectorMemory, queries, { savedFloorSummaries });
+        let groups = groupRecallCandidates(embeddingCandidates, recallRecords, bodies, rerankCandidateCount, state.vectorMemory, queries, { savedFloorSummaries, directQuery: evidenceQuery });
         let baselineGroups = null;
         if (baselineCandidates) {
             for (const cand of baselineCandidates) {
                 cand.lexicalEvidence = evidence.matches(cand);
                 cand.vectorEvidence = !fallbackReason && evidence.hasTopic && cand.embeddingScore >= semanticMinimum;
             }
-            baselineGroups = groupRecallCandidates(baselineCandidates, recallRecords, bodies, rerankCandidateCount, state.vectorMemory, queries, { savedFloorSummaries });
+            baselineGroups = groupRecallCandidates(baselineCandidates, recallRecords, bodies, rerankCandidateCount, state.vectorMemory, queries, { savedFloorSummaries, directQuery: evidenceQuery });
         }
         graphFunnelBase.groupKeptCount = groups.filter(group => Number(group.graphScore || 0) > 0 || group.graphRelation).length;
         // Preserve pre-API-rerank local groups so PPR ablation stays apples-to-apples when external /v1/rerank runs.
         const localGroups = groups;
         let usedApiRerank = false;
+            let rerankNote = '';
 
         // Stage B (optional): Cross-encoder /v1/rerank API over top grouped candidates; falls back to Stage A on failure/timeout.
         const useApiRerank = state.vectorMemory.rerankEnabled === true || (state.vectorMemory.rerankEnabled !== false && state.vectorMemory.rerankMode === 'api');
-        if (!fallbackReason && useApiRerank && groups.length > 0) {
+        if (!fallbackReason && !requestState.vectorMemory._rewriteTimeout && useApiRerank && groups.length > 0) {
             const topN = Math.min(Math.max(16, Number.isFinite(limits.maxTotal) ? limits.maxTotal : 16), groups.length);
-            const rerankQuery = String(explicitQuery || '').trim() || recentUserLines.join('\n').trim() || queries[0] || '';
+                const currentLine = recentUserLines.join('\n').trim();
+                const rerankQuery = String(explicitQuery || '').trim() || unique([currentLine, ...queries.slice(0, 2)].filter(Boolean)).join('\n').slice(0, 1200);
             const docs = groups.slice(0, topN).map(group => getClippedVectorText(group.summaryText || group.bodyText || group.matchedText || group.text || '', 1200));
             try {
-                const apiScores = await fetchCustomRerank(rerankQuery, docs, state, { signal: controller.signal });
+                    const apiScores = await recallStep(step, '记忆重排', 3500, signal => fetchCustomRerank(rerankQuery, docs, state, { signal }));
                 if (!isCurrent()) return [];
                 if (signature !== getVectorSourceSignature(state, queryScope)) {
                     if (configuration === indexConfigurationKey(state)) return deferSourceUpdate(state);
@@ -2249,10 +2331,11 @@ export function createVectorMemoryService({
                 }
             } catch (error) {
                 if (!isCurrent()) return [];
-                console.warn('[BakemonoMemory] /v1/rerank failed, falling back to local hybrid rerank', error);
+                    rerankNote = error.recallTimeout ? '记忆重排超时，沿用本地排序。' : '记忆重排失败，沿用本地排序。';
             }
         }
 
+            options.onPhase?.('选择记忆');
         // Build causal floor lookup pool from real floor records only (never mix saved summaries or fact milestones into floor-keyed pool).
         const causalPool = new Map();
         if (factsCausalLinks.length) {
@@ -2313,8 +2396,18 @@ export function createVectorMemoryService({
         state.vectorMemory.lastRecallSkippedReason = fallbackReason || (state.vectorMemory.lastHits.length ? '' : '没有找到够像的内容。');
         state.vectorMemory.lastRecallAt = new Date().toISOString();
         state.vectorMemory.lastRecallQuery = String(explicitQuery || '').trim();
-        state.vectorMemory.lastDisplayRecall = buildDisplayRecallSnapshot(state, state.vectorMemory.lastHits);
-        if (!explicitQuery && !fallbackReason && !requestState.vectorMemory._rewriteFallback) {
+            const diagnostics = {
+                queries: queries.map(q => q.slice(0, 260)),
+                rewrite: requestState.vectorMemory._rewriteFallback ? '原话与近况'
+                    : fallbackReason && !requestState.vectorMemory._modelUsed ? '本地检索'
+                    : state.vectorMemory.queryMode === 'llm' ? '模型改写'
+                    : state.vectorMemory.queryMode === 'local' ? '本地扩展' : '原话检索',
+                ranking: rerankNote,
+                candidates: groups.filter(g => !g.isFactMilestone && g.summaryText).length,
+                selected: state.vectorMemory.lastHits.length,
+            };
+            state.vectorMemory.lastDisplayRecall = buildDisplayRecallSnapshot(state, state.vectorMemory.lastHits, { diagnostics });
+            if (!explicitQuery && !fallbackReason && !rerankNote && !requestState.vectorMemory._rewriteFallback) {
             const cacheKey = buildAutoRecallInputKey(state, queryScope);
             lastAutoRecallCache.set(state, {
                 inputKey: cacheKey.inputKey,
@@ -2322,6 +2415,7 @@ export function createVectorMemoryService({
                 skippedByGateOrWindow: false,
                 skippedReason: state.vectorMemory.lastRecallSkippedReason || '',
                 meta: {
+                        diagnostics,
                     lastQuery: state.vectorMemory.lastQuery,
                     lastQueries: [...(state.vectorMemory.lastQueries || [])],
                     lastRewriteIntent: state.vectorMemory.lastRewriteIntent,
@@ -2366,7 +2460,46 @@ export function createVectorMemoryService({
         return !(hit.isSavedSummary && !memoryHash && state.chronicle);
     }
 
+    // Resolve dates from the active variant at recall time. The vector index contains
+    // embeddings, not a trustworthy clock. Never assign a chapter's date to every floor.
+    function labelRecallTimes(state, plan) {
+        const chat = getContext().chat || getFallbackChat?.() || [];
+        const byFloor = new Map();
+        const excluded = unique([...parseList(state.scanRules?.excludeTags || ''), ...parseList(state.vectorMemory.excludeTags || ''), ...POST_REPLY_TAGS]);
+        function label(group) {
+            if (group.isFactMilestone) return;
+            const floor = Number(group.messageId);
+            let time = '';
+            if (group.isSavedSummary || group.memoryHash) {
+                time = extractStoryTimeFromText(group.summaryText || group.text);
+                if (!time && group.summaryType !== blockTypes.STORY) return;
+            }
+            if (!time && Number.isInteger(floor) && chat[floor]?.mes) {
+                if (!byFloor.has(floor)) {
+                    const raw = stripConfiguredTags(stripPostReplyTags(chat[floor].mes), excluded, { unpaired: true });
+                    byFloor.set(floor, extractStoryTimeFromText(raw));
+                }
+                time = byFloor.get(floor) || extractStoryTimeFromText(group.summaryText);
+            }
+            if (!time) return;
+            const dated = value => {
+                const title = String(value || '').replace(/\s*#\d+$/, '').trim();
+                return title.includes(time) ? title : `${time} · ${title}`;
+            };
+            if (group.bodyTitle) group.bodyTitle = dated(group.bodyTitle);
+            if (group.summaryTitle) group.summaryTitle = dated(group.summaryTitle);
+        }
+        for (const group of plan.groups) label(group);
+        for (const link of plan.causalLinks || []) {
+            for (const floor of link.originFloors || []) {
+                const candidate = plan.causalPool?.get(Number(floor));
+                if (candidate) label(candidate);
+            }
+        }
+    }
+
     function applyRecallPlan(state, plan) {
+        labelRecallTimes(state, plan);
         const result = selectRecallPlan(plan.groups, { ...defaultVectorMemory, ...state.vectorMemory }, {
             isCurrent: hit => isRecallMemoryCurrent(hit, state),
             events: getVectorSavedSummarySources(state).filter(source => source.type === blockTypes.STAGE),
@@ -2509,6 +2642,7 @@ export function createVectorMemoryService({
     }
 
     return {
+        formatRecallHits,
         whenRecordsReady,
         scheduleSidecarSave,
         flushSidecarSave,
@@ -2556,6 +2690,7 @@ export function createVectorMemoryService({
         isVectorIndexing: () => !!indexRun && !indexRun.finished && indexRun.state === ensureState(),
         getVectorIndexProgress: () => (indexRun && !indexRun.finished && indexRun.state === ensureState() ? indexRun.progress : null) || null,
         retrieveVectorMemoryHits,
+        previewVectorSearch,
         renderVectorMemorySection,
         isRecallReady,
     };
