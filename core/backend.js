@@ -734,7 +734,7 @@ export class TTSBackend {
     updateGeneral(patch) {
         if (!patch || typeof patch !== 'object') throw Error('设置格式无效');
         const next = this.getState();
-        for (const key of ['voiceEnabled', 'hideStoryWaves', 'storyTools', 'selectionCollect', 'cacheEnabled', 'floatingEnabled', 'waveformEnabled', 'wallpaperMotion', 'stripVoice', 'voiceExample', 'autoVoice', 'voiceIsland', 'trafficIsland', 'keepAlive', 'pregenerate', 'autoplay', 'outfitSync', 'autoParts', 'manualVoiceBundleAudio']) if (key in patch) {
+        for (const key of ['voiceEnabled', 'hideStoryWaves', 'storyTools', 'selectionCollect', 'cacheEnabled', 'floatingEnabled', 'waveformEnabled', 'wallpaperMotion', 'stripVoice', 'voiceExample', 'autoVoice', 'voiceIsland', 'trafficIsland', 'keepAlive', 'pregenerate', 'autoplay', 'outfitSync', 'manualVoiceBundleAudio']) if (key in patch) {
             if (typeof patch[key] !== 'boolean') throw Error('开关设置无效'); next.general[key] = patch[key];
         }
         // 配音方式: the story model writes the voice tags itself ('inline'), or they are added after the reply ('separate').
@@ -874,9 +874,6 @@ export class TTSBackend {
         const keep = list.find(r => r.voice) || list[0], others = list.filter(r => r !== keep);
         keep.aliases = cleanAliases([...(keep.aliases || []), ...others.flatMap(r => [r.name, ...(r.aliases || [])])], keep.name);
         for (const key of ['appearance', 'appearanceNl', 'outfitFixed', 'negative', 'persona']) if (!keep[key]?.trim()) { const from = others.find(r => r[key]?.trim()); if (from) keep[key] = from[key]; }
-        if (!keep.appearanceParts) { const from = others.find(r => r.appearanceParts); if (from) keep.appearanceParts = from.appearanceParts; }
-        const extraSets = others.flatMap(r => Array.isArray(r.outfitSets) ? r.outfitSets : []);
-        if (extraSets.length) { const have = new Set((keep.outfitSets || []).map(x => String(x.name).toLowerCase())); keep.outfitSets = [...(keep.outfitSets || []), ...extraSets.filter(x => !have.has(String(x.name).toLowerCase()))].slice(0, 12); }
         const extraLooks = others.flatMap(r => Array.isArray(r.appearances) ? r.appearances : []);
         if (extraLooks.length) {
             const existing = Array.isArray(keep.appearances) ? keep.appearances : [];
