@@ -137,22 +137,26 @@ test('拆成部位: the answer parses to parts and sets, and goes into the role'
   assert.equal(parsePartsAnswer('什么都没有').outfitSets.length, 0);
 });
 
-test('拆成部位: the host sends card, 世界书 and chat, and answers the parts', async () => {
+test('拆成部位: an empty 外貌 tag is read first, then sorted with the card, 世界书 and chat as source', async () => {
   globalThis.document = {querySelector: () => null, querySelectorAll: () => [], createElement: () => ({}), body: {}};
   globalThis.window ??= globalThis;
   const {createPictureHost} = await import('../host-pictures.js');
   const ctx = {chat: [{name: '小雪', mes: '<game>她笑了。</game>', is_user: false}], characterId: 0, characters: [{description: '银发少女'}], substituteParams: t => t,
-    getWorldInfoPrompt: async () => ({worldInfoBefore: '小雪：银发紫瞳。', worldInfoAfter: '', anBefore: [], anAfter: [], worldInfoDepth: [], worldInfoExamples: []})};
-  let seen = '';
-  const backend = {generateText: async (c, o) => { seen = o.prompt; return 'A.hair：silver_hair 〔原文：「银发」〕\nA.face：purple_eyes 〔原文：「紫瞳」〕\nA.legs：long_legs 〔原文：「修长的腿」〕'; }, subscribe: () => () => {}};
+    getWorldInfoPrompt: async () => ({worldInfoBefore: '小雪：银发紫瞳，纤细的小腿。', worldInfoAfter: '', anBefore: [], anAfter: [], worldInfoDepth: [], worldInfoExamples: []})};
+  const prompts = [];
+  const backend = {generateText: async (c, o) => { prompts.push(o.prompt); return o.prompt.includes('【已有外貌 tag】')
+    ? 'A.hair：silver_hair\nA.face：purple_eyes\nA.legs：slender_legs 〔原文：「纤细的小腿」〕\nA.feet：glowing_feet 〔原文：「发光的脚」〕'
+    : '外貌：silver_hair, purple_eyes\n自然语言：银发少女\n服装：\n固定着装：nude'; }, subscribe: () => () => {}};
   const host = createPictureHost({context: () => ctx, settings: () => freshState(), backend, marker: {}, scheduleRender: () => {}, openDraw: () => {}, notice: () => {}});
   const got = await host.readParts('小雪');
-  assert.deepEqual(got.appearanceParts, {hair: 'silver_hair', face: 'purple_eyes'});
-  assert.equal(got.dropped, 1);
-  assert.equal(got.quotes['A.hair'], '银发');
-  assert.ok(seen.includes('【世界书】') && seen.includes('银发紫瞳') && seen.includes('【角色卡】') && seen.includes('A.hair'));
-  const again = seen; seen = ''; await host.readParts('小雪'); assert.ok(seen === '' || seen.includes('【世界书】'), '世界书 is read every time (an unchanged prompt is answered from memory)');
-  seen = ''; await host.readParts('小雪'); assert.equal(seen, '', 'same source: answered from memory, model not asked again');
+  assert.equal(prompts.length, 2, 'read the look first, then sorted it');
+  assert.deepEqual(got.filled, {appearance: 'silver_hair, purple_eyes', outfitFixed: 'nude'});
+  assert.deepEqual(got.appearanceParts, {hair: 'silver_hair', face: 'purple_eyes', legs: 'slender_legs'});
+  assert.deepEqual(got.outfitSets[0].parts, {style: 'nude'});
+  assert.ok(prompts[1].includes('【世界书】') && prompts[1].includes('银发紫瞳') && prompts[1].includes('【角色卡】'));
+  const {applyParts} = await import('../ui/roles-parts.js');
+  const role = {name: '小雪'}; applyParts(role, got);
+  assert.equal(role.appearance, 'silver_hair, purple_eyes'); assert.equal(role.outfitFixed, 'nude');
 });
 
 test('autoParts: a role in a picture block with no parts is read once, empty parts only, and only with the switch on', async () => {

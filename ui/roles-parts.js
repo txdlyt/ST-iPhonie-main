@@ -45,11 +45,14 @@ export function partsPreview(got, esc) {
   const rows = [];
   for (const [key, text] of Object.entries(got.appearanceParts || {})) rows.push(`<div><b>${esc(CHAR_PARTS.find(p => p[0] === key)?.[1] || key)}</b>　${esc(text)}${got.added?.['A.' + key]?.length ? `<div class="muted">新增：${esc(got.added['A.' + key].join(', '))}</div>` : ''}${quoteOf(got, 'A.' + key, esc)}</div>`);
   for (const set of got.outfitSets || []) for (const [key, text] of Object.entries(set.parts)) rows.push(`<div><b>${esc(set.name)} · ${esc(OUTFIT_PARTS.find(p => p[0] === key)?.[1] || key)}</b>　${esc(text)}${got.added?.['O.' + key]?.length ? `<div class="muted">新增：${esc(got.added['O.' + key].join(', '))}</div>` : ''}${quoteOf(got, 'O.' + set.name + '.' + key, esc)}</div>`);
+  if (got.filled) rows.unshift(`<div><b>外貌 tag（原来是空的，先读出来）</b>　${esc(got.filled.appearance)}</div>${got.filled.outfitFixed ? `<div><b>固定着装（原来是空的）</b>　${esc(got.filled.outfitFixed)}</div>` : ''}`);
   if (got.dropped) rows.push(`<div class="muted">有 ${got.dropped} 项在原文里找不到出处，已丢掉。</div>`);
   return rows.join('') || '（没读出来）';
 }
 /** Puts what the model read into the role being edited: parts it gave replace those parts, a set of the same name is replaced, others stay. */
 export function applyParts(role, got) {
+  // 外貌 tag and 固定着装 that were empty and read first are written too (what was already there stays).
+  if (got.filled) { role.appearance = role.appearance || got.filled.appearance || ''; role.outfitFixed = role.outfitFixed || got.filled.outfitFixed || ''; }
   role.appearanceParts = {...(role.appearanceParts || {}), ...(got.appearanceParts || {})};
   const have = Array.isArray(role.outfitSets) ? role.outfitSets : [];
   for (const set of got.outfitSets || []) {

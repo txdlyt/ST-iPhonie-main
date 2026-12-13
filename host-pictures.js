@@ -600,7 +600,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
           if (!now) return;
           const mine = now.appearanceParts || {}, parts = {...got.appearanceParts, ...mine};
           const sets = [...(now.outfitSets || []), ...got.outfitSets.filter(g => !(now.outfitSets || []).some(o => String(o.name).toLowerCase() === g.name.toLowerCase()))];
-          backend.saveRoute({...now, appearanceParts: cleanCharParts(parts), outfitSets: cleanOutfitSets(sets), partsRead: true});
+          backend.saveRoute({...now, appearance: now.appearance || got.filled?.appearance || '', outfitFixed: now.outfitFixed || got.filled?.outfitFixed || '', appearanceParts: cleanCharParts(parts), outfitSets: cleanOutfitSets(sets), partsRead: true});
           notice(`已把「${name}」的外貌和服装拆进部位，可以在角色 App 里改`);
         } catch (e) {
           // The model answered but nothing in it was backed by the text: marked as read, so it is not asked again every session.
@@ -1032,12 +1032,21 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     // The role already has an 外貌 tag: it is kept whole and sorted into the parts; details the card/世界书/chat state and the tag lacks
     // are added per part, each with its source quote (one without a found quote is dropped).
     tags = String(tags || '').trim(); outfit = String(outfit || '').trim();
+    // An empty 外貌 tag is filled first (read from the card, 世界书 and chat), then sorted: a role never goes into the parts without one.
+    let filled = null;
+    if (!tags) {
+      const look = await readLook(name);
+      tags = String(look.appearance || '').trim();
+      if (!outfit) outfit = String(look.outfitFixed || '').trim();
+      if (!tags) throw Error('资料里读不出这个角色的外貌，先自己写外貌 tag 再拆');
+      filled = {appearance: tags, outfitFixed: outfit};
+    }
     if (tags || outfit) {
       const s = await lookSources(name), source = [s.cardText, s.lore, ...s.lines].join('\n');
       const prompt = [sortPartsPrompt(name, tags || '（没写）', true, outfit), '', s.cardText ? `【角色卡】\n${s.cardText}\n` : '', s.lore ? `【世界书】\n${s.lore}\n` : '', s.lines.length ? `【聊天，旧到新】\n${s.lines.join('\n')}` : ''].filter(x => x !== '').join('\n');
       const sorted = parseSortedTags(await askOnce(context(), prompt, 3000), tags, source, outfit);
       if (!Object.keys(sorted.appearanceParts).length && !sorted.outfitSets.length) throw Error('模型没有分出部位，再试一次');
-      return sorted;
+      return filled ? {...sorted, filled} : sorted;
     }
     const src = await lookSources(name);
     if (!src.lines.length && !src.cardText && !src.lore) throw Error('角色卡、世界书和聊天里都没有内容可读');
