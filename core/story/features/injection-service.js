@@ -5,7 +5,7 @@ import { recallText } from '../facts/recall.js';
 import { wrapFactsInjection } from '../facts/injection.js';
 import { resolveFactsInjectDepth } from '../facts/model.js';
 import { deriveSceneFrame } from '../facts/scene-frame.js';
-import { planStageInjection, recentStageCount, stageIndexLine, stageOnDemandConfigured } from '../memory/stage-on-demand.js';
+import { planStageInjection, stagesForInjection, recentStageCount, stageIndexLine, stageOnDemandConfigured } from '../memory/stage-on-demand.js';
 import { planMemoryBudget } from '../memory/injection-plan.js';
 
 export function createInjectionService({
@@ -44,7 +44,7 @@ export function createInjectionService({
         const coveredStories = activeStoryCoverage(state);
         const activeEpicBlocks = getActiveEpicMemoryBlocks?.(state) || [];
         const epicCoveredStageHashes = getActiveCoveredStageHashes?.(state) || new Set();
-        const stageBlocks = (getStageMemoryBlocks?.(state) || []).filter(item => !epicCoveredStageHashes.has(item.hash));
+        const stageBlocks = stagesForInjection(state, getStageMemoryBlocks?.(state, graph) || [], epicCoveredStageHashes);
         const stagePlan = planStageInjection(state, stageBlocks);
         const onDemandNow = recallReady === null
             ? (stagePlan.onDemand.length > 0)
@@ -194,7 +194,7 @@ export function createInjectionService({
      */
     function getActiveSummaryPlan(state = ensureState(), { forVectorIndex = false } = {}) {
         const enabled = state.injection?.enabled !== false;
-        const memoryBudget = Number(state.injection?.memoryBudgetChars) > 0 ? Number(state.injection.memoryBudgetChars) : 60000;
+        const memoryBudget = Number(state.injection?.memoryBudgetChars) > 0 ? Number(state.injection.memoryBudgetChars) : 0;
         const template = String(state.injection?.template || defaultInjectionTemplate);
         const candidates = collectSummaryCandidates(state, { recallReady: forVectorIndex ? null : isRecallReady(state) });
         const onDemandStageHashes = new Set(candidates.stagePlan.onDemand.map(item => item.hash).filter(Boolean));
@@ -299,7 +299,7 @@ export function createInjectionService({
             shouldInjectStory,
             storyBlocks,
         } = candidates;
-        const memoryBudget = Number(state.injection?.memoryBudgetChars) > 0 ? Number(state.injection.memoryBudgetChars) : 60000;
+        const memoryBudget = Number(state.injection?.memoryBudgetChars) > 0 ? Number(state.injection.memoryBudgetChars) : 0;
         const template = String(state.injection?.template || defaultInjectionTemplate);
         const inlineValues = getInlinePromptValues(state);
         const timeText = storyTimeContext(state);
@@ -353,7 +353,40 @@ export function createInjectionService({
         const { memory, sources, budget, plan } = planned;
         if (state.vectorMemory?.enabled) {
             syncGraphFunnelBudget(state, budget, plan);
-            lastInjectedVectorHitsCache.set(state, Array.isArray(plan.keptVectorHits) ? plan.keptVectorHits : []);
+            const keptHits = Array.isArray(plan.keptVectorHits) ? plan.keptVectorHits : [];
+            lastInjectedVectorHitsCache.set(state, keptHits);
+            if (vectorSection) {
+                const prevDisplay = state.vectorMemory.lastDisplayRecall;
+                state.vectorMemory.lastDisplayRecall = {
+                    hits: keptHits.map(hit => ({
+                        id: hit.id,
+                        title: hit.title || `楼层 #${hit.messageId}`,
+                        messageId: hit.messageId,
+                        score: hit.rerankScore ?? hit.score ?? 0,
+                        rerankScore: hit.rerankScore ?? hit.score ?? 0,
+                        similarity: hit.similarity ?? 0,
+                        lexicalScore: hit.lexicalScore ?? 0,
+                        graphScore: hit.graphScore ?? 0,
+                        graphHops: hit.graphHops ?? 0,
+                        graphPath: Array.isArray(hit.graphPath) ? hit.graphPath.slice(0, 6) : [],
+                        graphPathText: typeof hit.graphPathText === 'string' ? hit.graphPathText : '',
+                        preview: hit.preview || '',
+                        text: hit.text || '',
+                        matchedTerms: Array.isArray(hit.matchedTerms) ? hit.matchedTerms.slice(0, 8) : [],
+                        matchedKeywords: Array.isArray(hit.matchedKeywords) ? hit.matchedKeywords.slice(0, 8) : [],
+                        decisionReason: hit.decisionReason || '',
+                        recallTier: hit.recallTier || '',
+                        ...(hit.budgetFallbackFromFull ? { budgetFallbackFromFull: true } : {}),
+                        ...(hit.isFactMilestone ? { isFactMilestone: true, immutable: !!hit.immutable } : {}),
+                    })),
+                    query: String(state.vectorMemory.lastRecallQuery || prevDisplay?.query || ''),
+                    rewriteIntent: String(state.vectorMemory.lastRewriteIntent || prevDisplay?.rewriteIntent || ''),
+                    graphFunnel: state.vectorMemory.lastGraphFunnel ? { ...state.vectorMemory.lastGraphFunnel } : (prevDisplay?.graphFunnel || null),
+                    skippedReason: String(state.vectorMemory.lastRecallSkippedReason || ''),
+                    at: String(state.vectorMemory.lastRecallAt || prevDisplay?.at || ''),
+                    ...(prevDisplay?.reused ? { reused: true } : {}),
+                };
+            }
         } else {
             lastInjectedVectorHitsCache.delete(state);
         }
@@ -441,7 +474,7 @@ export function createInjectionService({
     // For the injection page: what the chapters are doing this round, and what turning this on would do.
     function getStageOnDemandStatus(state = ensureState()) {
         const covered = getActiveCoveredStageHashes?.(state) || new Set();
-        const stages = (getStageMemoryBlocks?.(state) || []).filter(item => !covered.has(item.hash));
+        const stages = stagesForInjection(state, getStageMemoryBlocks?.(state) || [], covered);
         const chars = list => list.reduce((sum, item) => sum + String(item.content || '').length, 0).toLocaleString('en-US');
         const count = recentStageCount(state);
         if (state.injection?.stageOnDemand !== true) {

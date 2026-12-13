@@ -513,7 +513,7 @@ export function createDefaultConfiguration({
     
     const defaultPromptPreset = {
         id: 'default-bakemono',
-        name: '默认摘要手账',
+        name: '专属手账体（<bakemono> 专用）',
         story: defaultStoryGenerationPrompt,
         missing: defaultMissingSummaryPrompt,
         stage: defaultStageGenerationPrompt,
@@ -532,7 +532,7 @@ export function createDefaultConfiguration({
     
     const defaultGenericPromptPreset = {
         id: 'default-generic',
-        name: '通用正文压缩',
+        name: '通用预设（推荐，适配大部分角色卡）',
         story: defaultGenericStoryGenerationPrompt,
         missing: defaultMissingSummaryPrompt,
         stage: defaultGenericStageGenerationPrompt,
@@ -565,12 +565,15 @@ export function createDefaultConfiguration({
         },
         automation: {
             enabled: false,
-            mode: 'remind',
+            mode: 'commit',
             triggerType: 'floors',
-            floorInterval: 10,
+            floorInterval: 25,
             charInterval: 12000,
             summaryKind: 'stage',
             backfillBatchSize: 50,
+            epicEnabled: true,
+            epicMode: 'commit',
+            epicAfterStages: 6,
             apiProvider: 'tavern',
             customApi: {
                 baseUrl: '',
@@ -596,15 +599,16 @@ export function createDefaultConfiguration({
     
     const defaultAutomation = {
         enabled: false,
-        mode: 'remind',
+        mode: 'commit',
         triggerType: 'floors',
-        floorInterval: 10,
+        floorInterval: 25,
         charInterval: 12000,
         summaryKind: 'stage',
         backfillBatchSize: 10,
         autoHidePreserveRecent: 2,
         // Chapters left out of any 多次总结: at this many the older ones are offered as one (the latest two stay).
         epicEnabled: true,
+        epicMode: 'commit',
         epicAfterStages: 6,
         lastEpicSignature: '',
         apiProvider: 'tavern',
@@ -655,11 +659,11 @@ export function createDefaultConfiguration({
         // Custom embeddings keep the model's own size unless capped. Models trained for it (Qwen3-Embedding,
         // text-embedding-3) keep most of their quality when cut to their first N values; others do not.
         embeddingMaxDimensions: 0,
-        topK: 20,
+        topK: 8,
         rerankCandidateCount: 20,
         finalRecallCount: 5,
-        maxSummaryRecall: 4,
-        fullRecallCount: 2,
+        maxSummaryRecall: null,
+        fullRecallCount: null,
         // A floor that matches well brings the chapter it belongs to, up to this many a round.
         eventRecallCount: 2,
         maxRecallMessages: 5,
@@ -671,8 +675,8 @@ export function createDefaultConfiguration({
         keywordBoost: 0.18,
         graphRecallEnabled: true,
         graphWeight: 0.24,
-        maxInjectChars: 2600,
-        recallSafetyChars: 12000,
+        maxInjectChars: 26000,
+        recallSafetyChars: 26000,
         summaryMaxChars: 520,
         keywordTriggers: '',
         excludeTags: 'thinking, think, reasoning',
@@ -724,6 +728,7 @@ export function createDefaultConfiguration({
         lastRecallSkippedReason: '',
         lastRecallAt: null,
         lastRecallQuery: '',
+        lastDisplayRecall: null,
         lastIndexAt: null,
     };
     
@@ -753,8 +758,8 @@ export function createDefaultConfiguration({
             managedMessageIds: [],
             lastRunAt: null,
         },
-        // What a request sends of the chat (see features/send-trim.js). Off for a chat from before; a new chat turns both on.
-        sendTrim: { skipCovered: false, stripBlocks: false, keepRecent: 10 },
+        // What a request sends of the chat (see features/send-trim.js). Covered floors and blocks are trimmed automatically.
+        sendTrim: { skipCovered: true, stripBlocks: true, keepRecent: 4 },
         memoryStrategy: memoryStrategies.BAKEMONO,
         workflowMode: workflowModes.BAKEMONO,
         stageSourceMode: stageSourceModes.SUMMARIES,
@@ -762,7 +767,7 @@ export function createDefaultConfiguration({
         injection: {
             enabled: true,
             depth: 999,
-            memoryBudgetChars: 60000,
+            memoryBudgetChars: 0,
             role: extensionPromptRoles.SYSTEM,
             template: defaultInjectionTemplate,
             // Off for a chat from before; a new chat turns it on (see ensureState). Per chat, not part of a configuration.
