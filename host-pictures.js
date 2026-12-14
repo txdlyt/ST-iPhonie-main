@@ -234,6 +234,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const source = storyDrawSource(settings().draw);
     let inputs, plan, current;
     preparingImages.add(key);
+    scheduleRender([id]);
     try {
       if (!prepared) {
         await wardrobeReady?.().catch(() => null);
@@ -258,7 +259,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       return;
     }
       if (!current() || selectionJobs.has(message)) return;
-    } finally { preparingImages.delete(key); }
+    } finally { preparingImages.delete(key); scheduleRender([id]); }
     jobs.set(key, {state: 'generating', engine: settings().draw.engine});
     scheduleRender([id]);
     try {
@@ -765,7 +766,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   function fill(el, id, message, tag) {
     const record = stored(message, tag.hash), pic = shown(message, tag.hash), key = jobKey(id, tag), job = jobs.get(key);
     const s = settings(), folded = folds.get(id + ':' + tag.hash) ?? s.draw.fold;
-    const state = job?.state || (pic ? 'done' : record?.removed ? 'removed' : 'idle');
+    const state = job?.state || (preparingImages.has(key) ? 'preparing' : pic ? 'done' : record?.removed ? 'removed' : 'idle');
     const waiting = state === 'generating' ? queueText(key) : '';
     const inputs = state === 'idle' && s.draw.enabled && backend.drawReady() ? inputsFor(s,tag,message.mes,message) : null;
     const plan = inputs ? storyReferences(message, tag, inputs) : noReferences;
@@ -794,6 +795,9 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       const fresh = el.querySelector('.sttts-pic-zoom img'), kept = el.stttsImg;
       if (kept && kept.getAttribute('src') === (pic.url) && kept.complete && kept.naturalWidth) fresh.replaceWith(kept); else el.stttsImg = fresh;
       el.stttsOpen = pic.url + '|' + pic.count;
+    } else if (state === 'preparing') {
+      // (fork) The tap is taken at once: what comes before the picture is asked for (角色参考图, the subscription, a confirm) can take a while.
+      el.innerHTML = frame(`<span class="sttts-pic-wait">正在准备…</span>`);
     } else if (state === 'removed') {
       el.innerHTML = `<span class="sttts-pic-removed">图片已删除<button type="button" data-sttts-pic-action="draw">重新生成</button></span>`;
     } else if (state === 'generating') {
