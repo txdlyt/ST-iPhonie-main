@@ -236,9 +236,9 @@ export class BrowserAudio {
 
 export class DialoguePlayer {
  /** speech: the browser's voice for a 旁白 read with 系统朗读 (core/narration.js browserSpeech), or null. */
- constructor({ settings, providers, cache, sink = new BrowserAudio(), change = () => {}, unknown = () => {}, prepared = () => {}, speech = null, voiced = () => {} }) {
+ constructor({ settings, providers, cache, sink = new BrowserAudio(), change = () => {}, unknown = () => {}, missing = () => {}, prepared = () => {}, speech = null, voiced = () => {} }) {
   this.voiced = voiced;
-  Object.assign(this, { settings, providers, cache, sink, change, unknown, prepared, speech });
+  Object.assign(this, { settings, providers, cache, sink, change, unknown, missing, prepared, speech });
   this.epoch = 0;
   this.phase = 'idle';
   this.message = '';
@@ -443,7 +443,7 @@ export class DialoguePlayer {
    if (signal?.aborted || !valid() || !s.general.cacheEnabled) break;
    if (line.narration) continue;
    const route = findRoute(s.routes, line.role);
-   if (!route?.voice?.trim() && !(route?.engine === 'fish' && s.connections.fish.params.references.length) && !(route?.engine === 'mini' && s.connections.mini.params.timbre_weights.length)) { progress({ready, skipped: ++skipped}); continue; }
+   if (!route?.voice?.trim() && !(route?.engine === 'fish' && s.connections.fish.params.references.length) && !(route?.engine === 'mini' && s.connections.mini.params.timbre_weights.length)) { progress({ready, skipped: ++skipped}); try { this.missing(line.role); } catch { /* same */ } continue; }
    const done = await this.make(line, route, s, signal || new AbortController().signal, () => {}, () => !signal?.aborted && valid());
    if (!done) break;
    try { await this.sink.warm?.(done.blob); } catch { /* Playback reports unsupported audio when requested. */ }
@@ -508,7 +508,7 @@ export class DialoguePlayer {
      // Playing a whole reply goes on past speakers without a voice, so a story with more people than voices still plays
      // through; a single line stops and asks for a voice.
      if (this.queue.length > 1) {
-      if (line.role && !this.skipped.includes(line.role)) this.skipped.push(line.role);
+      if (line.role && !this.skipped.includes(line.role)) { this.skipped.push(line.role); try { this.missing(line.role); } catch { /* the role is made on a later line */ } }
       this.index++;
       continue;
      }

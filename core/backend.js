@@ -46,7 +46,7 @@ import { gptModels, DRAW_ENGINES, DRAW_ENGINE_NAMES, GPT_IMAGE_MODELS, GPT_QUALI
 import {activeLoraWorkflow} from './comfy-loras.js';
 import {keepOneOutput, switchNodesOff} from './comfy-graph.js';
 import { normalizeSettings, validateSettings, modelRules, freshState } from './state.js';
-import { normalizeRoute, switchRouteEngine, removeRoute, withRoles, findRoute, cleanAliases, rolesSeen, ownKeyFor, roleStore } from './routes.js';
+import { normalizeRoute, switchRouteEngine, removeRoute, withRoles, findRoute, cleanAliases, rolesSeen, ownKeyFor, roleStore, storeName } from './routes.js';
 import { cleanAddress, reachService, explainReach, detectService, scanTargets, findVoiceList, voiceIsName, API_PROBES } from './custom-detect.js';
 import { CUSTOM_DEFAULT, CUSTOM_SETS_MAX, officialSpeechService } from './custom-voice.js';
 import { arrangeRows, tidyGroups } from './layers.js';
@@ -161,7 +161,7 @@ export class TTSBackend {
     // the middle-sized pictures being made (photoPreview), one at a time in a line of their own, so they never hold up a grid
     #previews = Promise.resolve();
     #previewing = new Set();
-    constructor({ settings, persist = () => {}, notify = () => {}, change = () => {}, unknown = () => {},
+    constructor({ settings, persist = () => {}, notify = () => {}, change = () => {}, unknown = () => {}, missing = () => {},
         providers = new Providers(), traffic = null, cache, library, keyStore, sink, novelai, chats, indexedDB = globalThis.indexedDB, syncStorage = () => globalThis.localStorage,
         imageFetch = (...args) => globalThis.fetch(...args), songFetch = (...args) => globalThis.fetch(...args), webFetch = (...args) => globalThis.fetch(...args), soundPack = '', speech = null, comfyPictures = () => ({}), tavernHeaders = () => globalThis.SillyTavern?.getContext?.()?.getRequestHeaders?.() || {} } = {}) {
         this.settings = normalizeSettings(settings); setChatMoments(this.settings.moments?.auto);
@@ -260,7 +260,7 @@ export class TTSBackend {
         this.closed = false;
         this.prepared = null;
         this.player = new DialoguePlayer({
-            settings: () => this.seen, providers, cache: this.cache, ...(sink ? { sink } : {}), unknown, speech,
+            settings: () => this.seen, providers, cache: this.cache, ...(sink ? { sink } : {}), unknown, missing, speech,
             change: state => { if (state.phase === 'error') this.reportDiagnostic('语音播放', {message: state.message}); change(state); this.emit('playback', state); },
             prepared: audio => { this.prepared = audio; this.emit('audio-ready', this.audioInfo(audio)); },
             voiced: (engine, text) => this.ledger.voice(engine, text),
@@ -765,6 +765,12 @@ export class TTSBackend {
         if (route.group === '#global') { route.group = ''; route.global = true; route.cards = []; } else delete route.global;
         // 无归属: no card's and nobody's to claim (not listed under any card either); 全局 is the one every card lists.
         if (route.group === '#none') { route.group = ''; route.unowned = true; route.cards = []; } else delete route.unowned;
+        // (fork) Picking a card's group in 分组 is what makes the role that card's: the card list (出图名单, 配音, 联系人) goes by `cards`,
+        // and the group alone only sorted the 角色 App list.
+        if (index >= 0 && route.group && route.group !== next.routes[index].group) {
+            const card = next.roleGroups?.find(g => g.id === route.group)?.card;
+            if (card && !route.global && !route.unowned && !(route.cards || []).includes(card)) route.cards = [card];
+        }
         // 参考图 changes only by setRoleRef / clearRoleRef: a page saving a role it read earlier keeps the one there is now.
         if (index >= 0 && next.routes[index].ref) route.ref = clone(next.routes[index].ref); else delete route.ref;
         // 角色资料: who they are, for the phone's apps when the tavern has no card for them.
@@ -856,12 +862,24 @@ export class TTSBackend {
         return true;
     }
     /** Several roles at once (a group's, the ones picked): one save. */
+    /** (fork) What is kept under a role's own name (角色专属表情包, 查手机 记录) goes with the role: a role made again with that name starts clean. */
+    forgetRoleData(gone) {
+        const rest = this.settings.routes, keys = [...new Set(gone.filter(Boolean).map(r => roleStore(r)))].filter(k => !rest.some(r => roleStore(r) === k));
+        if (!keys.length) return;
+        const clear = Object.fromEntries(keys.map(k => [k, null]));
+        try { this.saveChatOptions({ roleStickers: clear, peeked: clear }); } catch { /* the role is gone either way */ }
+        for (const name of new Set(keys.map(storeName))) {
+            if (rest.some(r => r.name === name)) continue;
+            this.appsMutate('peek', async () => { await this.apps.remove(peekId(name, this.spaceKey())); if (this.spaceKey()) await this.apps.remove(peekId(name)); this.noteGone('peek', [peekId(name, this.spaceKey()), peekId(name)]); return true; }).catch(() => {});
+        }
+    }
     deleteRoutes(ids) {
         let next = this.getState();
         const gone = new Set([...(ids || [])].map(String)), refs = next.routes.filter(r => gone.has(r.id)).map(r => r.ref);
         for (const id of gone) next = removeRoute(next, id);
-        const names = new Set(this.settings.routes.filter(r => gone.has(r.id)).map(r => r.name));
+        const removed = this.settings.routes.filter(r => gone.has(r.id)), names = new Set(removed.map(r => r.name));
         const saved = this.save(next);
+        this.forgetRoleData(removed);
         if (names.has(this.player.pending) || this.player.queue.some(line => names.has(line.role))) this.player.stop('角色配音已删除');
         sweepRoleRefs(this, refs);
         return saved;
@@ -904,6 +922,7 @@ export class TTSBackend {
         const route = this.settings.routes.find(row => row.id === id);
         if (route && (this.player.pending === route.name || this.player.queue.some(line => line.role === route.name))) this.player.stop('角色配音已删除');
         const saved = this.save(removeRoute(this.settings, id));
+        if (route) this.forgetRoleData([route]);
         sweepRoleRefs(this, [route?.ref]);
         return saved;
     }
@@ -2864,6 +2883,7 @@ export class TTSBackend {
         }
         if (Array.isArray(patch?.starred)) next.chat.starred = patch.starred;
         if (patch?.pace !== undefined) next.chat.pace = patch.pace !== false;
+        if (patch?.defaultAvatars !== undefined) next.chat.defaultAvatars = patch.defaultAvatars !== false;
         // 0.9.47: 常用回应, and how 网名 look on 论坛 (a picture of one's own goes in avatars as 'net:' + 网名).
         if (Array.isArray(patch?.quickReactions)) next.chat.quickReactions = normalizeQuickReactions(patch.quickReactions);
         if (patch?.netFace !== undefined) { if (!['initial', 'own', 'role'].includes(patch.netFace)) throw Error('网名头像的样子无效'); next.chat.netFace = patch.netFace; }
@@ -4012,7 +4032,15 @@ export class TTSBackend {
     }
     /** The settings as the card open now sees them: of roles sharing a name, only its own (core/routes.js rolesSeen). Whoever finds a
      *  role by its name reads this. The settings themselves when nobody shares a name. */
-    get seen() { const routes = rolesSeen(this.settings.routes, this.space.key); return routes === this.settings.routes ? this.settings : { ...this.settings, routes }; }
+    get seen() {
+        // (fork) With 分区 on, a role bound only to ANOTHER card is not this card's: its voice is not used here either (the 角色 App
+        // list already shows it under that card). Roles of no card, of this card, and this card's own characters stay.
+        let routes = this.settings.routes;
+        const here = this.here();
+        if (here && !here.pending && here.key) routes = routes.filter(r => !r.cards?.length || roleInSpace(r, here) || (here.members || []).includes(r.name));
+        routes = rolesSeen(routes, this.space.key);
+        return routes === this.settings.routes ? this.settings : { ...this.settings, routes };
+    }
     /** The space lists are filtered by: null only when 分区 is off, pending while the host identity is unavailable. */
     here() { return activeSpace(this.settings, this.space); }
     /** A read/action belongs to this visit, not a later visit to a key with the same text (A → B → A). */

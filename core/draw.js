@@ -569,7 +569,15 @@ export function castList(settings, only = null) {
   const wanted = Array.isArray(only) ? new Set(only.map(n => String(n).trim())) : null;
   const roles = settings.routes.filter(r => !isPlaceholderRole(r.name) && (!wanted || wanted.has(r.name)));
   if (!roles.length) return wanted ? '（这段剧情里还没有登记的角色）' : '（还没有登记的角色）';
-  return roles.map(r => !lookOf(settings, r) ? `${r.name}（还没有外貌）` : (genderOf(r.appearance) || genderOf(r.appearanceNl) || genderOf(lookOf(settings, r))) ? `${r.name}（${genderOf(r.appearance) || genderOf(r.appearanceNl) || genderOf(lookOf(settings, r))}）` : r.name).join('；');
+  // (fork) A role's 别名 are what the story calls it (妈妈, 姐姐): shown here, so the model knows who a title means and writes the listed name.
+  const line = r => {
+    const note = !lookOf(settings, r) ? '还没有外貌' : genderOf(r.appearance) || genderOf(r.appearanceNl) || genderOf(lookOf(settings, r)) || '';
+    const aliases = (r.aliases || []).filter(a => String(a).trim()).join('、');
+    const inside = [note, aliases && `故事里也叫：${aliases}`].filter(Boolean).join('，');
+    return inside ? `${r.name}（${inside}）` : r.name;
+  };
+  const list = roles.map(line).join('；');
+  return roles.some(r => (r.aliases || []).some(a => String(a).trim())) ? `${list}。「故事里也叫」后面是剧情对 TA 的称呼，写角色行时用括号前的名字` : list;
 }
 /**
  * Who the picture rules name: the open card's own people (its characters, the roles met in its story) and who speaks
@@ -663,10 +671,18 @@ export {blockRanges} from './story-scope.js';
  */
 export function paragraphs(message, scope = {}) {
   const {masked} = storyScope(message, scope), out = [];
-  let offset = 0;
+  let offset = 0, inStructure = false;
   for (const line of masked.split('\n')) {
     const text = line.replace(TTS_BLOCK, '').replace(/<[^>]+>/g, '').trim();
-    if (text) out.push({text: text.slice(0, 1200), end: offset + line.trimEnd().length});
+    // (fork) A Markdown table, list or quote spans several lines and is one paragraph: a picture goes after all of it, never between
+    // its rows, which would cut the table (or list, or quote) in two.
+    const structure = !!text && /^\s*(?:\||>|[-*+]\s|\d+[.)]\s)/.test(line);
+    if (text && structure && inStructure && out.length) {
+      const last = out[out.length - 1];
+      last.text = (last.text + ' ' + text).slice(0, 1200);
+      last.end = offset + line.trimEnd().length;
+    } else if (text) out.push({text: text.slice(0, 1200), end: offset + line.trimEnd().length});
+    inStructure = structure;
     offset += line.length + 1;
   }
   return out;

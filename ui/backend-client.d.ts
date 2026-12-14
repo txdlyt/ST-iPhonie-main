@@ -476,8 +476,10 @@ export interface WebSearchResponse {
     results: Array<WebPageShare & { index: number }>;
 }
 export interface ChatSettings { /** 表情包 */ stickers?: Sticker[]; presets: ChatPreset[]; activePreset: string; contacts: Contact[]; voiceText: VoiceTextOptions; profile: ChatProfile; /** 特别关心 */ starred: string[];
-    /** Avatar choices by name ('me' = the user); names not listed use the tavern's avatar, else the first letter. */
+    /** Avatar choices by name ('me' = the user); names not listed use the tavern's avatar, else built-in universal default or first letter. */
     avatars: Record<string, AvatarChoice>;
+    /** Auto-assign sticky non-repeating built-in universal avatars for groups/contacts/strangers without explicit photos (default true). */
+    defaultAvatars?: boolean;
     /** One wallet for the whole phone. */
     wallet: Wallet;
     /** 逐条显示回复: an open chat shows a reply's messages one by one, after a typing bubble as long as each message. */
@@ -487,7 +489,7 @@ export interface ChatSettings { /** 表情包 */ stickers?: Sticker[]; presets: 
 /** 零钱 and its 明细 (newest first), decorations bought ('bubble:aurora'), the user's own shop gifts, gifts taken from characters. */
 export interface Wallet { balance: number; ledger: Array<{ id: string; at: number; amount: number; kind: string; note: string; who: string }>; owned: string[]; gifts: ShopGift[]; received: Array<{ id: string; at: number; from: string; name: string; emoji: string; note: string }>; }
 export interface ShopGift { id: string; name: string; emoji: string; price: number; note: string; /** true for a gift the user added */ own?: boolean; }
-export type AvatarChoice = { kind: 'photo'; photoId: string } | { kind: 'text' };
+export type AvatarChoice = { kind: 'photo'; photoId: string } | { kind: 'builtin'; avatarId: string } | { kind: 'text' };
 export interface ChatContact { name: string; source: 'role' | 'manual'; id?: string; voice: boolean; engine: Engine | 'none'; language: string; persona: string; }
 export type ChatKind = 'text' | 'voice' | 'photo' | 'sticker' | 'system' | 'redpacket' | 'transfer' | 'location' | 'pat' | 'dice' | 'notice' | 'recall' | 'call' | 'gift' | 'song' | 'file' | 'forward' | 'game' | 'post' | 'outfit' | 'web' | 'book' | 'letter';
 /** 自定义气泡 (0.9.33): two CSS texts written against .bubble; worn as profile.bubble 'custom:<id>'. */
@@ -551,7 +553,7 @@ export interface Theater { id: string; kind: 'theater'; form: 'script' | 'card' 
 export interface GeneratorDirection { title: string; text: string; }
 export interface ChatFriendState { by: 'me' | 'them'; at: number; requests: { text: string; at: number }[]; /** when the user last turned down a 好友申请 */ refused?: number; reason?: string; }
 export interface ChatThread {
-    space?: string; save?: string; story?: boolean; openedAt?: number; label?: string; windowOf?: string; watch?: boolean;
+    space?: string; save?: string; story?: boolean; openedAt?: number; label?: string; windowOf?: string; watch?: boolean; crowd?: boolean; scene?: string;
     notice?: {text: string; by: string; at: number}; nicks?: Record<string, string>;
     post?: Array<{id: string; from: string; text: string; sentAt: number; arriveAt: number}>;
  id: string; type: 'dm' | 'group'; name: string; members: string[]; silenced?: Record<string, number>; unread: number; pinned: boolean; muted: boolean; createdAt: number; updatedAt: number; messages: ChatMessage[]; friend?: ChatFriendState; /** 黑名单: what they sent meanwhile (held, never in the chat) and their 好友申请; refused: when the user last turned one down. The list carries count instead of held. */ blocked?: {at: number; held?: {kind: string; text: string; at: number}[]; count?: number; requests: {text: string; at: number}[]; refused?: number; reason?: string}; /** 重新回复的版本 of the last round: what the user's message it answers is, each version's messages, which one shows. */ alts?: {after: string; versions: ChatMessage[][]; shown: number}; }
@@ -815,8 +817,10 @@ export interface BackendFacade {
     autoPickVoice?(name: string): Promise<Route>;
     /** Lists available character card, user persona and world-info sources for one-click role extraction. */
     roleExtractSources?(): Promise<{ cardName: string; hasCharCard: boolean; cardChars: number; userName: string; hasUserPersona: boolean; userChars: number; books: Array<{ name: string; from: string[]; entryCount: number; chars: number; defaultChecked: boolean }> }>;
-    /** Extracts candidate roles from selected character card, user persona and world-info sources. */
-    roleExtractRun?(options?: { includeChar?: boolean; includeUser?: boolean; books?: string[]; includeAppearance?: boolean; signal?: AbortSignal }): Promise<{ roles: Array<{ name: string; aliases: string[]; gender: string; relation: string; persona: string; appearance?: string; exists: boolean; existingName: string }>; stats: { truncated: boolean; totalChars: number; loreCount: number } }>;
+    /** Extracts candidate roles (and optional recommended groups) from selected character card, user persona and world-info sources. */
+    roleExtractRun?(options?: { includeChar?: boolean; includeUser?: boolean; books?: string[]; includeAppearance?: boolean; includeGroups?: boolean; signal?: AbortSignal }): Promise<{ roles: Array<{ name: string; aliases: string[]; gender: string; relation: string; persona: string; appearance?: string; exists: boolean; existingName: string }>; groups?: Array<{ name: string; watch: boolean; crowd: boolean; members: string[]; missingMembers: string[]; scene: string; reason: string; exists: boolean }>; stats: { truncated: boolean; totalChars: number; loreCount: number } }>;
+    /** Matches existing contacts, character card, user persona and world-info sources to a natural-language group idea. */
+    groupSuggestRun?(options?: { wish?: string; includeChar?: boolean; includeUser?: boolean; books?: string[]; signal?: AbortSignal }): Promise<{ groups: Array<{ name: string; watch: boolean; crowd: boolean; members: string[]; missingMembers: string[]; scene: string; reason: string; exists: boolean }>; newRoles: Array<{ name: string; aliases: string[]; gender: string; relation: string; persona: string; exists: boolean; existingName: string }>; stats: { truncated: boolean; totalChars: number; loreCount: number } }>;
     deleteRoute(id: string): Settings;
     /** Several at once: one save. */
     deleteRoutes(ids: string[]): Settings;
@@ -1347,7 +1351,7 @@ export interface BackendFacade {
     /** Takes (or returns) what a contact sent: red packet, transfer or gift. Money goes into the wallet, a gift into 收到的礼物. */
     takeSent(threadId: string, messageId: string, accept?: boolean): Promise<ChatThread>;
     shopCatalog(): { premium: Record<'bubble' | 'frame' | 'background', Record<string, [string, number]>>; kinds: Record<string, string>; gifts: ShopGift[]; ledgerKinds: Record<string, string> };
-    saveChatOptions(patch: { pace?: boolean; stickers?: Sticker[]; voiceText?: Partial<VoiceTextOptions>; profile?: Partial<ChatProfile>; starred?: string[]; /** null: back to the tavern's avatar */ avatars?: Record<string, AvatarChoice | null>;
+    saveChatOptions(patch: { pace?: boolean; defaultAvatars?: boolean; stickers?: Sticker[]; voiceText?: Partial<VoiceTextOptions>; profile?: Partial<ChatProfile>; starred?: string[]; /** null: back to the tavern's avatar */ avatars?: Record<string, AvatarChoice | null>;
         /** whose 自定义气泡 is whose (a person's own key → set id; null: as the user's) */ bubbleOf?: Record<string, string | null>;
         /** 角色专属表情包: a role's own key → their stickers (null or []: none) */ roleStickers?: Record<string, { name: string; photoId: string }[] | null>;
         /** 状态和签名 (0.9.35): a person's own key → what they set (merged; null takes it away) */ statusOf?: Record<string, { status?: string; text?: string; signature?: string } | null>;
@@ -1376,9 +1380,9 @@ export interface BackendFacade {
     /** 重新回复的版本: another version of the chat's last round shows (the one showing is kept among them). */
     chatShowVersion(id: string, index: number): Promise<ChatThread>;
     chatUnread(): Promise<number>;
-    /** watch (0.9.35): a 旁观群 — a group without the user, only looked on. */
-    createThread(value: { type: 'dm' | 'group'; members: string[]; name?: string; watch?: boolean }): Promise<ChatThread>;
-    updateThread(id: string, patch: { name?: string; members?: string[]; pinned?: boolean; muted?: boolean; manage?: {action: 'invite' | 'remove' | 'silence'; names: string[]; duration?: number} }): Promise<ChatThread>;
+    /** watch (0.9.35): a 旁观群 — a group without the user, only looked on. crowd: a 氛围大群 allowing ambient speakers. */
+    createThread(value: { type: 'dm' | 'group'; members: string[]; name?: string; watch?: boolean; crowd?: boolean; scene?: string; windowOf?: string }): Promise<ChatThread>;
+    updateThread(id: string, patch: { name?: string; members?: string[]; pinned?: boolean; muted?: boolean; watch?: boolean; crowd?: boolean; scene?: string; notice?: {text: string; by: string; at: number} | null; nicks?: Record<string, string | null>; story?: boolean; open?: boolean; label?: string; manage?: {action: 'invite' | 'remove' | 'silence'; names: string[]; duration?: number} }): Promise<ChatThread>;
     deleteThread(id: string): Promise<boolean>;
     /** 记忆 of a chat (an empty book when nothing is written up yet). */
     memoryBook(threadId: string): Promise<MemoryBook>;
