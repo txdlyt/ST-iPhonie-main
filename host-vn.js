@@ -12,6 +12,7 @@ import {parseBgm} from './core/music.js';
 import {modelInfo, normalizeModel, currentModel, MODEL_LIMIT, vrmaInfo, wordList, MOVE_FILE_LIMIT} from './core/model-files.js';
 import {MOVES, moveFor} from './core/model-moves.js';
 import {findRoute, storeName} from './core/routes.js';
+import {isLocalPicture, localPictureSrc, loadLocalPicture} from './core/local-pictures.js';
 
 const versionsOf = record => !record ? [] : Array.isArray(record.versions) ? record.versions : record.url ? [{...record}] : [];
 /** The drawn picture of a story picture block, as shown in the chat (the chosen version). */
@@ -33,6 +34,8 @@ const OWN = /^\/?user\/images\//;
 export function createVnHost({context, settings, backend, linesOf, voiced, play, narrate = () => {}, stop, voiceOn, sound = () => {}, music = () => {}, sounds = () => false, musicOn = () => false, avatars, notice, closePanel = () => {}, mouth = () => null, onStageChange = () => {}, doc = document}) {
   let stage = null, cursor = 0, endTimer = 0, hiddenChat = null;
   const failed = new Set();
+  // A story picture kept only in the album (album:<id>): its address for the stage once read; '' until then (the chat reads it when it shows the picture).
+  const stageUrl = url => isLocalPicture(url) ? (localPictureSrc(url) || (loadLocalPicture(url, backend.library), '')) : url;
   const vn = () => settings().vn, picks = new Map();
   /** What a character's pictures are kept under: their name, or a key of their own when another card has someone of that name. */
   const castKey = name => findRoute(settings().routes, name)?.ownKey || name;
@@ -67,7 +70,7 @@ export function createVnHost({context, settings, backend, linesOf, voiced, play,
     if (!storyMessage(m)) return null;
     if (m.is_user) return userSteps(m.mes, m.name || context()?.name1 || '你', max).map(s => ({...s, id}));
     const lines = linesOf(id) || [];
-    const own = parsePictures(m.mes || '').map(t => ({start: t.start, url: pictureUrl(m, t.hash)})), inline = inlinePictures(m.mes || '');
+    const own = parsePictures(m.mes || '').map(t => ({start: t.start, url: stageUrl(pictureUrl(m, t.hash))})), inline = inlinePictures(m.mes || '');
     const pics = [...own, ...inline, ...shownPictures(id, m.mes || '', [...own, ...inline])];
     const tags = sounds() ? parseSounds(m.mes || '') : [], songs = musicOn() ? parseBgm(m.mes || '') : [];
     const skip = [...(settings().narration?.skip || []), ...(vn().skip || []), 'style', 'script'];
@@ -138,7 +141,7 @@ export function createVnHost({context, settings, backend, linesOf, voiced, play,
       const m = list[id];
       if (!storyReply(m)) continue;
       const tags = parsePictures(m.mes || '');
-      for (let i = tags.length - 1; i >= 0; i--) { const url = pictureUrl(m, tags[i].hash); if (url) return {url, soft: true}; }
+      for (let i = tags.length - 1; i >= 0; i--) { const url = stageUrl(pictureUrl(m, tags[i].hash)); if (url) return {url, soft: true}; }
     }
     return null;
   }

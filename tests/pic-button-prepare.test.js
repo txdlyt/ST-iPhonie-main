@@ -47,3 +47,52 @@ test('点击生成: 马上显示正在准备，慢的时候重复点不会多发
     assert.match(box.innerHTML, /点击生成/);
   } finally { globalThis.document = globalDoc; }
 });
+
+function localSetup(storyTavern) {
+  const state = normalizeSettings(freshState());
+  Object.assign(state.draw, {enabled: true, auto: false, mode: 'separate', engine: 'nai', storyTavern});
+  state.chat.presets[0].lore = false;
+  const chat = [{name: 'User', is_user: true, mes: '下雨了。'}, {name: '角色', mes: '我的伞。\n<img>scenery, red umbrella</img>', swipe_id: 0}];
+  const blob = new Blob(['png'], {type: 'image/png'});
+  const uploads = [];
+  const backend = {
+    drawReady: () => true, drawQuote: () => ({free: true}), drawMissing: () => '', naiSubscription: async () => null,
+    generateImage: async () => ({blob, photoId: 'p1', seed: 7, params: {width: 832, height: 1216, model: 'm', steps: 28}, style: ''}),
+    base64: async () => 'AAAA', library: {getPhoto: async id => id === 'p1' ? {blob} : null},
+  };
+  const ctx = {chat, chatId: 'story', saveChat: async () => {}, getRequestHeaders: () => ({})};
+  const hash = parsePictures(chat[1].mes)[0].hash;
+  const mes = {dataset: {}, getAttribute: () => '1'};
+  const box = {dataset: {stttsToken: 'test', stttsHash: hash}, innerHTML: '', toggleAttribute() {}, querySelector: () => null, closest: s => s.includes('.mes') ? mes : null};
+  mes.querySelectorAll = () => [box];
+  let host;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => { uploads.push(url); return {ok: true, json: async () => ({path: 'user/images/角色/x.png'})}; };
+  globalThis.document = {querySelector: () => mes, querySelectorAll: () => [mes]};
+  host = createPictureHost({context: () => ctx, settings: () => state, backend, marker: 'test', scheduleRender: () => host.decorate(() => true), redrawMessage() {}, notice() {}});
+  const button = {dataset: {stttsPicAction: 'draw'}, closest: s => s.includes('data-sttts-pic]') ? box : null};
+  const tap = () => host.click({target: {closest: s => s.includes('data-sttts-pic-action') ? button : null}, preventDefault() {}, clientX: 0, clientY: 0});
+  return {chat, box, tap, uploads, restore: () => { globalThis.fetch = realFetch; delete globalThis.document; }, hash};
+}
+
+test('正文图片存到酒馆关着: 不上传酒馆，聊天里记相册地址，卡片从相册显示', async () => {
+  const t = localSetup(false);
+  try {
+    t.tap();
+    await new Promise(r => setTimeout(r, 80));
+    assert.equal(t.uploads.length, 0);
+    const version = t.chat[1].extra.sttts_pics[t.hash].versions[0];
+    assert.equal(version.url, 'album:p1');
+    assert.match(t.box.innerHTML, /<img src="blob:/);
+  } finally { t.restore(); }
+});
+
+test('正文图片存到酒馆打开: 照旧上传酒馆', async () => {
+  const t = localSetup(true);
+  try {
+    t.tap();
+    await new Promise(r => setTimeout(r, 80));
+    assert.deepEqual(t.uploads, ['/api/images/upload']);
+    assert.equal(t.chat[1].extra.sttts_pics[t.hash].versions[0].url, '/user/images/角色/x.png');
+  } finally { t.restore(); }
+});

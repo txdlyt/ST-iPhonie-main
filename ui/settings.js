@@ -106,6 +106,7 @@ export function settingsApp(ctx) {
           ${toggle('outfitSync', '衣柜和出图的「当前服装」互相同步', api.getState().general.outfitSync !== false, '打开后，衣柜里「穿上」「脱下」会同步给出图规划器，正文里的 <outfit> 换装也会；出图规划器从剧情里判断到谁换了衣服，也会更新衣柜里的「正在穿」（只更新衣柜里有衣服的人，只跟最新一条回复）。关掉后两边各记各的。')}
           <button class="list-row" data-action="draw-rules"><span><strong>编辑出图规则</strong><small>每条回复出 ${rules?.count ?? 1} 张图</small></span>${icon('next')}</button>` : ''}</div>
         <div class="group pad">${toggle('selectionDraw', '划选文字生图', w.selectionDraw !== false, '在酒馆正文和书架的文字选择菜单中显示生图入口。')}
+          ${toggle('storyTavern', '正文图片存到酒馆', w.storyTavern === true, '关着（默认）：出的图只存在这台设备的小手机相册里，正文从相册显示，不再上传到酒馆服务器，省下一次上传和一次再下载的流量；换设备或清掉浏览器数据后，正文里看不到这些图（相册里清掉的也一样）。打开：图同时上传到酒馆的图片文件夹，正文显示酒馆里的文件，换设备也能看。只管之后出的图，已有的图不变。')}
           ${toggle('drawFold', '正文图片默认收起', w.fold, '收起后正文里只留一个小缩略图，点开再看，手机上不占地方。每张图也可以单独收起或展开。')}
           ${toggle('drawStrip', '发给模型时去掉旧出图块', w.strip, '出图块留在聊天记录里（图片靠它显示），但之后每次请求模型时会把它们去掉，省下上下文。正文出图关着时也照样去掉。')}
           ${toggle('autoLook', '新角色自动读外貌', api.getState().general.autoLook !== false, '角色没有外貌 tag 时（换卡、新聊天），在后台读一次世界书、角色卡和聊天，把外貌和固定着装补进去，只补空着的，不覆盖你写的。每个角色每次打开只读一次，会多花一次文字模型的请求。')}
@@ -114,7 +115,7 @@ export function settingsApp(ctx) {
     };
     paint();
     d.onClose(afterSheet);
-    const KEYS = {storyNaiRef:'storyNaiRef', selectionDraw:'selectionDraw', drawEnabled: 'enabled', drawAuto: 'auto', drawFold: 'fold', drawStrip: 'strip'};
+    const KEYS = {storyNaiRef:'storyNaiRef', storyTavern:'storyTavern', selectionDraw:'selectionDraw', drawEnabled: 'enabled', drawAuto: 'auto', drawFold: 'fold', drawStrip: 'strip'};
     d.body.addEventListener('change', async e => {
       if (e.target.dataset.field === 'storyPaid') {
         const source = storyDrawSource(api.getState().draw), box = e.target, enable = box.checked;

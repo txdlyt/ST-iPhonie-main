@@ -25,6 +25,7 @@ import {worldInfoFor, loreOptions} from './host-lore.js';
 import {isPlaceholderRole} from './core/protocol.js';
 import {voicePlanBody, emptyVoiceBody, voicePlanRequest, combinedRequest, voicedRows, insertVoiced, audioPlanRequest, withAudio, audioSection, insertAudio} from './core/voice-plan.js';
 import {parseBgm} from './core/music.js';
+import {LOCAL_PICTURE, isLocalPicture, localPictureSrc, localPictureGone, loadLocalPicture} from './core/local-pictures.js';
 import {parseSounds} from './core/sounds.js';
 import {withPhone, phoneSection} from './core/chat.js';
 import {TIER_NAMES, NAI_MODEL_NAMES, isV5, takesReference} from './core/novelai.js';
@@ -120,6 +121,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const named = version.seed >= 0 ? (await backend.library.listPhotos()).find(row => String(row.name).startsWith(`chat-${version.seed}.`)) : null;
     let id = named?.id;
     if (!id) {
+      if (isLocalPicture(version.url)) throw Error('这张图在相册里已经没有了');
       const response = await fetch(version.url);
       if (!response.ok) throw Error('读不到这张图的文件（' + response.status + '）');
       const blob = await response.blob();
@@ -147,9 +149,14 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     if (!response.ok) throw Error('图片已生成，但上传到酒馆失败（' + response.status + '）');
     return tavernPicture((await response.json()).path);
   }
+  /** (fork) Where a drawn story picture is kept. 「正文图片存到酒馆」 off (the default) and the picture is in the album: only the album
+   *  keeps it (the chat records album:<id>), no upload to the tavern and no second download. */
+  const storedUrl = (blob, photoId, stamp) => settings().draw.storyTavern !== true && photoId ? Promise.resolve(LOCAL_PICTURE + photoId) : upload(blob, stamp);
+  const srcOf = url => isLocalPicture(url) ? localPictureSrc(url) : url;
+  const preloadLocal = list => Promise.all(list.filter(v => isLocalPicture(v.url)).map(v => loadLocalPicture(v.url, backend.library))).then(() => {});
   /** Deletes a picture file from the tavern's image folder. A file that is already gone counts as deleted. */
   async function removeFile(url) {
-    if (!url) return;
+    if (!url || isLocalPicture(url)) return;
     const response = await fetch('/api/images/delete', {method: 'POST', headers: context().getRequestHeaders(), body: JSON.stringify({path: url})});
     if (!response.ok && response.status !== 404) throw Error('没能从酒馆删除图片文件（' + response.status + '）');
   }
@@ -264,7 +271,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     scheduleRender([id]);
     try {
       const result = await backend.generateImage({...inputs, refs: plan.refs, allowPaid: permission === 'paid', valid: current, name: 'chat', key, label: '正文图片 · ' + tag.prompt.slice(0, 24)});
-      const stamp = 'st-iphonie-' + Date.now(), url = await upload(result.blob, stamp);
+      const stamp = 'st-iphonie-' + Date.now(), url = await storedUrl(result.blob, result.photoId, stamp);
       // Only store the picture when the same message is still there with this tag (tolerating setChatMessages object clones).
       const now = context().chat[id];
       if (sameStoryMsg(now, message) && now.swipe_id === swipe && parsePictures(now.mes).some(t => t.hash === tag.hash)) {
@@ -766,7 +773,10 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   function fill(el, id, message, tag) {
     const record = stored(message, tag.hash), pic = shown(message, tag.hash), key = jobKey(id, tag), job = jobs.get(key);
     const s = settings(), folded = folds.get(id + ':' + tag.hash) ?? s.draw.fold;
-    const state = job?.state || (preparingImages.has(key) ? 'preparing' : pic ? 'done' : record?.removed ? 'removed' : 'idle');
+    // (fork) A picture kept only in the album is read from it once; until then (or when the photo is gone) the card says so.
+    const local = !!pic && isLocalPicture(pic.url), missing = local && localPictureGone(pic.url), ready = !local || !!localPictureSrc(pic.url);
+    if (local && !missing && !ready) loadLocalPicture(pic.url, backend.library).then(() => scheduleRender([id]));
+    const state = job?.state || (preparingImages.has(key) ? 'preparing' : pic ? (missing ? 'missing' : !ready ? 'loading' : 'done') : record?.removed ? 'removed' : 'idle');
     const waiting = state === 'generating' ? queueText(key) : '';
     const inputs = state === 'idle' && s.draw.enabled && backend.drawReady() ? inputsFor(s,tag,message.mes,message) : null;
     const plan = inputs ? storyReferences(message, tag, inputs) : noReferences;
@@ -775,7 +785,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const paidSource = state === 'idle' && s.draw.enabled && s.draw.mode !== 'manual' && s.draw.auto && backend.drawReady() &&
       (s.draw.engine === 'gpt' || quote?.free === false || quote?.free === null) ? storyDrawSource(s.draw) : '';
     const refNote = plan.pending ? '正在读取角色参考图' : quote?.referenceAnlas ? `${plan.name} · 参考图额外 +${quote.referenceAnlas} Anlas` : '';
-    const signature = JSON.stringify([refNote, paidSource, state, pic?.url, pic?.count, folded, waiting, job?.message, reason]);
+    const signature = JSON.stringify([refNote, paidSource, state, pic?.url, ready, pic?.count, folded, waiting, job?.message, reason]);
     if (el.dataset.stttsRendered === signature) return;
     el.dataset.stttsRendered = signature;
     el.dataset.state = state;
@@ -790,11 +800,15 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       // The 砂糖生图 card, folded: only its bar, with one button that says what it is (the plugin's own words).
       el.innerHTML = `<span class="sttts-pic-card" data-collapsed="true"><span class="sttts-pic-ctl"><button type="button" class="sttts-pic-btn" data-sttts-pic-action="tap" aria-label="展开图片，双击放大查看"><span class="sttts-pic-fold-mark" aria-hidden="true">▸</span>图片已收起${pic.count > 1 ? ` · ${pic.count} 个版本` : ''} · 点一下展开</button></span></span>`;
     } else if (state === 'done') {
-      el.innerHTML = `<span class="sttts-pic-card" data-collapsed="false"><span class="sttts-pic-body"><button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下收起，双击放大查看${pic.count > 1 ? `（${pic.count} 个版本）` : ''}、参数和操作"><img src="${esc(pic.url)}" alt="${esc(tag.prompt)}"${imgShape(pic)} decoding="async"></button></span></span>`;
+      el.innerHTML = `<span class="sttts-pic-card" data-collapsed="false"><span class="sttts-pic-body"><button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下收起，双击放大查看${pic.count > 1 ? `（${pic.count} 个版本）` : ''}、参数和操作"><img src="${esc(srcOf(pic.url))}" alt="${esc(tag.prompt)}"${imgShape(pic)} decoding="async"></button></span></span>`;
       // Folding and opening again brings back the same <img> (already decoded) instead of a new one.
       const fresh = el.querySelector('.sttts-pic-zoom img'), kept = el.stttsImg;
-      if (kept && kept.getAttribute('src') === (pic.url) && kept.complete && kept.naturalWidth) fresh.replaceWith(kept); else el.stttsImg = fresh;
+      if (kept && kept.getAttribute('src') === srcOf(pic.url) && kept.complete && kept.naturalWidth) fresh.replaceWith(kept); else el.stttsImg = fresh;
       el.stttsOpen = pic.url + '|' + pic.count;
+    } else if (state === 'loading') {
+      el.innerHTML = frame(`<span class="sttts-pic-wait">正在从相册读取图片…</span>`);
+    } else if (state === 'missing') {
+      el.innerHTML = frame(`<span class="sttts-pic-wait">这张图只存在小手机的相册里（没存到酒馆），这台设备的相册里已经没有它了<br><button type="button" data-sttts-pic-action="draw">重新生成</button></span>`);
     } else if (state === 'preparing') {
       // (fork) The tap is taken at once: what comes before the picture is asked for (角色参考图, the subscription, a confirm) can take a while.
       el.innerHTML = frame(`<span class="sttts-pic-wait">正在准备…</span>`);
@@ -803,7 +817,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     } else if (state === 'generating') {
       // Redrawing keeps the current picture on screen with a small note over it.
       el.innerHTML = pic
-        ? frame(`<button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下收起，双击放大查看"><img src="${esc(pic.url)}" alt="${esc(tag.prompt)}"${imgShape(pic)} decoding="async"></button><span class="sttts-pic-note">${esc(waiting)}<button type="button" data-sttts-pic-action="cancel">取消</button></span>`)
+        ? frame(`<button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下收起，双击放大查看"><img src="${esc(srcOf(pic.url))}" alt="${esc(tag.prompt)}"${imgShape(pic)} decoding="async"></button><span class="sttts-pic-note">${esc(waiting)}<button type="button" data-sttts-pic-action="cancel">取消</button></span>`)
         : frame(`<span class="sttts-pic-wait">${esc(waiting)}<br><button type="button" data-sttts-pic-action="cancel">取消</button></span>`);
     } else if (state === 'error') {
       const again = backend.pixaiRecoverable?.(key) && settings().draw.engine === 'pixai';
@@ -880,7 +894,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     act('zoom', t.id, t.message, t.tag, back);
     return true;
   }
-  const downloadPick = list => i => ({source: list[i].url, name: [(list[i].characters || []).join('、') || context()?.name2 || 'ST-iPhonie', list[i].seed].filter(v => v !== undefined && v !== '').join('_')});
+  const downloadPick = list => i => ({source: srcOf(list[i].url), name: [(list[i].characters || []).join('、') || context()?.name2 || 'ST-iPhonie', list[i].seed].filter(v => v !== undefined && v !== '').join('_')});
   function act(action, id, message, tag, source = null) {
     const pic = shown(message, tag.hash);
     if (action === 'draw' || action === 'redo') {
@@ -921,8 +935,8 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       // (fork) The versions next to the one shown are fetched once it has loaded, so ‹ › finds them already there.
       // (fork) The viewer opens as soon as its code is there; the list of 收藏 only changes the heart on its button when it arrives.
       Promise.resolve(backend.favoritePhotoIds?.()).catch(() => null).then(ids => { hearts = new Set(ids || []); viewer?.refresh?.(); });
-      viewerCode().then(({openImageViewer}) => (viewer=openImageViewer({doc: document, from: source?.querySelector?.('img') || source,
-        gallery: {items: list.map(v => ({src: v.url, alt: tag.prompt, info: pictureInfo(v, tag)})), index: pic.index, onIndex: pick},
+      Promise.all([viewerCode(), preloadLocal(list)]).then(([{openImageViewer}]) => (viewer=openImageViewer({doc: document, from: source?.querySelector?.('img') || source,
+        gallery: {items: list.map(v => ({src: srcOf(v.url), alt: tag.prompt, info: pictureInfo(v, tag)})), index: pic.index, onIndex: pick},
         actions: [
           {label: i => list[i].photoId && hearts.has(list[i].photoId) ? '♥ 已收藏' : '♡ 收藏', run: i => toggleHeart(message, tag, list, i).then(() => false, error => { notice(error.message); return false; })},
           downloadAction(document, downloadPick(list), notice),
@@ -934,7 +948,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
           {label:'替换图片',run:()=>replacePicture(storyPickerContext(document,notice),backend.api(),()=>viewer.close(),async photoId=>{
             const photo=await backend.library.getPhoto(photoId);
             if(!photo?.blob) throw Error('图片已不存在');
-            const stamp='st-iphonie-'+Date.now(),url=await upload(photo.blob,stamp);
+            const stamp='st-iphonie-'+Date.now(),url=await storedUrl(photo.blob,photoId,stamp);
             if(context().chat[id]!==message || message.swipe_id!==swipe || !parsePictures(message.mes).some(t=>t.hash===tag.hash)) {
               await removeFile(url).catch(()=>{});
               throw Error('正文已变化，请重新打开插图');
@@ -1178,7 +1192,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       if (!permission || !current()) return;
       const result=await backend.generateImage({...inputs,refs:plan.refs,valid:current,allowPaid:permission==='paid',name:'chat',key:'selection:'+snap.id+':'+end,label:'选段生图 · '+text.slice(0,24)});
       if(!valid()){notice('正文已变化，生成的图片已保留在相册，没有插入旧位置');return;}
-      const stamp='st-iphonie-'+Date.now(),url=await upload(result.blob,stamp);
+      const stamp='st-iphonie-'+Date.now(),url=await storedUrl(result.blob,result.photoId,stamp);
       if(!valid()){notice('正文已变化，生成的图片已保留在相册，没有插入旧位置');return;}
       const previous=structuredClone(message.extra?.sttts_pics||{}),pics={...previous};
       for(const t of old)delete pics[t.hash];
