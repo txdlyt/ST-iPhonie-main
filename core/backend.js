@@ -4037,6 +4037,9 @@ export class TTSBackend {
         // list already shows it under that card). Roles of no card, of this card, and this card's own characters stay.
         let routes = this.settings.routes;
         const here = this.here();
+        // A role in a card's group is that card's, whatever its `cards` say (groups made by hand or by the old sorting had no cards).
+        const groupCard = new Map((this.settings.roleGroups || []).filter(g => g.card).map(g => [g.id, g.card]));
+        if (here?.key && groupCard.size) routes = routes.map(r => r.group && groupCard.get(r.group) === here.key && !r.global && !r.unowned && !r.cards?.includes(here.key) ? { ...r, cards: [...(r.cards || []), here.key] } : r);
         if (here && !here.pending && here.key) routes = routes.filter(r => !r.cards?.length || roleInSpace(r, here) || (here.members || []).includes(r.name));
         routes = rolesSeen(routes, this.space.key);
         return routes === this.settings.routes ? this.settings : { ...this.settings, routes };

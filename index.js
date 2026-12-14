@@ -541,16 +541,21 @@ function covering(element){if(!element||!document.elementsFromPoint)return null;
 function thirdParty(){const names=new Set();for(const el of document.querySelectorAll('script[src*="/extensions/third-party/"],link[href*="/extensions/third-party/"]')){const m=/\/extensions\/third-party\/([^/]+)\//.exec(el.src||el.href);if(m)names.add(decodeURIComponent(m[1]));}return [...names];}
 function browserName(){const ua=navigator.userAgent||'',b=(/(Edg|OPR|Firefox|Chrome)\/(\d+)/.exec(ua)||[]).slice(1).join(' ')||(/Version\/(\d+).*Safari/.test(ua)?'Safari '+/Version\/(\d+)/.exec(ua)[1]:''),os=/Android/.test(ua)?'Android':/iPhone|iPad/.test(ua)?'iOS':/Windows/.test(ua)?'Windows':/Mac OS/.test(ua)?'macOS':/Linux/.test(ua)?'Linux':'';return [b.replace('Edg','Edge').replace('OPR','Opera'),os].filter(Boolean).join(' · ');}
 function rerender(){const ctx=context();document.querySelectorAll('#chat .mes[mesid]').forEach(el=>{const id=Number(el.getAttribute('mesid'));if(ctx.chat[id])redrawMessage(id,ctx.chat[id]);});scheduleRender();}
+// (fork) Make a role the right way: one that is already here (by name) is used as it is; a new one goes through saveRoute, which files it
+// under the open card and that card's existing group (never a second group), instead of being pushed into the list bare.
+function makeRole(name){const have=seen().routes.find(r=>r.name===name);if(have)return have;
+ try{return backend.saveRoute({name,engine:'fish',voice:'',language:''});}catch{return seen().routes.find(r=>r.name===name)||null;}}
 function unknown(name){if(isPlaceholderRole(name)){player.stop('请在台词中填写实际角色名');return;}
  if(pictures){const make=()=>pictures.autoFillLook([name]);setTimeout(make,0);setTimeout(make,15000);}
  // 自动挑音色: the text model picks one (候选池 first), then the reading goes on; if it cannot, the 角色 App opens as before.
- if(settings.general.autoVoice===true&&voiceHost&&!seen().routes.find(r=>r.name===name)?.voice){notice(`正在给「${name}」挑音色……`);voiceHost.pick(name).then(r=>{notice(`给「${name}」挑好了音色：${r.autoName||r.voice}（自动挑的，在角色 App 里可以换）`);player.continuePending();}).catch(e=>{notice(e.message);let route=seen().routes.find(r=>r.name===name);if(!route){route={id:crypto.randomUUID(),name,engine:'fish',voice:'',language:''};settings.routes.push(route);}settings.selected=route.id;persist(settings);openPanel(route.id);});return;}let route=seen().routes.find(r=>r.name===name);if(!route){route={id:crypto.randomUUID(),name,engine:'fish',voice:'',language:''};settings.routes.push(route);}settings.selected=route.id;persist(settings);openPanel(route.id);}
+ if(settings.general.autoVoice===true&&voiceHost&&!seen().routes.find(r=>r.name===name)?.voice){notice(`正在给「${name}」挑音色……`);voiceHost.pick(name).then(r=>{notice(`给「${name}」挑好了音色：${r.autoName||r.voice}（自动挑的，在角色 App 里可以换）`);player.continuePending();}).catch(e=>{notice(e.message);const route=makeRole(name);if(route)openPanel(route.id);});return;}const route=makeRole(name);if(route)openPanel(route.id);}
 // (fork) A speaker without a voice met while a whole reply is played, or its audio is made ahead: the line is skipped, but the role is
 // made now (and a voice picked in the background when 自动挑音色 is on), so it is in the 角色 App without anyone playing that one line.
 const askedMissing=new Set();
 function missing(name){if(!name||isPlaceholderRole(name))return;const key=`${backend?.cardKey?.()||''}|${name}`;if(askedMissing.has(key))return;askedMissing.add(key);
- let route=seen().routes.find(r=>r.name===name);
- if(!route){route={id:crypto.randomUUID(),name,engine:'fish',voice:'',language:''};settings.routes.push(route);persist(settings);notice(`正文里有「${name}」说话，已加进角色 App${settings.general.autoVoice===true?'，正在自动挑音色':'，还没选音色，去角色 App 选一下'}`);}
+ const had=seen().routes.find(r=>r.name===name);let route=had||makeRole(name);
+ if(!had&&route){notice(`正文里有「${name}」说话，已加进角色 App${settings.general.autoVoice===true?'，正在自动挑音色':'，还没选音色，去角色 App 选一下'}`);}
+ if(!route)return;
  if(pictures){const make=()=>pictures.autoFillLook([name]);setTimeout(make,0);setTimeout(make,15000);}
  if(!route.voice&&settings.general.autoVoice===true&&voiceHost)voiceHost.pick(name).then(r=>notice(`给「${name}」挑好了音色：${r.autoName||r.voice}（自动挑的，在角色 App 里可以换）`)).catch(e=>notice(`「${name}」没能自动挑音色：${e.message}`));}
 // On a computer the phone floats beside the story: no backdrop, the story stays readable and clickable, the phone is

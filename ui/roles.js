@@ -47,7 +47,7 @@ export function rolesApp(ctx) {
   let listDrawn = '', query = '', filter = '', swipe = null, sort = null, seenCard = null;
   const space = () => api.phoneSpace?.() || {};
   // (Another card's role of the same name is not this card's, though the name is among its people.)
-  const inCard = (r, sp) => !!sp.key && !sp.others?.has(r.id) && (!!r.global || (sp.members || []).includes(r.name) || !!r.cards?.includes(sp.key));
+  const inCard = (r, sp) => !!sp.key && !sp.others?.has(r.id) && (!!r.global || (sp.members || []).includes(r.name) || !!r.cards?.includes(sp.key) || (!!r.group && api.getState().roleGroups?.find(g => g.id === r.group)?.card === sp.key));
   /** The roles another card has by a name someone here has too, with what is left of the list seen from here. */
   const othersHere = roles => { const here = new Set((api.rolesHere?.() || roles).map(r => r.id)); return new Set(roles.filter(r => !here.has(r.id)).map(r => r.id)); };
   /** Which card a role is of: said on a row when another role has its name. */
