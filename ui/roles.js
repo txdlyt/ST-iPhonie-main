@@ -982,16 +982,20 @@ export function rolesApp(ctx) {
     ctx.notify('正在读世界书和聊天，要等一会儿……');
     let got;
     try { got = await api.readLook(name); } catch (error) { ctx.notify(error.message, {error: true}); return; } finally { button.disabled = false; }
-    const d = ctx.dialog('从世界书/正文读取', `<p class="hint">读出来的内容，先看一眼再决定写不写。</p>${field('外貌 tag', `<div class="code readonly">${esc(got.appearance || '（没读出来）')}</div>`)}${field('外貌 自然语言', `<div class="code readonly">${esc(got.appearanceNl || '（没读出来）')}</div>`)}${field('原设里的固定着装', `<div class="code readonly">${esc(got.outfitFixed || '（没读出来）')}</div>`)}${api.outfitSave ? field('这个聊天里现在穿的', `<div class="code readonly">${esc(got.outfit || '（没读出来）')}</div>`) : ''}<div class="actions">${btn('look-chat-all', '全部写入', 'primary')}${btn('look-chat-look', '只写外貌', 'secondary')}${btn('look-chat-fixed', '只写固定着装', 'secondary')}${api.outfitSave ? btn('look-chat-outfit', '只写服装', 'secondary') : ''}</div>`);
-    d.body.addEventListener('click', e => {
-      const kind = e.target.closest('[data-action]')?.dataset.action; if (!kind) return;
-      const look = kind === 'look-chat-all' || kind === 'look-chat-look', outfit = (kind === 'look-chat-all' || kind === 'look-chat-outfit') && api.outfitSave;
-      if (look && got.appearance) current.appearance = got.appearance;
-      if (look && got.appearanceNl) current.appearanceNl = got.appearanceNl;
-      if (outfit && got.outfit) outfitDraft = got.outfit;
-      if ((kind === 'look-chat-all' || kind === 'look-chat-fixed') && got.outfitFixed) current.outfitFixed = got.outfitFixed;
-      d.close(); changed(); render(); openLook(); ctx.notify('已写进表单，点保存生效');
-    });
+    // (fork) The same sheet as 从图片提取: what was read is sorted by the tag sorter into 外貌 / 衣服 / ... groups to tick, and the ticked ones are
+    // written where the button says. A Chinese-sentence 服装 (自然语言 mode) has no tags to sort and is written as it is.
+    const split = text => String(text || '').split(/[,，]/).map(t => t.trim()).filter(Boolean);
+    const natural = outfitNatural();
+    const seen = new Set(), tags = [];
+    for (const t of [...split(got.appearance), ...split(got.outfitFixed), ...(natural ? [] : split(got.outfit))]) { const k = t.toLowerCase().replace(/_/g, ' '); if (!seen.has(k)) { seen.add(k); tags.push({tag: t.trim().replace(/\s+/g, '_'), category: 'general', confidence: 1}); } }
+    if (!tags.length && !got.appearanceNl && !(natural && got.outfit)) { ctx.notify('没读出内容，再试一次', {error: true}); return; }
+    const put = (text, how, note) => { if (!text) { ctx.notify('没有勾对应的 tag', {error: true}); return false; } how(text); changed(); render(); openLook(); ctx.notify(note); };
+    openTagSheet(ctx, api, {title: '从世界书/正文读取', result: {tags}, actions: [
+      {label: '替换外貌', style: 'primary', run: sel => { const ok = put(sel.looks, text => { current.appearance = text; if (got.appearanceNl) current.appearanceNl = got.appearanceNl; }, '已写进外貌 tag，点保存生效'); return ok; }},
+      {label: '勾的衣服写进固定着装', run: sel => put(sel.outfit, text => { current.outfitFixed = text; }, '已写进固定着装，点保存生效')},
+      ...(api.outfitSave ? [{label: '勾的衣服写进当前服装', run: sel => put(sel.outfit, text => { outfitDraft = text; }, '已写进「这个聊天里现在穿的」，点保存生效')}] : []),
+      ...(api.outfitSave && natural && got.outfit ? [{label: '写进当前服装（' + got.outfit.slice(0, 12) + '…）', run: () => put(got.outfit, text => { outfitDraft = text; }, '已写进「这个聊天里现在穿的」，点保存生效')}] : [])
+    ]});
   }
   // 当前服装 (this chat's): not a part of the role; it is kept in the chat when the role is saved.
   let outfitDraft = null;

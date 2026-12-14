@@ -45,7 +45,7 @@ function picked(groups, root) {
  * blob: the picture. actions: [{label, style?, run(selection) → false to keep the sheet open}].
  * Returns the sheet ({close}).
  */
-export function openTagSheet(ctx, api, {blob, title = '图片反推 tag', actions = []}) {
+export function openTagSheet(ctx, api, {blob, title = '图片反推 tag', actions = [], result = null}) {
   const d = ctx.dialog(title, '<p class="help-copy">正在识别……</p>');
   let groups = [];
   const failed = message => { d.body.innerHTML = `<p class="help-copy">${esc(message)}</p><div class="actions">${btn('tag-retry', '再试一次', 'secondary')}</div>`; };
@@ -70,7 +70,7 @@ export function openTagSheet(ctx, api, {blob, title = '图片反推 tag', action
   };
   const run = async () => {
     d.body.innerHTML = '<p class="help-copy">正在识别，大概要几秒……</p>';
-    try { show(await api.tagImage(await shrinkForTagger(blob))); }
+    try { show(result || await api.tagImage(await shrinkForTagger(blob))); }
     catch (error) { failed(error.message); }
   };
   d.body.addEventListener('click', async e => {
