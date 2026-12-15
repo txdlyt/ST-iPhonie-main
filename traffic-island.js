@@ -6,7 +6,7 @@ import {createTraffic, KINDS, bytesText} from './core/traffic.js';
 
 const KEY = 'sttts.traffic', PLACE = 'sttts.trafficIsland.place';
 const speedText = n => `${bytesText(n)}/s`;
-const parts = n => { const [num, unit = 'B'] = bytesText(n).split(' '); return [num, `${unit}/s`]; };
+const parts = n => { const [num, unit = 'B'] = bytesText(n).split(' '); return [num.length > 4 ? String(Math.round(Number(num))) : num, `${unit}/s`]; };
 
 export function createTrafficIsland({doc = document, phoneOpen = () => false, enabled = () => true, off = () => {}} = {}) {
   const win = doc.defaultView;
