@@ -23,7 +23,7 @@ import { rememberRecentModel } from './llm-catalog.js';
 import { bookId, emptyBook, cleanBook, removeNode, pruneBook } from './memory.js';
 import { normalizeMemoryBooks, normalizeAssistantThreads } from './data-transfer.js';
 import { normalizeSync, syncedParts, runSync, removeSync, joinGone, SYNC_PARTS, photoFile, partFile } from './sync.js';
-import { KEY_VAULT_FILE, deriveVaultMaterial, sealKeyVault, parseKeyVault, openKeyVault, inspectKeyVaultDoc, materialMatchesDoc, cleanVaultKeys, vaultCryptoAvailable } from './key-vault.js';
+import { KEY_VAULT_FILE, deriveVaultMaterial, sealKeyVault, parseKeyVault, openKeyVault, inspectKeyVaultDoc, materialMatchesDoc, cleanVaultKeys, vaultCryptoAvailable, VAULT_ENGINES } from './key-vault.js';
 import { normalizePool } from './auto-voice.js';
 import { normalizeSounds, soundRow, readPack, missingKey, soundName, packRows, parseLinkLines, PACK_FORMAT, SOUND_LIMITS, SOUND_KINDS, normalizeSfx, SFX_MODELS, SFX_FORMATS, SFX_LIMITS } from './sounds.js';
 import { normalizeHost, uploadImage, testHost, hostReady, hostLinks } from './image-host.js';
@@ -1460,7 +1460,7 @@ export class TTSBackend {
         this.vaultApplying = true;
         try {
             if (replace) {
-                for (const engine of KEY_ENGINES) {
+                for (const engine of VAULT_ENGINES) {
                     if (!Object.hasOwn(clean, engine) && this.keyStore.load().has(engine)) this.#clearEngineKeys(engine);
                 }
             }

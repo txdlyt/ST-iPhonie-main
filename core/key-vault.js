@@ -4,6 +4,8 @@
 // are stored in the tavern, so a fresh browser (after clearing cache or switching devices) can prompt once to restore all keys.
 import { KEY_ENGINES, validateKey } from './keys.js';
 
+/** Engines whose key the vault keeps: the shared ones plus PixAI and the picture-host token (both are keys of the phone, not of a voice engine). */
+export const VAULT_ENGINES = Object.freeze([...KEY_ENGINES, 'pixai', 'github']);
 export const KEY_VAULT_FILE = 'st-iphonie-keys.json';
 export const KEY_VAULT_FORMAT = 1;
 export const VAULT_PASSWORD_MIN = 6;
@@ -21,7 +23,7 @@ export function cleanVaultKeys(input) {
   const out = {};
   const entries = input instanceof Map ? [...input.entries()] : Object.entries(input && typeof input === 'object' ? input : {});
   for (const [engine, raw] of entries) {
-    if (!KEY_ENGINES.includes(engine)) continue;
+    if (!VAULT_ENGINES.includes(engine)) continue;
     const text = String(raw ?? '').trim();
     if (!text) continue;
     try {
@@ -89,7 +91,7 @@ export function parseKeyVault(raw) {
   if (!s || typeof s.data !== 'string' || !s.data || typeof s.salt !== 'string' || !s.salt || typeof s.iv !== 'string' || !s.iv) {
     throw fail('酒馆里的加密密钥内容不完整', 'CORRUPT');
   }
-  const engines = Array.isArray(s.engines) ? s.engines.filter(e => KEY_ENGINES.includes(e)) : [];
+  const engines = Array.isArray(s.engines) ? s.engines.filter(e => VAULT_ENGINES.includes(e)) : [];
   return {
     format: doc.format,
     updatedAt: Number(doc.updatedAt) || 0,
