@@ -14,6 +14,8 @@ import {writePanel} from './music-write.js';
 import {BGM_MODES, BGM_MODE_NAMES, DEFAULT_BGM_RULE, SELF_HOSTED, PLAY_MODES, PLAY_MODE_NAMES, GROUP_KINDS, MUSIC_LIMITS, normalizeSource, bestMatch, playlistLink} from '../core/music.js';
 import {sortPicked, lots, readPicked, lrcText} from '../core/music-files.js';
 import {isGoMusic, GO_PLATFORMS, GO_LOGINS, goLoginMethods, GO_QR_NAMES, GO_ACCOUNT_LISTS} from '../core/go-music.js';
+import {COMPANION_MUSIC_PLATFORMS, COMPANION_MUSIC_SOURCE_ID} from '../core/companion.js';
+import {openCompanionSheet} from './companion-settings.js';
 import {qrMatrix, qrSvg} from '../core/qr.js';
 import {saveFile} from '../download.js';
 
@@ -405,8 +407,8 @@ export function musicApp(ctx) {
         ${s.bgm !== 'off' ? toggle('taste', '点歌时参考我的歌单', s.taste, '每次随机挑歌单里的一些歌给剧情模型当口味参考，让它选风格相近的别的歌，每次都换不一样的；关掉就完全不带歌单。') : ''}
         ${toggle('share', '角色会给你分享歌', s.share, '手机聊天里，角色偶尔会分享一首歌给你（一张歌曲卡片，点一下就放）；你自己放歌时，手机聊天里的角色也知道你在听什么（一起听；背景音乐不算，正文也不会知道，免得写进剧情）。')}</div>`
       + groupTitle('音源', help('插件不自带任何音源。音源是两个网址：一个用来搜歌（在放搜索词的地方写 {{query}}），一个用来取歌的播放链接（在放歌曲 ID 的地方写 {{id}}）；再告诉插件结果里列表、歌名、歌手、链接分别在哪（用点隔开的路径，比如 data.url）。\n\n音源不让网页直接读取时，会改用酒馆自带的代理（要在酒馆的 config.yaml 里把 enableCorsProxy 改成 true）。'))
-      + `<div class="group">${s.sources.map((x, i) => `<div class="list-row music-source"><span><strong>${esc(x.name)}</strong><small>${esc((isGoMusic(x) ? 'Go Music · ' + x.base : x.search).replace(/^(Go Music · )?https?:\/\//, '$1').split('/')[0])}</small></span><input class="switch" type="checkbox" data-source-on="${i}" aria-label="启用 ${esc(x.name)}" ${x.enabled ? 'checked' : ''}>${btn('edit-source', icon('edit'), 'icon-button', `data-i="${i}" aria-label="编辑 ${esc(x.name)}"`)}</div>`).join('') || '<p class="hint" style="padding:12px 16px">还没有音源。</p>'}</div>
-        <div class="actions">${btn('add-source', icon('add') + '添加音源', 'secondary')}</div>`);
+      + `<div class="group">${s.sources.map((x, i) => `<div class="list-row music-source"><span><strong>${esc(x.name)}</strong><small>${esc(x.id === COMPANION_MUSIC_SOURCE_ID ? '伴侣后端 · 网易云 / QQ / 酷我 / 咪咕 / B 站 / 5sing / Jamendo' : (isGoMusic(x) ? 'Go Music · ' + x.base : x.search).replace(/^(Go Music · )?https?:\/\//, '$1').split('/')[0])}</small></span><input class="switch" type="checkbox" data-source-on="${i}" aria-label="启用 ${esc(x.name)}" ${x.enabled ? 'checked' : ''}>${btn('edit-source', icon('edit'), 'icon-button', `data-i="${i}" aria-label="编辑 ${esc(x.name)}"`)}</div>`).join('') || '<p class="hint" style="padding:12px 16px">还没有音源。</p>'}</div>
+        <div class="actions" style="flex-wrap:wrap">${btn('add-source', icon('add') + '添加音源', 'secondary')}${s.sources.some(x => x.id === COMPANION_MUSIC_SOURCE_ID && x.enabled) ? '' : btn('enable-companion-music', icon('chain') + '接入伴侣多平台音源', 'primary')}</div>`);
     lockSliders(v.root, ctx.win);
   }
   function renderSource() {
@@ -455,24 +457,35 @@ export function musicApp(ctx) {
   /** A Go Music source being added or edited: its name, its address, which platforms it searches; then 登录 and, once
    *  saved, the account's own playlists to take in. */
   function renderGoSource() {
-    const d = editing.draft, saved = editing.index >= 0;
+    const d = editing.draft, saved = editing.index >= 0, isCompanion = d.id === COMPANION_MUSIC_SOURCE_ID;
     if (d.base && goLogin?.base !== d.base) loadLogins();
     const L = goLogin?.base === d.base ? goLogin : null, logins = L?.logins || {};
-    const loginRow = l => `<div class="list-row go-login"><span><strong>${esc(l.name)}</strong><small>${!d.base ? '先填地址' : L?.loading ? '正在看……' : logins[l.id] ? '已登录' : l.id === 'soda' && !l.qr.length ? (Array.isArray(L?.ways) ? '此音源仅支持 Cookie 登录' : '可使用 Cookie 登录') : '没登录'}</small></span>`
-      + (d.base ? `<span class="go-tools">${l.qr.length ? btn('go-qr', '扫码', 'secondary small', `data-login="${l.id}"`) : ''}${btn('go-cookie', '贴 Cookie', 'secondary small', `data-login="${l.id}"`)}${logins[l.id] ? btn('go-logout', '退出', 'text-button small', `data-login="${l.id}"`) : ''}</span>` : '') + '</div>';
+    const platformEntries = isCompanion
+      ? COMPANION_MUSIC_PLATFORMS.map(k => [k, GO_PLATFORMS[k] || k])
+      : Object.entries(GO_PLATFORMS);
+    const allLogins = goLoginMethods(L?.ways);
+    const shownLogins = isCompanion ? allLogins.filter(l => ['netease', 'qq', 'bilibili'].includes(l.id)) : allLogins;
+    const loginRow = l => {
+      const logged = Boolean(d.base && !L?.loading && logins[l.id]);
+      const statusText = !d.base ? '先填地址' : L?.loading ? '检测中…' : logged ? '已登录' : l.id === 'soda' && !l.qr.length ? (Array.isArray(L?.ways) ? '此音源仅支持 Cookie 登录' : '可使用 Cookie 登录') : '未登录';
+      return `<div class="list-row go-login${logged ? ' is-logged' : ''}">`
+        + `<div class="go-login-head"><strong>${esc(l.name)}</strong><span class="go-login-badge${logged ? ' is-on' : ''}">${esc(statusText)}</span></div>`
+        + (d.base ? `<div class="go-tools"><span class="go-tools-main">${l.qr.length ? btn('go-qr', '扫码登录', 'secondary small', `data-login="${l.id}"`) : ''}${btn('go-cookie', '贴 Cookie', 'secondary small', `data-login="${l.id}"`)}</span>${logged ? btn('go-logout', '退出', 'text-button small danger-text', `data-login="${l.id}"`) : ''}</div>` : '')
+        + '</div>';
+    };
     const accountRows = GO_ACCOUNT_LISTS.filter(p => logins[p]).map(p => {
       const a = goAccount[p];
       return `<div class="list-row go-account"><span><strong>${esc(GO_PLATFORMS[p])}账号里的歌单</strong><small>${a?.loading ? '正在读……' : a?.error ? esc(a.error) : a?.lists ? `${a.lists.length} 个` : '包括「我喜欢」'}</small></span>${btn('go-lists', a?.lists ? '再读一次' : '读取', 'secondary small', `data-p="${p}" ${a?.loading ? 'disabled' : ''}`)}</div>`
         + (a?.lists ? a.lists.map((g, i) => `<div class="list-row music-row"><span><strong>${esc(g.name)}</strong><small>${g.count ? g.count + ' 首' : '歌单'}</small></span>${btn('go-import', a.done.has(i) ? '已导入' : a.importing === i ? '导入中' : '导入', 'secondary small', `data-p="${p}" data-i="${i}" ${a.done.has(i) || a.importing !== undefined ? 'disabled' : ''}`)}</div>`).join('') : '');
     }).join('');
-    v.draw(heading(saved ? '编辑音源' : '添加音源', '', 'Go Music')
-      + `<div class="group pad">${field('名字', input('src-name', d.name || '', 'text', 'maxlength="30" placeholder="Go Music"'))}${field('Go Music 的地址', input('src-base', d.base || '', 'url', 'placeholder="http://127.0.0.1:8080" autocomplete="off" spellcheck="false"'), '你自己跑的 go-music-api：同一台电脑写 127.0.0.1，手机连电脑上的要写电脑的局域网地址（比如 http://192.168.1.5:8080）。')}</div>`
+    v.draw(heading(saved ? '编辑音源' : '添加音源', '', isCompanion ? '伴侣后端' : 'Go Music')
+      + `<div class="group pad">${field('名字', input('src-name', d.name || '', 'text', 'maxlength="30" placeholder="Go Music"'))}${field(isCompanion ? '伴侣音源地址' : 'Go Music 的地址', input('src-base', d.base || '', 'url', `placeholder="${isCompanion ? '/api/plugins/st-iphonie-companion/music' : 'http://127.0.0.1:8080'}" autocomplete="off" spellcheck="false"`), isCompanion ? '自动指向已安装的伴侣后端；如需改用独立端口，请在「设置 → 伴侣后端」里配置。' : '你自己跑的 go-music-api：同一台电脑写 127.0.0.1，手机连电脑上的要写电脑的局域网地址（比如 http://192.168.1.5:8080）。')}</div>`
       + groupTitle('搜哪些平台', help('都不选就按后端自己的默认平台搜。选了的话只搜这些，「发现」里的推荐和分类也只看这些平台。'))
-      + `<div class="group pad"><div class="filter-row go-platforms" role="group" aria-label="搜哪些平台">${Object.entries(GO_PLATFORMS).map(([k, name]) => btn('go-platform', esc(name), '', `data-p="${k}" aria-pressed="${(d.platforms || []).includes(k)}"`)).join('')}</div></div>`
+      + `<div class="group pad"><div class="filter-row go-platforms" role="group" aria-label="搜哪些平台">${platformEntries.map(([k, name]) => btn('go-platform', esc(name), '', `data-p="${k}" aria-pressed="${(d.platforms || []).includes(k)}"`)).join('')}</div></div>`
       + `<div class="actions">${btn('test-source', icon('search') + '用「晴天」试一试', 'secondary')}</div>`
       + (test ? `<div class="group pad music-test">${test.error ? `<p class="hint">${esc(test.error)}</p>` : `<p class="hint">搜到 ${test.songs.length} 首${test.link ? '，已取得第一首的播放链接' : ''}：</p>${test.songs.slice(0, 5).map(s => `<p class="music-test-row">${esc(label(s))} · ${esc(s.sourceName || '')}</p>`).join('')}${test.linkError ? `<p class="hint">${esc(test.linkError)}</p>` : ''}`}</div>` : '')
-      + groupTitle('登录', help('会员歌、账号里的歌单要登录。「扫码」用那个平台的 App 扫；在手机上看时，点「存成图片」，再在 App 的扫一扫里从相册选它。「贴 Cookie」贴从网页版复制的整段 Cookie。登录都交给你自己的后端保存，小手机不存、也不显示。'))
-      + `<div class="group">${goLoginMethods(L?.ways).map(loginRow).join('')}</div>`
+      + groupTitle('登录', help('听会员完整版或导入账号歌单需要登录。\n\n· 扫码登录（推荐）：点「扫码登录」用对应 App 扫一扫；如果在同一台手机上，点「存成图片」，再去对应 App 的扫一扫里选相册图片。\n· 贴 Cookie：点开后内附电脑和手机获取步骤，整段粘贴即可。\n\n登录态仅保存在你自己的后端，小手机不存储、不上传。'))
+      + `<div class="group">${shownLogins.map(loginRow).join('')}</div>`
       + (L?.error ? `<p class="hint">${esc(L.error)}</p>` : '')
       + (!saved ? '<p class="hint">保存以后，登录了的账号里的歌单能在这里导进小手机。</p>' : accountRows ? groupTitle('账号里的歌单') + `<div class="group">${accountRows}</div>` : '')
       + (saved ? `<div class="actions">${btn('delete-source', icon('trash') + '删除这个音源', 'text-button danger-text')}</div>` : '')
@@ -532,9 +545,25 @@ export function musicApp(ctx) {
     });
   }
   /** 贴 Cookie: sent on to the backend as it is; the phone keeps nothing. */
+  const COOKIE_GUIDES = {
+    netease: { url: 'music.163.com', keys: 'MUSIC_U、__csrf', tip: '优先推荐直接用「扫码登录」；手动粘贴时只要整段里包含 MUSIC_U 即可。' },
+    qq: { url: 'y.qq.com', keys: 'uin、qm_keyst（或 qqmusic_key）', tip: '优先推荐直接用「扫码登录」；手动粘贴时请登录网页版 y.qq.com 后复制完整请求头 Cookie。' },
+    bilibili: { url: 'www.bilibili.com', keys: 'SESSDATA、bili_jct、DedeUserID', tip: '与浏览器「B 站模式」共用同一登录态，任意一边扫码登录即可同步。' },
+    kugou: { url: 'www.kugou.com', keys: 't、userid', tip: '登录酷狗网页版后复制请求头中的整段 Cookie 即可。' },
+    soda: { url: 'music.douyin.com', keys: 'sessionid、ttwid', tip: '登录汽水音乐网页版后复制请求头中的整段 Cookie 即可。' },
+  };
   function cookieSheet(login) {
-    const d = ctx.dialog(`${login.name} · 贴 Cookie`, `<div class="group pad">${field('Cookie', textArea('go-cookie', '', 'rows="5" autocomplete="off" spellcheck="false" placeholder="从网页版复制的整段 Cookie"'), '直接交给你自己的 Go Music 后端保存，小手机不存、也不显示。')}</div>`
-      + `<p class="hint">怎么拿：电脑浏览器登录${esc(login.name)}的网页版，按 F12 打开开发者工具，在「网络」里刷新页面，点开一个请求，复制「请求标头」里 Cookie 后面的整段。</p><div class="savebar">${btn('go-cookie-save', '交给后端', 'primary')}</div>`);
+    const guide = COOKIE_GUIDES[login.id] || { url: `${login.name}网页版`, keys: '完整请求头 Cookie', tip: '直接整段粘贴即可。' };
+    const d = ctx.dialog(`${login.name} · 贴 Cookie`, `<div class="group pad">${field('粘贴 Cookie', textArea('go-cookie', '', `rows="4" autocomplete="off" spellcheck="false" placeholder="直接整段粘贴即可（含 ${esc(guide.keys)}）"`), '插件会自动去掉开头的 Cookie: 字样，仅交给你自己的后端保存，小手机不存也不上传。')}</div>`
+      + `<div class="group pad go-cookie-guide" style="margin-top:10px">`
+      + `<strong style="display:block;font-size:13.5px;margin-bottom:6px">怎么获取 ${esc(login.name)} Cookie？</strong>`
+      + `<ol class="go-cookie-steps">`
+      + `<li><strong>电脑浏览器（最稳）：</strong>打开 <code>${esc(guide.url)}</code> 并登录账号 → 按 <code>F12</code> 打开开发者工具 → 切到「网络 / Network」并按 <code>F5</code> 刷新 → 点开列表里任意一个该网站的请求 → 在右侧「请求标头（Request Headers）」里找到 <code>Cookie</code>，复制冒号后面的整段文字贴到上面。</li>`
+      + `<li><strong>手机端操作：</strong>如果有「扫码登录」按钮，强烈推荐直接点「扫码登录 → 存成图片 → 去对应 App 扫一扫选相册图片」，比拿 Cookie 省事很多；若一定要在手机拿 Cookie，可用 Via / Alook / Kiwi 浏览器打开 <code>${esc(guide.url)}</code> 登录后，在浏览器工具箱里复制站点 Cookie。</li>`
+      + `</ol>`
+      + `<p class="hint" style="margin:6px 0 0">关键字段参考：<code>${esc(guide.keys)}</code>。${esc(guide.tip)}</p>`
+      + `</div>`
+      + `<div class="savebar">${btn('go-cookie-save', '保存并交给后端', 'primary')}</div>`);
     d.body.addEventListener('click', async e => {
       if (!e.target.closest('[data-action=go-cookie-save]')) return;
       const value = d.body.querySelector('[data-field=go-cookie]')?.value.trim() || '';
@@ -916,6 +945,17 @@ export function musicApp(ctx) {
         }
         break;
       case 'add-source': goAccount = {}; editing = {index: -1, draft: normalizeSource({name: '', search: '', url: ''}, state().sources.length)}; editing.draft.name = ''; test = null; mode = 'source'; render(); break;
+      case 'enable-companion-music': {
+        const h = await api.companionHealth({force: true}).catch(() => null);
+        if (h?.connected && h.capabilities?.includes('music')) {
+          api.companionEnableMusic(true);
+          render();
+          ctx.notify('已接入伴侣多平台音源（网易云 / QQ / 酷我 / 咪咕 / B 站 / 5sing / Jamendo）');
+        } else {
+          openCompanionSheet(ctx, {over: true, onChanged: nh => { if (nh?.connected) render(); }});
+        }
+        break;
+      }
       case 'edit-source': goAccount = {}; editing = {index: i, draft: structuredClone(state().sources[i])}; test = null; mode = 'source'; render(); break;
       case 'fill-template': {
         const t = SELF_HOSTED.find(x => x.id === el.dataset.template), box = v.root.querySelector(`[data-field="base-${t?.id}"]`);
