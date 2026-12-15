@@ -322,13 +322,12 @@
 .sttts-traffic-island button{all:unset;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 .sttts-traffic-island .ti-d{color:#8fd6b4}
 .sttts-traffic-island .ti-u{color:#9cc3f0}
-.sttts-traffic-island .ti-pill{display:flex;flex-direction:column;align-items:stretch;gap:0;width:max-content;padding:3px 6px;white-space:nowrap;font-size:9px;line-height:1.2;font-variant-numeric:tabular-nums;background:transparent}
+.sttts-traffic-island .ti-pill{display:flex;flex-direction:row;align-items:flex-start;gap:7px;width:max-content;padding:3px 6px;white-space:nowrap;font-size:11px;line-height:1;font-variant-numeric:tabular-nums;background:transparent}
 /* 左边箭头、右边「B/s」写死不动；中间只有数字（最多 4 位，右对齐）和 K/M 前缀会变，整个浮层宽度不变（用 em，跟字号走） */
-.sttts-traffic-island .ti-pill>span{display:grid;grid-template-columns:.9em 2.2em .9em 1.7em;column-gap:1px;align-items:baseline}
-.sttts-traffic-island .ti-pill b{font-weight:inherit;text-align:right}
-.sttts-traffic-island .ti-pill em{font-style:normal;text-align:right}
-.sttts-traffic-island .ti-pill small{font-size:inherit;text-align:left}
-.sttts-traffic-island .ti-pill i{font-style:normal}
+/* 照手机状态栏的网速：数字大号加粗在上，单位紧贴在下，同宽居中；左格上传（蓝）、右格下载（绿），位置固定，只有数字和 K/M 前缀会变 */
+.sttts-traffic-island .ti-pill>.ti-c{display:flex;flex-direction:column;align-items:center;width:2.5em}
+.sttts-traffic-island .ti-pill b{font-weight:700;text-align:center}
+.sttts-traffic-island .ti-pill small{display:block;margin:1px 0 0;font-size:.76em;font-weight:700;letter-spacing:0;line-height:1;text-align:center;color:inherit;opacity:1}
 .sttts-traffic-island .ti-card{display:none}
 .sttts-traffic-island[data-expanded="1"]{width:min(232px,calc(100vw - 16px));border-radius:13px}
 .sttts-traffic-island[data-expanded="1"] .ti-pill{display:none}

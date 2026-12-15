@@ -24,7 +24,7 @@ export function createTrafficIsland({doc = document, phoneOpen = () => false, en
     el.className = 'sttts-traffic-island';
     el.setAttribute('role', 'region');
     el.setAttribute('aria-label', '流量');
-    el.innerHTML = `<button type="button" class="ti-pill" data-ti="toggle" aria-label="流量，点一下展开"><span class="ti-u"><i>↑</i><b data-ti-up-n></b><em data-ti-up-p></em><small>B/s</small></span><span class="ti-d"><i>↓</i><b data-ti-down-n></b><em data-ti-down-p></em><small>B/s</small></span></button>
+    el.innerHTML = `<button type="button" class="ti-pill" data-ti="toggle" aria-label="流量，点一下展开"><span class="ti-c ti-u"><b data-ti-up-n></b><small><span data-ti-up-p></span>B/S</small></span><span class="ti-c ti-d"><b data-ti-down-n></b><small><span data-ti-down-p></span>B/S</small></span></button>
       <div class="ti-card"><div class="ti-head"><b data-ti="toggle" aria-label="收起">流量 ⌃</b><span><button type="button" data-ti="reset">清零</button><button type="button" data-ti="close" aria-label="关掉流量浮层（到设置里再打开）">✕</button></span></div>
       <div class="ti-live" data-ti-live></div><div class="ti-rows" data-ti-rows></div><small data-ti-note></small></div>`;
     doc.body.append(el);
