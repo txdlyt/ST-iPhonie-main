@@ -314,10 +314,11 @@
 .sttts-selection-actions>button:disabled{opacity:.7;cursor:default}
 @media (prefers-reduced-motion:reduce){.sttts-selection-actions>button:enabled:active{transform:none}}
 /* 流量小浮层 */
-.sttts-traffic-island{position:fixed;z-index:30980;left:50%;transform:translateX(-50%);width:max-content;max-width:min(232px,calc(100vw - 16px));border-radius:9px;background:rgba(20,22,24,.82);-webkit-backdrop-filter:blur(14px) saturate(1.4);backdrop-filter:blur(14px) saturate(1.4);color:#f2f3f2;box-shadow:0 6px 20px -8px rgba(0,0,0,.5),inset 0 0 0 .5px rgba(255,255,255,.1);font:500 10px/1.25 -apple-system,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;font-variant-numeric:tabular-nums;user-select:none;-webkit-user-select:none;touch-action:none;cursor:grab;transition:opacity .2s}
+.sttts-traffic-island{position:fixed;z-index:30980;left:50%;transform:translateX(-50%);width:max-content;max-width:min(232px,calc(100vw - 16px));border-radius:9px;background:rgb(26,28,30);-webkit-backdrop-filter:blur(14px) saturate(1.4);backdrop-filter:blur(14px) saturate(1.4);color:#f2f3f2;box-shadow:0 6px 20px -8px rgba(0,0,0,.5),inset 0 0 0 .5px rgba(255,255,255,.1);font:500 10px/1.25 -apple-system,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;font-variant-numeric:tabular-nums;user-select:none;-webkit-user-select:none;touch-action:none;cursor:grab;transition:opacity .2s}
 .sttts-traffic-island[hidden]{display:none}
 .sttts-traffic-island[data-dragging]{cursor:grabbing}
-.sttts-traffic-island.ti-idle:not([data-expanded="1"]){opacity:.55}
+/* 没流量时只把文字调暗，底色保持不透明，后面的正文不会透出来 */
+.sttts-traffic-island.ti-idle:not([data-expanded="1"]) .ti-pill{opacity:.6}
 .sttts-traffic-island button{all:unset;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 .sttts-traffic-island .ti-d{color:#8fd6b4}
 .sttts-traffic-island .ti-u{color:#9cc3f0}
