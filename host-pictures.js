@@ -25,7 +25,7 @@ import {worldInfoFor, loreOptions} from './host-lore.js';
 import {isPlaceholderRole} from './core/protocol.js';
 import {voicePlanBody, emptyVoiceBody, voicePlanRequest, combinedRequest, voicedRows, insertVoiced, audioPlanRequest, withAudio, audioSection, insertAudio} from './core/voice-plan.js';
 import {parseBgm} from './core/music.js';
-import {LOCAL_PICTURE, isLocalPicture, localPictureSrc, localPictureGone, loadLocalPicture} from './core/local-pictures.js';
+import {LOCAL_PICTURE, isLocalPicture, localPictureSrc, localPictureGone, loadLocalPicture, loadFullPicture, fullPictureSrc} from './core/local-pictures.js';
 import {parseSounds} from './core/sounds.js';
 import {withPhone, phoneSection} from './core/chat.js';
 import {TIER_NAMES, NAI_MODEL_NAMES, isV5, takesReference} from './core/novelai.js';
@@ -153,7 +153,10 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
    *  keeps it (the chat records album:<id>), no upload to the tavern and no second download. */
   const storedUrl = (blob, photoId, stamp) => settings().draw.storyTavern !== true && photoId ? Promise.resolve(LOCAL_PICTURE + photoId) : upload(blob, stamp);
   const srcOf = url => isLocalPicture(url) ? localPictureSrc(url) : url;
-  const preloadLocal = list => Promise.all(list.filter(v => isLocalPicture(v.url)).map(v => loadLocalPicture(v.url, backend.library))).then(() => {});
+  /** 相册里读图的来源：气泡用相册存好的中等尺寸图，大图、下载用原图（core/local-pictures.js）。 */
+  const albumSource = {getPhoto: id => backend.library.getPhoto(id), preview: id => backend.photoPreview?.(id)};
+  const bigSrc = url => isLocalPicture(url) ? fullPictureSrc(url) : url;
+  const preloadLocal = list => Promise.all(list.filter(v => isLocalPicture(v.url)).map(v => loadFullPicture(v.url, albumSource))).then(() => {});
   /** Deletes a picture file from the tavern's image folder. A file that is already gone counts as deleted. */
   async function removeFile(url) {
     if (!url || isLocalPicture(url)) return;
@@ -775,7 +778,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const s = settings(), folded = folds.get(id + ':' + tag.hash) ?? s.draw.fold;
     // (fork) A picture kept only in the album is read from it once; until then (or when the photo is gone) the card says so.
     const local = !!pic && isLocalPicture(pic.url), missing = local && localPictureGone(pic.url), ready = !local || !!localPictureSrc(pic.url);
-    if (local && !missing && !ready) loadLocalPicture(pic.url, backend.library).then(() => scheduleRender([id]));
+    if (local && !missing && !ready) loadLocalPicture(pic.url, albumSource).then(() => scheduleRender([id]));
     const state = job?.state || (preparingImages.has(key) ? 'preparing' : pic ? (missing ? 'missing' : !ready ? 'loading' : 'done') : record?.removed ? 'removed' : 'idle');
     const waiting = state === 'generating' ? queueText(key) : '';
     const inputs = state === 'idle' && s.draw.enabled && backend.drawReady() ? inputsFor(s,tag,message.mes,message) : null;
@@ -894,7 +897,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     act('zoom', t.id, t.message, t.tag, back);
     return true;
   }
-  const downloadPick = list => i => ({source: srcOf(list[i].url), name: [(list[i].characters || []).join('、') || context()?.name2 || 'ST-iPhonie', list[i].seed].filter(v => v !== undefined && v !== '').join('_')});
+  const downloadPick = list => i => ({source: bigSrc(list[i].url), name: [(list[i].characters || []).join('、') || context()?.name2 || 'ST-iPhonie', list[i].seed].filter(v => v !== undefined && v !== '').join('_')});
   function act(action, id, message, tag, source = null) {
     const pic = shown(message, tag.hash);
     if (action === 'draw' || action === 'redo') {
@@ -936,7 +939,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       // (fork) The viewer opens as soon as its code is there; the list of 收藏 only changes the heart on its button when it arrives.
       Promise.resolve(backend.favoritePhotoIds?.()).catch(() => null).then(ids => { hearts = new Set(ids || []); viewer?.refresh?.(); });
       Promise.all([viewerCode(), preloadLocal(list)]).then(([{openImageViewer}]) => (viewer=openImageViewer({doc: document, from: source?.querySelector?.('img') || source,
-        gallery: {items: list.map(v => ({src: srcOf(v.url), alt: tag.prompt, info: pictureInfo(v, tag)})), index: pic.index, onIndex: pick},
+        gallery: {items: list.map(v => ({src: bigSrc(v.url), alt: tag.prompt, info: pictureInfo(v, tag)})), index: pic.index, onIndex: pick},
         actions: [
           {label: i => list[i].photoId && hearts.has(list[i].photoId) ? '♥ 已收藏' : '♡ 收藏', run: i => toggleHeart(message, tag, list, i).then(() => false, error => { notice(error.message); return false; })},
           downloadAction(document, downloadPick(list), notice),

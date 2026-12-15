@@ -66,7 +66,7 @@ export function rolesApp(ctx) {
   function roleRow(r, pool, twin = '') {
     const voiced = !!r.voice, engine = voiced ? r.engine : 'none';
     const actions = [...(voiced ? [{key: 'audition', label: '试听', icon: 'play'}] : []), {key: 'edit', label: '改', icon: 'edit'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}];
-    return swipeRow(r.id, `<button type="button" class="list-row role-row" data-action="edit-role" data-id="${esc(r.id)}" data-engine="${engine}">${avatar(r.name, engine, 44, r.ownKey || r.name)}<span class="role-row-text"><strong>${esc(r.name)}${twin ? ` <span class="auto-chip">${esc(twin)}</span>` : ''}</strong>${voiced
+    return swipeRow(r.id, `<button type="button" class="list-row role-row" data-action="edit-role" data-id="${esc(r.id)}" data-engine="${engine}">${avatar(r.name, engine, 44, r.ownKey || r.name)}<span class="role-row-text"><strong>${esc(r.name)}${twin ? ` <span class="auto-chip">${esc(twin)}</span>` : ''}</strong>${r.silent ? '<small class="unset">不配音</small>' : voiced
       ? `<small>${plate(engines[r.engine])}<span class="role-voice">${esc(voiceLabel(r.voice, pool, r))}</span>${r.autoVoice ? ' <span class="auto-chip">自动挑的</span>' : ''}</small>`
       : '<small class="unset">待配音</small>'}</span></button>`, actions, {label: r.name});
   }
@@ -78,7 +78,7 @@ export function rolesApp(ctx) {
       const shown = state.routes.filter(r => (!filter || FILTERS[filter][1](r, sp)) && (!word || [r.name, ...(r.aliases || []), r.voice ? voiceLabel(r.voice, pool, r) : ''].join(' ').toLowerCase().includes(word)));
       return shown.map(r => roleRow(r, pool, twin(r))).join('') || '<p class="hint role-none">没有这样的角色</p>';
     }
-    return layerTree(state.routes, state.roleGroups).map(e => e.style ? roleRow(e.style, pool, twin(e.style)) : swipeRow('g:' + e.group.id, `<div class="list-row style-group-row" aria-expanded="${e.group.open}"><span class="style-group-chevron">${icon('chevron')}</span><span class="style-group-art">${icon('layers')}</span><span><strong data-group-name>${esc(e.group.name)}</strong><small>${e.styles.length} 个角色${e.styles.some(r => !r.voice) ? ` · ${e.styles.filter(r => !r.voice).length} 个待配音` : ''}</small></span>${sp.key && e.group.card === sp.key ? '<span class="chip">在玩</span>' : ''}</div>`, GROUP_ACTIONS, {className: 'style-group', label: e.group.name})
+    return layerTree(state.routes, state.roleGroups).map(e => e.style ? roleRow(e.style, pool, twin(e.style)) : swipeRow('g:' + e.group.id, `<div class="list-row style-group-row" aria-expanded="${e.group.open}"><span class="style-group-chevron">${icon('chevron')}</span><span class="style-group-art">${icon('layers')}</span><span><strong data-group-name>${esc(e.group.name)}</strong><small>${e.styles.length} 个角色${e.styles.some(r => !r.voice && !r.silent) ? ` · ${e.styles.filter(r => !r.voice && !r.silent).length} 个待配音` : ''}</small></span>${sp.key && e.group.card === sp.key ? '<span class="chip">在玩</span>' : ''}</div>`, GROUP_ACTIONS, {className: 'style-group', label: e.group.name})
       + `<div class="style-group-body" data-group-body="${esc(e.group.id)}"${e.group.open ? '' : ' data-closed'}><div class="style-group-inner">${e.styles.map(r => roleRow(r, pool, twin(r))).join('')}</div></div>`).join('');
   }
   // (Whatever was being looked for stays in sight when so many have been deleted that the box would otherwise go.)
@@ -190,7 +190,7 @@ export function rolesApp(ctx) {
   }
   /** 挑音色 for the picked roles that have none, one after another. */
   async function pickVoices(ids) {
-    const all = (api.readState?.() || api.getState()).routes, roles = ids.map(id => all.find(r => r.id === id)).filter(r => r && !r.voice);
+    const all = (api.readState?.() || api.getState()).routes, roles = ids.map(id => all.find(r => r.id === id)).filter(r => r && !r.voice && !r.silent);
     if (!roles.length) { ctx.notify('选中的角色都有音色了'); return; }
     if (!await ctx.confirm(`给 ${roles.length} 个角色挑音色？`, '每个角色会调用一两次文字模型。')) return;
     let done = 0, failed = '';
@@ -312,6 +312,7 @@ export function rolesApp(ctx) {
           return `<button class="engine-tab" data-action="route-engine" data-engine="${k}" aria-pressed="${r.engine === k}" title="${esc(label + '：' + (bound ? voiceLabel(bound) : '未选音色'))}">${label}<small>${esc(bound ? voiceLabel(bound) : '未选音色')}</small></button>`;
         }).join('')}</div>
         ${groupTitle('声音')}
+        <div class="group pad">${toggle('silent', '不配音', r.silent === true, '开着：这个角色只用来出图、聊天、剧场，读到 TA 的台词时直接跳过，不提醒选音色，也不自动挑音色。不用选音色就能保存。')}</div>
         <div class="group pad" data-engine="${r.engine}">
           <div class="voice-row"><span class="disc">${icon('wave')}</span><div>${voiced ? `<strong>${esc(voiceLabel(r.voice))}</strong><small class="mono">${esc(mimo === 'design' ? '音色设计' : r.voice)}</small>` : '<strong class="unset">还没有选择音色</strong><small>从列表或收藏夹选择，或在下面粘贴音色 ID</small>'}</div>${mimo === 'design' ? '' : btn('pick-voice', '从列表选', 'chip-button')}</div>
           ${mimo !== 'design' && (voiced || favorites().some(f => f.engine === r.engine)) ? `<div class="actions fav-actions">${favorites().some(f => f.engine === r.engine) ? btn('pick-favorite', icon('heart', true) + '从收藏夹选', 'chip-button') : ''}${voiced ? (isFavorite(r.engine, r.voice) ? '<small class="hint">这个音色已收藏</small>' : btn('pool-add', icon('heart') + '收藏这个音色', 'text-button')) : ''}</div>` : ''}
@@ -1008,6 +1009,9 @@ export function rolesApp(ctx) {
     if (text === was) return;
     try { if (text) api.outfitSave(name, text); else api.outfitDelete(name); } catch (error) { ctx.notify(error.message, {error: true}); }
   }
+  v.on('change', '[data-field=silent]', el => {
+    if (current) { current.silent = el.checked; changed(); render(); }
+  });
   v.on('change', '[data-field=storyAppearance]', el => {
     if (current) { current.storyAppearance = el.checked; changed(); }
   });

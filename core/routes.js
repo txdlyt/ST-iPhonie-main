@@ -133,6 +133,8 @@ export function roleVolume(route) {
 export function normalizeRoute(value) {
  const route = structuredClone(value);
  if (route.storyAppearance !== true) delete route.storyAppearance;
+ // 不配音: a role kept for pictures, chat and the stage whose lines are never read aloud.
+ if (route.silent !== true) delete route.silent;
  // A reading that came back with an empty line leaves only its label ("自然语言：", "服装：…") behind: that is no look.
  for (const key of ['appearance', 'appearanceNl', 'outfitFixed']) if (typeof route[key] === 'string' && /^\s*(?:外貌|自然语言|服装|固定着装)\s*[:：]/.test(route[key])) route[key] = '';
  if (route.volume !== undefined) {

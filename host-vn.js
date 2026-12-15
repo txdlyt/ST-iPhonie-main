@@ -12,7 +12,7 @@ import {parseBgm} from './core/music.js';
 import {modelInfo, normalizeModel, currentModel, MODEL_LIMIT, vrmaInfo, wordList, MOVE_FILE_LIMIT} from './core/model-files.js';
 import {MOVES, moveFor} from './core/model-moves.js';
 import {findRoute, storeName} from './core/routes.js';
-import {isLocalPicture, localPictureSrc, loadLocalPicture} from './core/local-pictures.js';
+import {isLocalPicture, fullPictureSrc, loadFullPicture} from './core/local-pictures.js';
 
 const versionsOf = record => !record ? [] : Array.isArray(record.versions) ? record.versions : record.url ? [{...record}] : [];
 /** The drawn picture of a story picture block, as shown in the chat (the chosen version). */
@@ -35,7 +35,7 @@ export function createVnHost({context, settings, backend, linesOf, voiced, play,
   let stage = null, cursor = 0, endTimer = 0, hiddenChat = null;
   const failed = new Set();
   // A story picture kept only in the album (album:<id>): its address for the stage once read; '' until then (the chat reads it when it shows the picture).
-  const stageUrl = url => isLocalPicture(url) ? (localPictureSrc(url) || (loadLocalPicture(url, backend.library), '')) : url;
+  const stageUrl = url => isLocalPicture(url) ? (fullPictureSrc(url) || (loadFullPicture(url, {getPhoto: id => backend.library.getPhoto(id)}), '')) : url;
   const vn = () => settings().vn, picks = new Map();
   /** What a character's pictures are kept under: their name, or a key of their own when another card has someone of that name. */
   const castKey = name => findRoute(settings().routes, name)?.ownKey || name;

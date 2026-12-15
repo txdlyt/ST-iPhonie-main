@@ -443,6 +443,7 @@ export class DialoguePlayer {
    if (signal?.aborted || !valid() || !s.general.cacheEnabled) break;
    if (line.narration) continue;
    const route = findRoute(s.routes, line.role);
+   if (route?.silent) continue;
    if (!route?.voice?.trim() && !(route?.engine === 'fish' && s.connections.fish.params.references.length) && !(route?.engine === 'mini' && s.connections.mini.params.timbre_weights.length)) { progress({ready, skipped: ++skipped}); try { this.missing(line.role); } catch { /* same */ } continue; }
    const done = await this.make(line, route, s, signal || new AbortController().signal, () => {}, () => !signal?.aborted && valid());
    if (!done) break;
@@ -504,6 +505,8 @@ export class DialoguePlayer {
     this.speaker = line.role;
     this.engine = route?.engine || '';
     this.requestKey = null;
+    // 不配音的角色：台词直接跳过，不提醒、不停下、不记进「跳过了…」。
+    if (route?.silent) { this.index++; continue; }
     if (!route?.voice?.trim() && !(route?.engine === 'fish' && s.connections.fish.params.references.length) && !(route?.engine === 'mini' && s.connections.mini.params.timbre_weights.length)) {
      // Playing a whole reply goes on past speakers without a voice, so a story with more people than voices still plays
      // through; a single line stops and asks for a voice.
