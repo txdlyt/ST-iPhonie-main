@@ -73,7 +73,7 @@ import { activeStyle, PIC_TAG_FORMAT, DEFAULT_DRAW_RULE, DRAW_COUNT_MAX, drawCas
 import { normalizeBubbleSet, normalizeBubbleSets, normalizeBubbleOf, BUBBLE_LIMITS } from './bubble-css.js';
 import { setChatMoments } from './chat.js';
 import { normalizeStickers, defaultChat, normalizeChatPreset, normalizeContact, validateChatPreset, validateContact, chatContacts, inSpace, activeSpace, validChatSave, roleInSpace, buildChatRequest, activeChatPreset, normalizeVoiceText, normalizeProfile , normalizeAvatars, normalizeNames, normalizeProactive, normalizeRoleStickers, normalizeBgOf, normalizeStatusOf, normalizePeeked, normalizeQuickReactions } from './chat.js';
-import { normalizeWebSearch } from './web-share.js';
+import { normalizeWebSearch, publicWebUrl } from './web-share.js';
 import { normalizePets } from './pets.js';
 import { ChatStore, money, currentDm, searchThreads } from './chats.js';
 import { DrawQueue } from './draw-queue.js';
@@ -2019,21 +2019,31 @@ export class TTSBackend {
         return saved;
     }
     embedReady() { return embedReady(this.settings.embed); }
-    /** Vectors for texts with the 向量模型 (draft: options not saved yet, for 测试连接). */
+    /** Read a public page with the connected companion, falling back to the built-in reader. */
     async visitWeb(url, options = {}) {
         this.assertOpen();
-        let html = '';
-        try {
-            html = await fetchWebHtml(url, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, signal: options?.signal, timeoutMs: options?.timeoutMs });
-        } catch (err) {
-            if (options?.signal?.aborted) throw err;
-            if (this.companionState?.connected && this.companionState.capabilities?.includes('proxy.fetch')) {
-                const res = await this.companionRequest('/proxy/fetch', { method: 'POST', body: { url }, timeoutMs: options?.timeoutMs || 14000 }).catch(() => null);
-                if (res?.text) html = String(res.text);
+        const target = publicWebUrl(url, { publicOnly: true });
+        if (!target) throw Error('只能读取公开的 HTTP / HTTPS 网页地址');
+        const { signal, timeoutMs } = options;
+        let doc;
+        if (this.companionState?.connected && this.companionState.capabilities?.includes('proxy.fetch')) {
+            try {
+                const res = await this.companionRequest('/proxy/fetch', {
+                    method: 'POST', body: { url: target.href }, timeoutMs: timeoutMs || 14000, signal,
+                });
+                const finalUrl = publicWebUrl(res?.finalUrl || target.href, { publicOnly: true });
+                if (finalUrl && res?.ok !== false && res?.text?.trim()) {
+                    doc = parseWebDocument(res.text, finalUrl.href);
+                }
+            } catch (err) {
+                if (signal?.aborted) throw err;
             }
-            if (!html) throw err;
         }
-        const doc = parseWebDocument(html, url);
+        if (signal?.aborted) throw Error('已取消加载');
+        if (!doc) {
+            const html = await fetchWebHtml(target.href, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, signal, timeoutMs });
+            doc = parseWebDocument(html, target.href);
+        }
         if (options?.withTranscript && doc.media?.kind === 'youtube') {
             doc.captions = await fetchVideoTranscript(doc.media.videoId, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, signal: options?.signal });
         }
@@ -2149,7 +2159,7 @@ export class TTSBackend {
         this.emit('companion', { health: true });
         return clone(this.companionState);
     }
-    async companionRequest(routePath, { method = 'GET', params = null, body = undefined, timeoutMs = 18000, responseType = 'json' } = {}) {
+    async companionRequest(routePath, { method = 'GET', params = null, body = undefined, timeoutMs = 18000, responseType = 'json', signal } = {}) {
         this.assertOpen();
         const cfg = this.settings.companion;
         const same = isSameOriginCompanion(cfg);
@@ -2165,6 +2175,9 @@ export class TTSBackend {
             init.body = typeof body === 'string' ? body : JSON.stringify(body);
         }
         const controller = new AbortController();
+        const cancel = () => controller.abort(Error('已取消加载'));
+        if (signal?.aborted) throw Error('已取消加载');
+        signal?.addEventListener?.('abort', cancel, { once: true });
         const timer = setTimeout(() => controller.abort(Error('请求伴侣后端超时')), timeoutMs);
         init.signal = controller.signal;
         try {
@@ -2173,7 +2186,10 @@ export class TTSBackend {
                 const raw = await res.text().catch(() => '');
                 let json = null;
                 try { json = JSON.parse(raw); } catch { /* non-json */ }
-                throw Error(json?.error || json?.msg || (res.status === 404 ? '伴侣后端未安装或版本过旧，请先安装/更新伴侣后端' : `伴侣后端错误（HTTP ${res.status}）`));
+                const fallback404 = this.companionState?.connected
+                    ? `当前伴侣后端（v${this.companionState.version || '旧版'}）暂不支持该接口，请到「设置 → 伴侣后端」一键更新，若刚更新过请重启一次酒馆`
+                    : '伴侣后端未安装或版本过旧，请先安装/更新伴侣后端';
+                throw Error(json?.error || json?.msg || (res.status === 404 ? fallback404 : `伴侣后端错误（HTTP ${res.status}）`));
             }
             if (responseType === 'blob') return await res.blob();
             const raw = await res.text();
@@ -2183,6 +2199,7 @@ export class TTSBackend {
             return json;
         } finally {
             clearTimeout(timer);
+            signal?.removeEventListener?.('abort', cancel);
         }
     }
     async companionUpdate({ action = 'update', prefer = 'auto' } = {}) {
@@ -3515,7 +3532,8 @@ export class TTSBackend {
         const s = this.goSource(sourceId);
         if (what === 'categories') return goCategories(goData(await this.musicFetch(goUrl(s.base, 'playlist/categories', { sources: s.platforms }))));
         if (what === 'category') return goGroups(s, goData(await this.musicFetch(goUrl(s.base, 'playlist/category', { source: platform, category_id: category, page: Math.max(1, Math.floor(page) || 1), limit: 30 })))?.playlists, 'playlist');
-        return goGroups(s, goData(await this.musicFetch(goUrl(s.base, 'playlist/recommend', { sources: s.platforms }))), 'playlist');
+        const recommended = goData(await this.musicFetch(goUrl(s.base, 'playlist/recommend', { sources: s.platforms })));
+        return goGroups(s, Array.isArray(recommended) ? recommended : recommended?.playlists, 'playlist');
     }
     /**
      * Resolve the original link before playing through /stream, which handles the platform's referer.
@@ -4984,6 +5002,67 @@ export class TTSBackend {
         return this.player.start(lines.map(l => ({ role: l.role, emotion: l.emotion || 'calm', text: l.text, translation: l.translation || '', ...(l.narration ? { narration: true } : {}) })), () => !this.closed);
     }
     /**
+     * Synthesizes a single audiobook segment into an audio Blob without interrupting chat dialogue playback.
+     * Supports: (1) Companion free Edge-TTS (`edgeVoice`), (2) configured role / narration TTS engine with AudioCache + Ledger,
+     * and (3) signaling browser speechSynthesis when narration uses system speech.
+     */
+    async synthesizeBookSpeech({ text, role = '', narration = false, emotion = 'calm', speed = 1, edgeVoice = '' } = {}) {
+        this.assertOpen();
+        const clean = String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 1200);
+        if (!clean) throw Error('没有可朗读的正文内容');
+        const rate = Math.max(0.5, Math.min(2, Number(speed) || 1));
+        if (edgeVoice) {
+            const blob = await this.companionRequest('/tts/v1/audio/speech', {
+                method: 'POST',
+                body: { input: clean, voice: String(edgeVoice).trim(), speed: rate },
+                timeoutMs: 28000,
+                responseType: 'blob',
+            });
+            return { blob, engine: 'edge', free: true, fromCache: false, useSystemSpeech: false };
+        }
+        const s = this.seen;
+        if (!role && narration && s.narration?.voice !== 'role') {
+            return {
+                blob: null,
+                engine: 'system',
+                free: true,
+                fromCache: false,
+                useSystemSpeech: true,
+                systemVoice: String(s.narration?.systemVoice || ''),
+                rate,
+            };
+        }
+        const targetName = String(role || NARRATOR).trim();
+        const route = findRoute(s.routes, targetName);
+        const hasVoice = Boolean(
+            route?.voice?.trim()
+            || (route?.engine === 'fish' && s.connections.fish?.params?.references?.length)
+            || (route?.engine === 'mini' && s.connections.mini?.params?.timbre_weights?.length),
+        );
+        if (!route || !hasVoice) {
+            throw Error(`「${targetName}」还没有绑定音色，请先去角色页选择音色，或切到免费 Edge-TTS / 系统朗读`);
+        }
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(Error('语音合成超时，请重试')), 45000);
+        try {
+            const line = { role: route.name, emotion: String(emotion || 'calm'), text: clean, translation: '' };
+            const made = await this.player.make(line, route, s, controller.signal, () => {}, () => !this.closed && !controller.signal.aborted);
+            if (!made?.blob) throw Error('语音合成已取消');
+            const usedEngine = made.effective?.engine || made.engine || route.engine;
+            const customUrl = String(s.connections.custom?.params?.url || '');
+            const localCustom = usedEngine === 'custom' && /^https?:\/\/(?:127\.|localhost|0\.0\.0\.0|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|\[::1\])/i.test(customUrl);
+            return {
+                blob: made.blob,
+                engine: usedEngine,
+                free: localCustom,
+                fromCache: Boolean(made.fromCache),
+                useSystemSpeech: false,
+            };
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+    /**
      * Album photos the phone drew, by where they were drawn (told apart by the name generateImage gives them):
      * {count, bytes, ids, sources: {draw|chat|peek|moments: {label, count, bytes, ids}}}. Imported photos are not here.
      */
@@ -5607,6 +5686,7 @@ export class TTSBackend {
             markThreadRead: id => this.chatMutate(id, () => this.chats.markRead(id)),
             chatShowVersion: (id, index) => this.chatShowVersion(id, index),
             speak: line => this.speak(clone(line)), retakeVoice: line => this.retakeVoice(clone(line)), voiceFormat: () => this.voiceFormat(),
+            synthesizeBookSpeech: input => this.synthesizeBookSpeech(clone(input || {})),
         };
         const settings = () => this.settings;
         return Object.freeze({ apiVersion: BACKEND_API_VERSION, defaultPrompt: DEFAULT_PROMPT, get defaultFormat() { return builtinVoiceFormat(DEFAULT_FORMAT,settings().general.shortTags); },
