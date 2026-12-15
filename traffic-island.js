@@ -6,7 +6,7 @@ import {createTraffic, KINDS, bytesText} from './core/traffic.js';
 
 const KEY = 'sttts.traffic', PLACE = 'sttts.trafficIsland.place';
 const speedText = n => `${bytesText(n)}/s`;
-const tight = n => `${bytesText(n).replace(' ', '')}/s`;
+const parts = n => { const [num, unit = 'B'] = bytesText(n).split(' '); return [num, `${unit}/s`]; };
 
 export function createTrafficIsland({doc = document, phoneOpen = () => false, enabled = () => true, off = () => {}} = {}) {
   const win = doc.defaultView;
@@ -23,7 +23,7 @@ export function createTrafficIsland({doc = document, phoneOpen = () => false, en
     el.className = 'sttts-traffic-island';
     el.setAttribute('role', 'region');
     el.setAttribute('aria-label', '流量');
-    el.innerHTML = `<button type="button" class="ti-pill" data-ti="toggle" aria-label="流量，点一下展开"><span class="ti-u"><i>↑</i><span data-ti-up></span></span><span class="ti-d"><i>↓</i><span data-ti-down></span></span></button>
+    el.innerHTML = `<button type="button" class="ti-pill" data-ti="toggle" aria-label="流量，点一下展开"><span class="ti-u"><i>↑</i><b data-ti-up-n></b><em data-ti-up-u></em></span><span class="ti-d"><i>↓</i><b data-ti-down-n></b><em data-ti-down-u></em></span></button>
       <div class="ti-card"><div class="ti-head"><b data-ti="toggle" aria-label="收起">流量 ⌃</b><span><button type="button" data-ti="reset">清零</button><button type="button" data-ti="close" aria-label="关掉流量浮层（到设置里再打开）">✕</button></span></div>
       <div class="ti-live" data-ti-live></div><div class="ti-rows" data-ti-rows></div><small data-ti-note></small></div>`;
     doc.body.append(el);
@@ -71,7 +71,7 @@ export function createTrafficIsland({doc = document, phoneOpen = () => false, en
     timer = 0;
     if (!el || el.hidden) return;
     const s = traffic.speed();
-    set('[data-ti-down]', tight(s.down)); set('[data-ti-up]', tight(s.up));
+    for (const [key, value] of [['down', s.down], ['up', s.up]]) { const [num, unit] = parts(value); set(`[data-ti-${key}-n]`, num); set(`[data-ti-${key}-u]`, unit); }
     el.classList.toggle('ti-idle', !s.down && !s.up);
     if (expanded) {
       const snap = traffic.snapshot(), line = (name, o, cls = '') => `<div class="${cls}"><span class="k">${name}</span><span class="v"><span class="ti-d">↓ ${bytesText(o.down)}</span><span class="ti-u">↑ ${bytesText(o.up)}</span></span></div>`;

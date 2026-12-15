@@ -2417,3 +2417,8 @@ summary:has(.fold-note):after{margin-left:8px;flex-shrink:0}
 .px-row .px-seg{grid-template-columns:repeat(2,minmax(0,1fr));width:62%;flex:none}.px-seg button{flex-direction:row;justify-content:center;padding:8px 2px}.px-seg button[disabled]{opacity:.45}
 
 .px-row.px-off{opacity:.45;filter:grayscale(1)}
+
+/* 角色页「引擎」标题右边的「不配音」开关 */
+.silent-tool{align-items:center;font-weight:700;letter-spacing:0}
+.silent-switch{display:inline-flex;align-items:center;gap:2px;cursor:pointer}
+.silent-switch .switch{scale:.8;transform-origin:right center;margin:0}

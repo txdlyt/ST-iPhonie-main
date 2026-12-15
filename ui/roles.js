@@ -306,13 +306,12 @@ export function rolesApp(ctx) {
         <div class="group pad">${field('角色名称', input('name', r.name, 'text', 'placeholder="与台词里的说话者一致"'))}
           ${field('别名', input('aliases', Array.isArray(r.aliases) ? r.aliases.join('、') : r.aliases || '', 'text', 'placeholder="正文里的其他叫法，用逗号隔开"'), '正文里有时写全名、有时只写名或姓，比如「夏尔」和「夏尔·凡多姆海恩」：把其他叫法填在这里，都用这个角色的音色，不会再多出一个角色。全名里带「·」的会自动认出来。')}
           ${field('分组', select('group', r.unowned ? '#none' : r.global ? '#global' : r.group || '', [['', '不分组'], ['#global', '全局（不属于任何卡，每张卡都能用）'], ['#none', '无归属（谁也不能认领）'], ...api.getState().roleGroups.map(g => [g.id, g.name])]))}</div>
-        ${groupTitle('引擎', help('每个角色按引擎记住音色、模型和自定义语速，切过去再切回来会恢复。'))}
+        ${groupTitle('引擎', help('每个角色按引擎记住音色、模型和自定义语速，切过去再切回来会恢复。') + `<span class="title-tools silent-tool"><label class="silent-switch"><span>不配音</span><input class="switch" aria-label="不配音" type="checkbox" data-field="silent"${r.silent === true ? ' checked' : ''}></label>${help('开着：这个角色只用来出图、聊天、剧场，读到 TA 的台词时直接跳过，不提醒选音色，也不自动挑音色。不用选音色就能保存。')}</span>`)}
         <div class="engine-tabs">${Object.entries(engines).map(([k, label]) => {
           const bound = k === r.engine ? r.voice : r.bindings?.[k]?.voice;
           return `<button class="engine-tab" data-action="route-engine" data-engine="${k}" aria-pressed="${r.engine === k}" title="${esc(label + '：' + (bound ? voiceLabel(bound) : '未选音色'))}">${label}<small>${esc(bound ? voiceLabel(bound) : '未选音色')}</small></button>`;
         }).join('')}</div>
         ${groupTitle('声音')}
-        <div class="group pad">${toggle('silent', '不配音', r.silent === true, '开着：这个角色只用来出图、聊天、剧场，读到 TA 的台词时直接跳过，不提醒选音色，也不自动挑音色。不用选音色就能保存。')}</div>
         <div class="group pad" data-engine="${r.engine}">
           <div class="voice-row"><span class="disc">${icon('wave')}</span><div>${voiced ? `<strong>${esc(voiceLabel(r.voice))}</strong><small class="mono">${esc(mimo === 'design' ? '音色设计' : r.voice)}</small>` : '<strong class="unset">还没有选择音色</strong><small>从列表或收藏夹选择，或在下面粘贴音色 ID</small>'}</div>${mimo === 'design' ? '' : btn('pick-voice', '从列表选', 'chip-button')}</div>
           ${mimo !== 'design' && (voiced || favorites().some(f => f.engine === r.engine)) ? `<div class="actions fav-actions">${favorites().some(f => f.engine === r.engine) ? btn('pick-favorite', icon('heart', true) + '从收藏夹选', 'chip-button') : ''}${voiced ? (isFavorite(r.engine, r.voice) ? '<small class="hint">这个音色已收藏</small>' : btn('pool-add', icon('heart') + '收藏这个音色', 'text-button')) : ''}</div>` : ''}
