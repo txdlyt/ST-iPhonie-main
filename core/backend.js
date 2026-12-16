@@ -1876,7 +1876,7 @@ export class TTSBackend {
     /** The text settings with a change applied: presets, active and source as given; url, model, temperature, maxTokens and name edit the preset in use. */
     textWith(patch) {
         const p = patch && typeof patch === 'object' ? patch : {};
-        const text = normalizeText({ ...this.settings.text, ...Object.fromEntries(['source', 'active', 'presets'].filter(key => key in p).map(key => [key, clone(p[key])])) });
+        const text = normalizeText({ ...this.settings.text, ...Object.fromEntries(['source', 'active', 'presets', 'byUse'].filter(key => key in p).map(key => [key, clone(p[key])])) });
         const active = text.presets.find(x => x.id === text.active);
         for (const key of ['name', 'url', 'model', 'temperature', 'maxTokens', 'thinking', 'stream', 'proxy', 'profile']) if (key in p) active[key] = p[key];
         return normalizeText(text);
@@ -1909,7 +1909,8 @@ export class TTSBackend {
         return preset ? { source: 'custom', ...preset } : base;
     }
     async generateText(context, { use = 'other', signal, storyTrace, connection = '', ...request }) {
-        const current = this.textFor(connection);
+        // 各功能可以单独指定接口（引擎 → 文字模型 → 各功能用哪个模型）：每个接口各用各的密钥和请求，不再全挤在一个接口上。调用时写明 connection 的优先。
+        const current = this.textFor(connection || normalizeText(this.settings.text).byUse?.[use] || '');
         const run = async () => {
     let result;
     if (storyTrace) {

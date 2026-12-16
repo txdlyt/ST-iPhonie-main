@@ -15,6 +15,7 @@ import {catalogDefaults, officialSpeechService, CUSTOM_TEMPLATES, voicesFromFold
 import {cleanAddress, fromCurl} from '../core/custom-detect.js';
 import {getArkModelCatalog, getRecentModels, mergeModelCandidates} from '../core/llm-catalog.js';
 import {isLikelyEmbeddingModel} from '../core/llm.js';
+import {TEXT_USES} from '../core/ledger.js';
 import {normalizeEmbed} from '../core/embed.js';
 import {countExtraParams, normalizeExtraParams, parseExtraParams} from '../core/extra-params.js';
 
@@ -1049,6 +1050,8 @@ export function enginesApp(ctx) {
           ${field('最长回复（tokens）', input('text-maxTokens', t.maxTokens, 'number', 'min="64" max="128000" step="1"'), '一次回复最多写多少（最多 128000），所有用到文字模型的地方都至少给这么多。配音、配图规划这些要重写整段正文的，正文很长时会自动给到更多，不会比这里少。会先思考的模型，思考也算在里面。')}
           ${mode !== 'profile' ? extraParamsFold('text', t.extraParams, false) : ''}
         </div>` : '')
+      + groupTitle('各功能用哪个模型', help('手机里每个功能默认都用上面正在用的那套，请求全挤在一个接口上，容易触发并发限制。这里可以让某个功能改用另一套接口（或酒馆主模型），每套接口各用各的密钥和额度。\n选项里只列出填好地址或连接配置的接口：先在上面「接口」里存好几套，再回来分配。\n「助手」App 有自己的模型设置，不在这里。'))
+      + `<div class="group pad">${Object.entries(TEXT_USES).filter(([k]) => k !== 'assistant').map(([k, l]) => field(l, select('use-' + k, all.byUse?.[k] || '', [['', '跟随上面的设置'], ['tavern', '酒馆主模型'], ...all.presets.filter(p => p.url || p.profile).map(p => [p.id, p.name])]))).join('')}</div>`
       + `<div class="savebar"><span class="save-state" data-save-state>${dirty ? '未保存' : '已保存'}</span>${btn('save-text', '保存', 'primary')}</div>`);
   }
 
@@ -1207,6 +1210,14 @@ export function enginesApp(ctx) {
       }
       if (!['name', 'url', 'model'].includes(key)) return;
       preset[key] = el.value.trim();
+      changed();
+      return;
+    }
+    if (engine === 'llm' && /^use-/.test(el.dataset.field)) {
+      const use = el.dataset.field.slice(4);
+      textDraft.byUse = {...(textDraft.byUse || {})};
+      if (el.value) textDraft.byUse[use] = el.value; else delete textDraft.byUse[use];
+      if (!Object.keys(textDraft.byUse).length) delete textDraft.byUse;
       changed();
       return;
     }

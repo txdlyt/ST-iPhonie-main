@@ -47,7 +47,12 @@ export function normalizeText(value) {
   const list = Array.isArray(value.presets) && value.presets.length ? value.presets : [{...value, id: 'default', name: '自定义接口'}];
   const presets = [];
   for (const [i, p] of list.slice(0, 30).entries()) { const preset = normalizePreset(p, i); if (presets.some(x => x.id === preset.id)) preset.id = crypto.randomUUID(); presets.push(preset); }
-  return {source: value.source === 'custom' ? 'custom' : 'tavern', active: presets.some(p => p.id === value.active) ? value.active : presets[0].id, presets};
+  // 按功能选接口 (fork): {功能名: 接口 id 或 'tavern'}; 指向已经不存在的接口的项丢掉（那一项就回到默认）。
+  const byUse = {};
+  for (const [use, id] of Object.entries(value.byUse && typeof value.byUse === 'object' ? value.byUse : {}).slice(0, 40)) {
+    if (/^[a-z][a-z0-9_-]{1,23}$/.test(use) && (id === 'tavern' || presets.some(p => p.id === id))) byUse[use] = id;
+  }
+  return {source: value.source === 'custom' ? 'custom' : 'tavern', active: presets.some(p => p.id === value.active) ? value.active : presets[0].id, presets, ...(Object.keys(byUse).length ? {byUse} : {})};
 }
 /** The connection in use: the source plus the active preset's address, model, temperature and length. */
 export function activeText(value) {
