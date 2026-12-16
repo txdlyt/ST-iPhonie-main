@@ -1050,8 +1050,8 @@ export function enginesApp(ctx) {
           ${field('最长回复（tokens）', input('text-maxTokens', t.maxTokens, 'number', 'min="64" max="128000" step="1"'), '一次回复最多写多少（最多 128000），所有用到文字模型的地方都至少给这么多。配音、配图规划这些要重写整段正文的，正文很长时会自动给到更多，不会比这里少。会先思考的模型，思考也算在里面。')}
           ${mode !== 'profile' ? extraParamsFold('text', t.extraParams, false) : ''}
         </div>` : '')
-      + groupTitle('各功能用哪个模型', help('手机里每个功能默认都用上面正在用的那套，请求全挤在一个接口上，容易触发并发限制。这里可以让某个功能改用另一套接口（或酒馆主模型），每套接口各用各的密钥和额度。\n选项里只列出填好地址或连接配置的接口：先在上面「接口」里存好几套，再回来分配。\n「助手」App 有自己的模型设置，不在这里。'))
-      + `<div class="group pad">${Object.entries(TEXT_USES).filter(([k]) => k !== 'assistant').map(([k, l]) => field(l, select('use-' + k, all.byUse?.[k] || '', [['', '跟随上面的设置'], ['tavern', '酒馆主模型'], ...all.presets.filter(p => p.url || p.profile).map(p => [p.id, p.name])]))).join('')}</div>`
+      + groupTitle('各功能用哪个模型', help('手机里每个功能默认都用上面正在用的那套，请求全挤在一个接口上，容易触发并发限制。这里可以让某个功能改用另一套接口（或酒馆主模型），每套接口各用各的密钥和额度。\n下面的「模型」框可以在同一套接口里给这个功能指定另一个模型（模型名照接口里的写，比如 gpt-4o-mini）；留空就用接口自己填的模型。选了酒馆主模型或酒馆连接配置时，模型由酒馆决定，这个框不起作用。\n选项里只列出填好地址或连接配置的接口：先在上面「接口」里存好几套，再回来分配。\n「助手」App 有自己的模型设置，不在这里。'))
+      + `<div class="group pad">${Object.entries(TEXT_USES).filter(([k]) => k !== 'assistant').map(([k, l]) => field(l, select('use-' + k, all.byUse?.[k] || '', [['', '跟随上面的设置'], ['tavern', '酒馆主模型'], ...all.presets.filter(p => p.url || p.profile).map(p => [p.id, p.name])]) + input('usemodel-' + k, all.modelByUse?.[k] || '', 'text', 'autocomplete="off" spellcheck="false" placeholder="模型：留空用这套接口填的模型"'))).join('')}</div>`
       + `<div class="savebar"><span class="save-state" data-save-state>${dirty ? '未保存' : '已保存'}</span>${btn('save-text', '保存', 'primary')}</div>`);
   }
 
@@ -1159,8 +1159,20 @@ export function enginesApp(ctx) {
   v.onSync = () => { if (!engine) render(); };
   if (api.keyStatus('nai')) loadSubscription(false);
 
+  /** 「各功能用哪个模型」：use-<功能> 选接口，usemodel-<功能> 填模型，都记进草稿（点保存才生效）。 */
+  function setUse(el) {
+    const f = el.dataset.field || '', model = f.startsWith('usemodel-'), map = model ? 'modelByUse' : 'byUse';
+    if (!model && !f.startsWith('use-')) return false;
+    const use = f.slice(model ? 9 : 4), value = model ? el.value.trim() : el.value;
+    textDraft[map] = {...(textDraft[map] || {})};
+    if (value) textDraft[map][use] = value; else delete textDraft[map][use];
+    if (!Object.keys(textDraft[map]).length) delete textDraft[map];
+    changed();
+    return true;
+  }
   v.on('input', '[data-field]', el => {
     const f = el.dataset.field || '';
+    if (engine === 'llm' && f.startsWith('usemodel-') && setUse(el)) return;
     if (engine === 'embed' && f.startsWith('embed-extra-')) {
       updateExtraParamField('embed', f.slice(12), el.value, embedPreset());
       return;
@@ -1213,14 +1225,7 @@ export function enginesApp(ctx) {
       changed();
       return;
     }
-    if (engine === 'llm' && /^use-/.test(el.dataset.field)) {
-      const use = el.dataset.field.slice(4);
-      textDraft.byUse = {...(textDraft.byUse || {})};
-      if (el.value) textDraft.byUse[use] = el.value; else delete textDraft.byUse[use];
-      if (!Object.keys(textDraft.byUse).length) delete textDraft.byUse;
-      changed();
-      return;
-    }
+    if (engine === 'llm' && setUse(el)) return;
     if (engine === 'llm') {
       const key = el.dataset.field.replace(/^text-/, ''), preset = textPreset();
       if (key === 'mode') {

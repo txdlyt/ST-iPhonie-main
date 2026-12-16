@@ -52,7 +52,13 @@ export function normalizeText(value) {
   for (const [use, id] of Object.entries(value.byUse && typeof value.byUse === 'object' ? value.byUse : {}).slice(0, 40)) {
     if (/^[a-z][a-z0-9_-]{1,23}$/.test(use) && (id === 'tavern' || presets.some(p => p.id === id))) byUse[use] = id;
   }
-  return {source: value.source === 'custom' ? 'custom' : 'tavern', active: presets.some(p => p.id === value.active) ? value.active : presets[0].id, presets, ...(Object.keys(byUse).length ? {byUse} : {})};
+  // 按功能指定模型 (fork): 同一个接口里不同功能用不同模型；留空 = 用接口自己填的模型。
+  const modelByUse = {};
+  for (const [use, model] of Object.entries(value.modelByUse && typeof value.modelByUse === 'object' ? value.modelByUse : {}).slice(0, 40)) {
+    const name = String(model ?? '').trim().slice(0, 200);
+    if (/^[a-z][a-z0-9_-]{1,23}$/.test(use) && name) modelByUse[use] = name;
+  }
+  return {source: value.source === 'custom' ? 'custom' : 'tavern', active: presets.some(p => p.id === value.active) ? value.active : presets[0].id, presets, ...(Object.keys(byUse).length ? {byUse} : {}), ...(Object.keys(modelByUse).length ? {modelByUse} : {})};
 }
 /** The connection in use: the source plus the active preset's address, model, temperature and length. */
 export function activeText(value) {
