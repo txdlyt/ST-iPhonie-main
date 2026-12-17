@@ -1,4 +1,5 @@
 import {storyDrawSource, storyRefCandidates} from './core/draw.js';
+import {findChatScroller, preserveChatScroll} from './host-scroll.js';
 import {replacePicture,storyPickerContext} from './ui/replace-picture.js';
 import {replyBody, replyRevision} from './core/reply-revision.js';
 import {storyScope, skippedRanges, mapStory, cleanBody, cleanSkip, NARRATION_BODY, NARRATION_SKIP} from './core/story-scope.js';
@@ -16,7 +17,7 @@ import {storyScope, skippedRanges, mapStory, cleanBody, cleanSkip, NARRATION_BOD
 // automatically. Older records ({url, seed, …}) read as a single version.
 import {storyReply} from './core/outgoing.js';
 import {OUTFIT_KEY, normalizeBook, outfitsBefore, currentOutfits, recordOutfits, forgetOutfit, withChanges} from './core/outfits.js';
-import {lookOf, naturalLooks, drawSeparate, readOutfits, readOutfitChanges, wantsOutfits, noneOk, usesBaibai, tavernPicture, sizeFor, parsePictures, pictureInputs, planRequest, planLength, tagTextRequest, tagTextAnswer, insertPlanned, withoutPictures, sameExact, suggestRequest, writeRequest, promptLength, readSuggestion, selectionRequest, selectionBlock, budgetNumbers, fillUpRequest, sameName, sentenceCount} from './core/draw.js';
+import {lookOf, naturalLooks, drawSeparate, readOutfits, readOutfitChanges, wantsOutfits, noneOk, usesBaibai, tavernPicture, sizeFor, parsePictures, pictureInputs, planRequest, planLength, tagTextRequest, tagTextAnswer, insertPlanned, withoutPictures, sameExact, suggestRequest, writeRequest, promptLength, readSuggestion, selectionRequest, selectionBlock, budgetNumbers, fillUpRequest, sameName, sentenceCount, PIC_MARK_RE, unmarkPictures} from './core/draw.js';
 import {tokenBudget, loadCounter, countField, tagCost, estimateTokens} from './core/tokens.js';
 import {editTags} from './host-ask.js';
 import {downloadAction} from './download.js';
@@ -777,7 +778,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const w = Number(pic?.width), h = Number(pic?.height);
     return w > 0 && h > 0 ? ` style="--sttts-ar:${w}/${h}"${eager ? '' : ' loading="lazy"'}` : '';
   }
-  function fill(el, id, message, tag, {eager = false} = {}) {
+  function fill(el, id, message, tag, {eager = false, pinScroll = false} = {}) {
     const record = stored(message, tag.hash), pic = shown(message, tag.hash), key = jobKey(id, tag), job = jobs.get(key);
     const s = settings(), folded = folds.get(id + ':' + tag.hash) ?? s.draw.fold;
     // (fork) A picture kept only in the album is read from it once; until then (or when the photo is gone) the card says so.
@@ -794,65 +795,453 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const refNote = plan.pending ? '正在读取角色参考图' : quote?.referenceAnlas ? `${plan.name} · 参考图额外 +${quote.referenceAnlas} Anlas` : '';
     const signature = JSON.stringify([refNote, paidSource, state, pic?.url, ready, pic?.count, pic?.width, pic?.height, folded, waiting, job?.message, reason]);
     if (el.dataset.stttsRendered === signature) return;
-    el.dataset.stttsRendered = signature;
-    el.dataset.state = state;
-    el.toggleAttribute('data-folded', state === 'done' && folded);
-    const open = state === 'done' && !folded, shownImg = open ? el.querySelector('.sttts-pic-card[data-collapsed="false"] .sttts-pic-zoom img') : null;
-    if (open && shownImg && el.stttsOpen === pic.url + '|' + pic.count) {
-      // Same picture, still open: nothing to draw again.
-      return;
-    }
-    el.stttsOpen = '';
-    if (state === 'done' && folded) {
-      // The 砂糖生图 card, folded: only its bar, with one button that says what it is (the plugin's own words).
-      el.innerHTML = `<span class="sttts-pic-card" data-collapsed="true"><span class="sttts-pic-ctl"><button type="button" class="sttts-pic-btn" data-sttts-pic-action="tap" aria-label="展开图片，双击放大查看"><span class="sttts-pic-fold-mark" aria-hidden="true">▸</span>图片已收起${pic.count > 1 ? ` · ${pic.count} 个版本` : ''} · 点一下展开</button></span></span>`;
-    } else if (state === 'done') {
-      el.innerHTML = `<span class="sttts-pic-card" data-collapsed="false"><span class="sttts-pic-body"><button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下收起，双击放大查看${pic.count > 1 ? `（${pic.count} 个版本）` : ''}、参数和操作"><img src="${esc(srcOf(pic.url))}" alt="${esc(tag.prompt)}"${imgShape(pic, eager)} decoding="async"></button></span></span>`;
-      // Folding and opening again brings back the same <img> (already decoded) instead of a new one.
-      const fresh = el.querySelector('.sttts-pic-zoom img'), kept = el.stttsImg;
-      if (kept && kept.getAttribute('src') === srcOf(pic.url) && kept.complete && kept.naturalWidth) fresh.replaceWith(kept); else el.stttsImg = fresh;
-      el.stttsOpen = pic.url + '|' + pic.count;
-    } else if (state === 'loading') {
-      el.innerHTML = frame(`<span class="sttts-pic-wait">正在从相册读取图片…</span>`);
-    } else if (state === 'missing') {
-      el.innerHTML = frame(`<span class="sttts-pic-wait">这张图只存在小手机的相册里（没存到酒馆），这台设备的相册里已经没有它了<br><button type="button" data-sttts-pic-action="draw">重新生成</button></span>`);
-    } else if (state === 'preparing') {
-      // (fork) The tap is taken at once: what comes before the picture is asked for (角色参考图, the subscription, a confirm) can take a while.
-      el.innerHTML = frame(`<span class="sttts-pic-wait">正在准备…</span>`);
-    } else if (state === 'removed') {
-      el.innerHTML = `<span class="sttts-pic-removed">图片已删除<button type="button" data-sttts-pic-action="draw">重新生成</button></span>`;
-    } else if (state === 'generating') {
-      // Redrawing keeps the current picture on screen with a small note over it.
-      el.innerHTML = pic
-        ? frame(`<button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下收起，双击放大查看"><img src="${esc(srcOf(pic.url))}" alt="${esc(tag.prompt)}"${imgShape(pic, eager)} decoding="async"></button><span class="sttts-pic-note">${esc(waiting)}<button type="button" data-sttts-pic-action="cancel">取消</button></span>`)
-        : frame(`<span class="sttts-pic-wait">${esc(waiting)}<br><button type="button" data-sttts-pic-action="cancel">取消</button></span>`);
-    } else if (state === 'error') {
-      const again = backend.pixaiRecoverable?.(key) && settings().draw.engine === 'pixai';
-      el.innerHTML = frame(`<span class="sttts-pic-wait">${esc(job.message)}${again ? '<br>反代那边可能已经画好了，可以直接取回（不重画、不再扣积分）' : ''}<br><button type="button" data-sttts-pic-action="draw">${again ? '重新获取' : '重试'}</button></span>`);
-    } else {
-      const again = backend.pixaiRecoverable?.(key) && s.draw.engine === 'pixai';
-      el.innerHTML = frame(again ? `<span class="sttts-pic-wait">这张图刚才没有收到，PixAI 反代那边可能已经画好了<br><button type="button" data-sttts-pic-action="draw">重新获取</button></span>` : `<span class="sttts-pic-wait">${esc([reason, refNote].filter(Boolean).join(' · '))}<br><button type="button" data-sttts-pic-action="draw">${paidSource ? '同意可能扣点并生成' : '点击生成'}</button></span>`);
-      if (paidSource) paidButtons.set(el.querySelector('button'), {source: paidSource, plan});
-    }
+    const apply = () => {
+      el.querySelector?.(':focus')?.blur?.();
+      el.dataset.stttsRendered = signature;
+      el.dataset.state = state;
+      el.toggleAttribute('data-folded', state === 'done' && folded);
+      const open = state === 'done' && !folded, shownImg = open ? el.querySelector('.sttts-pic-card[data-collapsed="false"] .sttts-pic-zoom img') : null;
+      if (open && shownImg && el.stttsOpen === pic.url + '|' + pic.count) {
+        // Same picture, still open: nothing to draw again.
+        return;
+      }
+      el.stttsOpen = '';
+      if (state === 'done' && folded) {
+        // The 砂糖生图 card, folded: only its bar, with one button that says what it is (the plugin's own words).
+        el.innerHTML = `<span class="sttts-pic-card" data-collapsed="true"><span class="sttts-pic-ctl"><button type="button" class="sttts-pic-btn" data-sttts-pic-action="tap" aria-label="展开图片，双击放大查看"><span class="sttts-pic-fold-mark" aria-hidden="true">▸</span>图片已收起${pic.count > 1 ? ` · ${pic.count} 个版本` : ''} · 点一下展开</button></span></span>`;
+      } else if (state === 'done') {
+        el.innerHTML = `<span class="sttts-pic-card" data-collapsed="false"><span class="sttts-pic-body"><button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下收起，双击放大查看${pic.count > 1 ? `（${pic.count} 个版本）` : ''}、参数和操作"><img src="${esc(srcOf(pic.url))}" alt="${esc(tag.prompt)}"${imgShape(pic, eager)} decoding="async"></button></span></span>`;
+        // Folding and opening again brings back the same <img> (already decoded) instead of a new one.
+        const fresh = el.querySelector('.sttts-pic-zoom img'), kept = el.stttsImg;
+        if (kept && kept.getAttribute('src') === srcOf(pic.url) && kept.complete && kept.naturalWidth) fresh.replaceWith(kept); else el.stttsImg = fresh;
+        el.stttsOpen = pic.url + '|' + pic.count;
+      } else if (state === 'loading') {
+        el.innerHTML = frame(`<span class="sttts-pic-wait">正在从相册读取图片…</span>`);
+      } else if (state === 'missing') {
+        el.innerHTML = frame(`<span class="sttts-pic-wait">这张图只存在小手机的相册里（没存到酒馆），这台设备的相册里已经没有它了<br><button type="button" data-sttts-pic-action="draw">重新生成</button></span>`);
+      } else if (state === 'preparing') {
+        // (fork) The tap is taken at once: what comes before the picture is asked for (角色参考图, the subscription, a confirm) can take a while.
+        el.innerHTML = frame(`<span class="sttts-pic-wait">正在准备…</span>`);
+      } else if (state === 'removed') {
+        el.innerHTML = `<span class="sttts-pic-removed">图片已删除<button type="button" data-sttts-pic-action="draw">重新生成</button></span>`;
+      } else if (state === 'generating') {
+        // Redrawing keeps the current picture on screen with a small note over it.
+        el.innerHTML = pic
+          ? frame(`<button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下收起，双击放大查看"><img src="${esc(srcOf(pic.url))}" alt="${esc(tag.prompt)}"${imgShape(pic, eager)} decoding="async"></button><span class="sttts-pic-note">${esc(waiting)}<button type="button" data-sttts-pic-action="cancel">取消</button></span>`)
+          : frame(`<span class="sttts-pic-wait">${esc(waiting)}<br><button type="button" data-sttts-pic-action="cancel">取消</button></span>`);
+      } else if (state === 'error') {
+        const again = backend.pixaiRecoverable?.(key) && settings().draw.engine === 'pixai';
+        el.innerHTML = frame(`<span class="sttts-pic-wait">${esc(job.message)}${again ? '<br>反代那边可能已经画好了，可以直接取回（不重画、不再扣积分）' : ''}<br><button type="button" data-sttts-pic-action="draw">${again ? '重新获取' : '重试'}</button></span>`);
+      } else {
+        const again = backend.pixaiRecoverable?.(key) && s.draw.engine === 'pixai';
+        el.innerHTML = frame(again ? `<span class="sttts-pic-wait">这张图刚才没有收到，PixAI 反代那边可能已经画好了<br><button type="button" data-sttts-pic-action="draw">重新获取</button></span>` : `<span class="sttts-pic-wait">${esc([reason, refNote].filter(Boolean).join(' · '))}<br><button type="button" data-sttts-pic-action="draw">${paidSource ? '同意可能扣点并生成' : '点击生成'}</button></span>`);
+        if (paidSource) paidButtons.set(el.querySelector('button'), {source: paidSource, plan});
+      }
+    };
+    if (!pinScroll) { apply(); return; }
+    const scroller = findChatScroller(el.ownerDocument || globalThis.document, el);
+    const guard = preserveChatScroll(scroller, apply, {target: el});
+    if (state === 'done' && !folded) guard.watchImages(el);
   }
 
-  /** Fills every picture placeholder in the rendered chat. The tavern's sanitizer renames classes in messages
-   *  (sttts-pic becomes custom-sttts-pic), so placeholders are found by their data attributes. */
-  let lastCurrent = null;
-  function decorate(currentMessage, only = null) {
-    lastCurrent = currentMessage;
-    const elements = only ? [...only].map(id => document.querySelector(`#chat .mes[mesid="${id}"]`)).filter(Boolean) : document.querySelectorAll('#chat .mes[mesid]');
-    for (const element of elements) {
-      const placeholders = element.querySelectorAll('[data-sttts-pic]');
-      if (!placeholders.length) continue;
-      const id = Number(element.getAttribute('mesid')), message = context().chat[id];
-      if (!message || !currentMessage(id)) continue;
-      const tags = messagePics(message);
-      for (const el of placeholders) {
-        if (el.dataset.stttsToken !== marker) continue;
-        const tag = tags.find(t => t.hash === el.dataset.stttsHash);
-        if (tag) fill(el, id, message, tag);
+  function makePicSpan(doc, tag) {
+    const span = doc.createElement('span');
+    span.className = 'sttts-pic';
+    span.dataset.stttsPic = String(tag.index);
+    span.dataset.stttsHash = tag.hash;
+    span.dataset.stttsToken = marker;
+    return span;
+  }
+
+  /**
+   * Non-destructively cleans up raw <i-img> tags, unexpanded PUA marks, or DOMPurify-stripped
+   * tagless picture blocks that leaked into .mes_text when a third-party optimizer/beautifier
+   * or legacy ST (<1.19) rendered raw text without our formatter hooks.
+   * Never touches <iframe> or calls updateMessageBlock.
+   */
+  function scrubLeakedPictureDom(mesText, tags, {externalOnly = false, passive = false, rawMessage = ''} = {}) {
+    if (!mesText || !tags.length) return false;
+    const doc = mesText.ownerDocument || globalThis.document;
+    let scrubbed = false;
+    const inlineMounted = () => new Set(
+      [...mesText.querySelectorAll('[data-sttts-pic]')].filter(n => n.dataset?.stttsToken === marker).map(n => n.dataset.stttsHash)
+    );
+    const matchTag = (candidateText, used, fallbackIndex) => {
+      const parsed = parsePictures(candidateText)[0];
+      if (parsed) {
+        const exact = tags.find(t => t.hash === parsed.hash && !used.has(t.hash))
+          || tags.find(t => t.prompt === parsed.prompt && !used.has(t.hash));
+        if (exact) return exact;
       }
+      return tags[fallbackIndex] || tags.find(t => !used.has(t.hash)) || null;
+    };
+
+    // Pass A: browser-parsed raw <i-img> elements inside .mes_text.
+    const rawEls = [...mesText.querySelectorAll('i-img')].filter(el => !el.closest('pre,code,textarea,.TH-render,[data-sttts-pic]'));
+    if (rawEls.length) {
+      const used = inlineMounted();
+      rawEls.forEach((rawEl, idx) => {
+        const tag = matchTag(`<i-img>${rawEl.textContent || ''}</i-img>`, used, idx);
+        if (!externalOnly && !passive && tag && !used.has(tag.hash)) {
+          used.add(tag.hash);
+          rawEl.replaceWith(makePicSpan(doc, tag));
+        } else {
+          rawEl.remove();
+        }
+        scrubbed = true;
+      });
+    }
+
+    // Pass B: text nodes with stray PUA marks or HTML-escaped <i-img>/<img> blocks.
+    const skipTag = el => !el || !!el.closest?.('script,style,pre,code,textarea,.TH-render,[data-sttts-pic]');
+    const textNodes = [];
+    if (typeof doc.createTreeWalker === 'function') {
+      const walker = doc.createTreeWalker(mesText, 4);
+      let node;
+      while ((node = walker.nextNode())) {
+        const val = node.nodeValue || '';
+        if (!val) continue;
+        if (val.includes('\uE010') || val.includes('\uE011') || /<(?:i-img|img)\b/i.test(val)) {
+          if (!skipTag(node.parentElement)) textNodes.push(node);
+        }
+      }
+    }
+    if (textNodes.length) {
+      const used = inlineMounted();
+      const byIndex = new Map(tags.map(t => [t.index, t]));
+      for (const tn of textNodes) {
+        if (!tn.isConnected) continue;
+        const val = tn.nodeValue || '';
+        if (val.includes('\uE010') || val.includes('\uE011')) {
+          if (externalOnly || passive) {
+            const cleaned = unmarkPictures(val);
+            if (cleaned !== val) { tn.nodeValue = cleaned; scrubbed = true; }
+          } else {
+            const frag = doc.createDocumentFragment();
+            let at = 0;
+            PIC_MARK_RE.lastIndex = 0;
+            let m;
+            while ((m = PIC_MARK_RE.exec(val))) {
+              if (m.index > at) frag.append(doc.createTextNode(unmarkPictures(val.slice(at, m.index))));
+              const tag = byIndex.get(m[1].charCodeAt(0) - 0xE900);
+              if (tag && !used.has(tag.hash)) {
+                used.add(tag.hash);
+                frag.append(makePicSpan(doc, tag));
+              }
+              at = m.index + m[0].length;
+            }
+            if (at < val.length) frag.append(doc.createTextNode(unmarkPictures(val.slice(at))));
+            tn.replaceWith(frag);
+            scrubbed = true;
+          }
+          continue;
+        }
+        const leaked = parsePictures(val);
+        if (!leaked.length) continue;
+        if (externalOnly || passive) {
+          let next = '', at = 0;
+          for (const item of leaked) { next += val.slice(at, item.start); at = item.end; }
+          next += val.slice(at);
+          tn.nodeValue = next;
+          scrubbed = true;
+        } else {
+          const frag = doc.createDocumentFragment();
+          let at = 0;
+          for (const item of leaked) {
+            if (item.start > at) frag.append(doc.createTextNode(val.slice(at, item.start)));
+            const tag = matchTag(val.slice(item.start, item.end), used, item.index);
+            if (tag && !used.has(tag.hash)) {
+              used.add(tag.hash);
+              frag.append(makePicSpan(doc, tag));
+            }
+            at = item.end;
+          }
+          if (at < val.length) frag.append(doc.createTextNode(val.slice(at)));
+          tn.replaceWith(frag);
+          scrubbed = true;
+        }
+      }
+    }
+
+    // Pass C: multi-line leaked <i-img>…</i-img> split by <br> inside a leaf <p>/<div>/<span>.
+    const leafCandidates = [...mesText.querySelectorAll('p,div,span')].filter(el => {
+      if (skipTag(el) || el.querySelector('iframe,pre,code,textarea,button,input,video,audio,canvas,.TH-render,[data-sttts-pic]')) return false;
+      const t = el.textContent || '';
+      return /<(?:i-img|img)\b/i.test(t) && !/\bsrc\s*=/i.test(t);
+    });
+    if (leafCandidates.length) {
+      const used = inlineMounted();
+      for (const el of leafCandidates) {
+        if (!el.isConnected) continue;
+        // Skip ancestor wrappers if a tighter child block already matched.
+        if (leafCandidates.some(other => other !== el && other.isConnected && el.contains(other))) continue;
+        const normalized = el.innerHTML.replace(/<br\s*\/?>/gi, '\n');
+        const leaked = parsePictures(normalized);
+        if (!leaked.length) continue;
+        let remainder = '', at = 0;
+        const matched = [];
+        for (const item of leaked) {
+          remainder += normalized.slice(at, item.start);
+          const tag = matchTag(normalized.slice(item.start, item.end), used, item.index);
+          if (tag) matched.push(tag);
+          at = item.end;
+        }
+        remainder += normalized.slice(at);
+        const plainLeft = remainder.replace(/<[^>]+>/g, '').trim();
+        if (!plainLeft) {
+          if (!externalOnly && !passive && matched.length) {
+            const frag = doc.createDocumentFragment();
+            for (const tag of matched) {
+              if (!used.has(tag.hash)) { used.add(tag.hash); frag.append(makePicSpan(doc, tag)); }
+            }
+            if (frag.childNodes.length) el.replaceWith(frag); else el.remove();
+          } else {
+            el.remove();
+          }
+        } else {
+          el.innerHTML = remainder.replace(/\n/g, '<br>');
+          if (!externalOnly && !passive && matched.length) {
+            for (const tag of matched) {
+              if (!used.has(tag.hash)) { used.add(tag.hash); el.after(makePicSpan(doc, tag)); }
+            }
+          }
+        }
+        scrubbed = true;
+      }
+    }
+
+    // Pass D: DOMPurify-stripped tagless picture blocks (ST strips unknown <i-img> tags while keeping their inner
+    // text lines such as "画幅：竖 / 场景：... / 角色：..." inside <p>/<div> or across consecutive sibling <p>s).
+    const usedD = inlineMounted();
+    const normPicText = s => String(s || '')
+      .replace(/\r\n?/g, '\n')
+      .replace(/[\u200B-\u200D\uFEFF\uE000-\uF8FF]/g, '')
+      .replace(/[*_`~]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const stripHtmlText = html => String(html || '')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;/gi, "'");
+    const taglessTargets = tags
+      .filter(t => externalOnly || passive || !usedD.has(t.hash))
+      .map(tag => {
+        let body = typeof tag.body === 'string' ? tag.body : '';
+        if (!body && rawMessage && Number.isInteger(tag.start) && Number.isInteger(tag.end) && tag.end > tag.start) {
+          const seg = String(rawMessage).slice(tag.start, tag.end);
+          const inner = seg.replace(/^(?:<|&lt;)(?:i-img|img)\b[^<>]*(?:>|&gt;)/i, '').replace(/(?:<|&lt;)\/(?:i-img|img)\s*(?:>|&gt;)$/i, '').trim();
+          if (inner && inner !== seg.trim()) body = inner;
+        }
+        const norm = normPicText(body);
+        const structured = Boolean(tag.spec) || /(?:画幅|尺寸|场景|基础|描述|角色|人物)\s*[:：]/.test(body);
+        return norm.length >= (structured ? 10 : 24) ? {tag, norm} : null;
+      })
+      .filter(Boolean);
+
+    if (taglessTargets.length) {
+      const hasForbidden = el => !!el.querySelector?.('iframe,pre,code,textarea,button,input,video,audio,canvas,script,style,.TH-render,[data-sttts-pic]');
+      const isSimpleBlock = el => !skipTag(el) && !hasForbidden(el);
+      const blockNorm = el => normPicText(stripHtmlText(el.innerHTML));
+      const replaceOrDrop = (nodes, tag) => {
+        const first = nodes[0];
+        if (!externalOnly && !passive && !usedD.has(tag.hash)) {
+          usedD.add(tag.hash);
+          first.replaceWith(makePicSpan(doc, tag));
+        } else {
+          first.remove();
+        }
+        for (let i = 1; i < nodes.length; i++) nodes[i].remove();
+      };
+      for (const target of taglessTargets) {
+        const blocks = [...mesText.querySelectorAll('p,div,span,blockquote')].filter(isSimpleBlock);
+        let matched = false;
+        // D1: exact leaf block match (innermost matching block first).
+        const exactHits = blocks.filter(el => blockNorm(el) === target.norm);
+        for (const el of exactHits) {
+          if (!el.isConnected) continue;
+          if (exactHits.some(other => other !== el && other.isConnected && el.contains(other))) continue;
+          replaceOrDrop([el], target.tag);
+          scrubbed = true;
+          matched = true;
+          break;
+        }
+        if (matched) continue;
+
+        // D2: consecutive sibling blocks (e.g. blank lines inside <i-img> split by Showdown into multiple <p>s).
+        for (const el of blocks) {
+          if (!el.isConnected) continue;
+          const t0 = blockNorm(el);
+          if (!t0 || !target.norm.startsWith(t0)) continue;
+          const run = [el];
+          let joined = t0, cur = el.nextElementSibling, steps = 0;
+          while (cur && steps < 12 && joined.length < target.norm.length) {
+            steps++;
+            if (!isSimpleBlock(cur)) break;
+            const part = blockNorm(cur);
+            run.push(cur);
+            if (part) joined = joined + ' ' + part;
+            if (joined === target.norm) {
+              replaceOrDrop(run, target.tag);
+              scrubbed = true;
+              matched = true;
+              break;
+            }
+            if (!target.norm.startsWith(joined)) break;
+            cur = cur.nextElementSibling;
+          }
+          if (matched) break;
+        }
+        if (matched) continue;
+
+        // D3: prose + leaked tagless lines mixed inside the same <p>/<div> separated by <br>.
+        const mixedHits = blocks.filter(el =>
+          el.isConnected && !el.querySelector('p,div,blockquote,table,ul,ol') && blockNorm(el).includes(target.norm)
+        );
+        for (const el of mixedHits) {
+          if (!el.isConnected) continue;
+          if (mixedHits.some(other => other !== el && other.isConnected && el.contains(other))) continue;
+          const lines = el.innerHTML.split(/<br\s*\/?>|\r?\n/i);
+          let foundRange = null;
+          for (let i = 0; i < lines.length && !foundRange; i++) {
+            const firstNorm = normPicText(stripHtmlText(lines[i]));
+            if (!firstNorm || !target.norm.startsWith(firstNorm)) continue;
+            let acc = firstNorm;
+            if (acc === target.norm) { foundRange = [i, i]; break; }
+            for (let j = i + 1; j < lines.length; j++) {
+              const part = normPicText(stripHtmlText(lines[j]));
+              if (part) acc = acc + ' ' + part;
+              if (acc === target.norm) { foundRange = [i, j]; break; }
+              if (!target.norm.startsWith(acc)) break;
+            }
+          }
+          if (!foundRange) continue;
+          const [from, to] = foundRange;
+          const kept = [...lines.slice(0, from), ...lines.slice(to + 1)];
+          const keptPlain = normPicText(stripHtmlText(kept.join('\n')));
+          if (!keptPlain) {
+            replaceOrDrop([el], target.tag);
+          } else {
+            el.innerHTML = kept.join('<br>').replace(/^(?:<br>\s*)+|(?:<br>\s*)+$/gi, '');
+            if (!externalOnly && !passive && !usedD.has(target.tag.hash)) {
+              usedD.add(target.tag.hash);
+              if (from === 0) el.before(makePicSpan(doc, target.tag));
+              else el.after(makePicSpan(doc, target.tag));
+            }
+          }
+          scrubbed = true;
+          break;
+        }
+      }
+    }
+    return scrubbed;
+  }
+
+  /** Renders pictures that belong outside .mes_text (compatGallery mode or framed/iframe floors) cleanly below .mes_text. */
+  function syncExternalGallery(element, id, message, tags, {passive = false, forceAll = false, allowMissing = false} = {}) {
+    const existing = [...element.querySelectorAll('[data-sttts-owned="pic-gallery"]')].find(n => n.closest('.mes[mesid]') === element) || null;
+    const mesText = element.querySelector('.mes_text');
+    const inlineRoot = mesText || element;
+    const inlineHashes = new Set(
+      [...inlineRoot.querySelectorAll('[data-sttts-pic]')]
+        .filter(n => !n.closest?.('[data-sttts-owned="pic-gallery"]') && n.dataset?.stttsToken === marker)
+        .map(n => n.dataset.stttsHash)
+    );
+    const wanted = !tags.length ? [] : forceAll ? tags : allowMissing ? tags.filter(t => !inlineHashes.has(t.hash)) : [];
+    if (!wanted.length) {
+      existing?.remove();
+      return false;
+    }
+    const doc = element.ownerDocument || globalThis.document;
+    if (passive) {
+      const plainUrls = forceAll ? new Set() : new Set(
+        [...inlineRoot.querySelectorAll('img[data-sttts-plain]')]
+          .filter(n => !n.closest?.('[data-sttts-owned="pic-gallery"]'))
+          .map(n => n.getAttribute('src') || '')
+      );
+      const done = wanted.map(tag => ({tag, pic: shown(message, tag.hash)})).filter(x => x.pic?.url && !plainUrls.has(x.pic.url));
+      if (!done.length) { existing?.remove(); return false; }
+      const gallery = existing || doc.createElement('div');
+      gallery.className = 'sttts-pic-gallery';
+      gallery.dataset.stttsOwned = 'pic-gallery';
+      gallery.dataset.stttsToken = marker;
+      const sig = 'passive|' + done.map(x => `${x.tag.hash}:${x.pic.url}`).join(',');
+      if (gallery.dataset.stttsGallery !== sig) {
+        gallery.dataset.stttsGallery = sig;
+        gallery.innerHTML = done.map(({tag, pic}) => `<img data-sttts-plain src="${esc(pic.url)}" alt="${esc(tag.prompt)}" loading="lazy">`).join('');
+      }
+      if (!gallery.isConnected) { if (mesText?.parentElement) mesText.after(gallery); else element.append(gallery); }
+      return true;
+    }
+    const gallery = existing || doc.createElement('div');
+    gallery.className = 'sttts-pic-gallery';
+    gallery.dataset.stttsOwned = 'pic-gallery';
+    gallery.dataset.stttsToken = marker;
+    const sig = wanted.map(t => t.hash).join(',') + '|' + marker;
+    if (gallery.dataset.stttsGallery !== sig) {
+      const byHash = new Map([...gallery.querySelectorAll(':scope > [data-sttts-pic]')].filter(n => n.dataset?.stttsToken === marker).map(n => [n.dataset.stttsHash, n]));
+      const nextNodes = wanted.map(tag => byHash.get(tag.hash) || makePicSpan(doc, tag));
+      gallery.replaceChildren(...nextNodes);
+      gallery.dataset.stttsGallery = sig;
+    }
+    if (!gallery.isConnected) {
+      if (mesText?.parentElement) mesText.after(gallery);
+      else element.append(gallery);
+    }
+    for (const el of gallery.querySelectorAll('[data-sttts-pic]')) {
+      if (el.dataset.stttsToken !== marker) continue;
+      const tag = wanted.find(t => t.hash === el.dataset.stttsHash);
+      if (tag) fill(el, id, message, tag, {pinScroll: true});
+    }
+    return true;
+  }
+
+  let lastCurrent = null;
+  function decorate(currentMessage, only = null, {allowExternal = null, isEditing = null, isLive = null} = {}) {
+    lastCurrent = currentMessage;
+    const elements = only
+      ? [...only].map(id => document.querySelector(`#chat .mes[mesid="${id}"]`)).filter(Boolean)
+      : document.querySelectorAll('#chat .mes[mesid]');
+    const compatGallery = settings().draw?.compatGallery === true;
+    const passive = settings().general?.hideStoryWaves === true;
+    for (const element of elements) {
+      const id = Number(element.getAttribute('mesid')), message = context().chat[id];
+      const mesText = element.querySelector('.mes_text');
+      const hasGallery = !!element.querySelector('[data-sttts-owned="pic-gallery"]');
+      if (!message || !currentMessage(id)) {
+        if (hasGallery) element.querySelectorAll('[data-sttts-owned="pic-gallery"]').forEach(n => n.remove());
+        continue;
+      }
+      const tags = messagePics(message);
+      if (!tags.length) {
+        if (hasGallery) element.querySelectorAll('[data-sttts-owned="pic-gallery"]').forEach(n => n.remove());
+        continue;
+      }
+      const allowExt = compatGallery || Boolean(allowExternal?.(id, element));
+      const canScrub = !isEditing?.(element) && !isLive?.(id, element);
+      const scrubbed = canScrub && mesText ? scrubLeakedPictureDom(mesText, tags, {externalOnly: allowExt, passive, rawMessage: message.mes}) : false;
+      const inlineRoot = mesText || element;
+      const inlinePlaceholders = [...inlineRoot.querySelectorAll('[data-sttts-pic]')].filter(el => !el.closest?.('[data-sttts-owned="pic-gallery"]'));
+      if (!compatGallery && !passive) {
+        for (const el of inlinePlaceholders) {
+          if (el.dataset.stttsToken !== marker) continue;
+          const tag = tags.find(t => t.hash === el.dataset.stttsHash);
+          if (tag) fill(el, id, message, tag, {pinScroll: true});
+        }
+      }
+      // Avoid creating a duplicate external gallery while an inline stale placeholder is awaiting verified adoption,
+      // or while the reply is streaming / open in the editor. Otherwise any picture omitted by a third-party
+      // preset/script falls back cleanly to the floor's external gallery without touching .mes_text.
+      const awaitingAdopt = !compatGallery && inlinePlaceholders.some(el => el.dataset.stttsToken !== marker);
+      syncExternalGallery(element, id, message, tags, {
+        passive,
+        forceAll: compatGallery,
+        allowMissing: !awaitingAdopt && canScrub && (allowExt || scrubbed || Boolean(mesText)),
+      });
     }
   }
 

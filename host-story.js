@@ -15,11 +15,11 @@ import {
   verifySameChatOwnership,
 } from './core/story/core/chat-ready.js';
 import { captureChronicle, storyTimeContext } from './core/story/memory/story-state.js';
-import { getSummaryStatus, resolveSummaryGraph, summarySourceFloors } from './core/story/memory/summary-provenance.js';
+import { getSummaryStatus, registerSummaryChat, resolveSummaryGraph, summarySourceFloors } from './core/story/memory/summary-provenance.js';
 import { createSendTrim } from './core/story/features/send-trim.js';
 import { factsRecallHints } from './core/story/facts/recall.js';
 import { summarizeFactsChanges } from './core/story/facts/diff.js';
-import { deriveSceneFrame, resolveFloorStoryTime } from './core/story/facts/scene-frame.js';
+import { deriveSceneFrame, resolveFloorStoryTime, resolveFloorStoryTimeDetail } from './core/story/facts/scene-frame.js';
 import { recallDisplayDetails } from './core/story/vector/recall-plan.js';
 import { createSummarySourceService } from './core/story/features/summary-source-service.js';
 import { createSharedInlineGenerationConfig, createSharedVectorConfig, isStateConfigNewerThanActive, markActiveConfigApplied, mergeSharedInlineGenerationConfig, mergeSharedVectorConfig, readActiveConfig, sharedConfigVersion, shouldBootstrapSharedConfig, shouldSyncActiveConfig } from './core/story/core/config-sync.js';
@@ -5217,12 +5217,23 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       if (isRawStoredStateForeign(state, getCtx(), rawMeta, getChat())) return [];
       return Array.isArray(state?.facts?.cards) ? state.facts.cards : [];
     },
-    floorStoryTime(floor) {
-      if (!isActivated() || !Number.isInteger(floor) || floor < 0) return '';
+    floorStoryTimeDetail(floor) {
+      if (!isActivated() || !Number.isInteger(floor) || floor < 0) return { time: '', snippet: '' };
       const rawMeta = getChatMetadata();
       const state = rawMeta?.[STORY_STORAGE_KEY];
-      if (!state || isRawStoredStateForeign(state, getCtx(), rawMeta, getChat())) return '';
-      return resolveFloorStoryTime(state, floor, getChat());
+      const chat = getChat();
+      if (!state || isRawStoredStateForeign(state, getCtx(), rawMeta, chat)) return { time: '', snippet: '' };
+      registerSummaryChat(state, chat);
+      const graph = resolveSummaryGraph(state);
+      return resolveFloorStoryTimeDetail(state, floor, chat, {
+        isSummaryValid: item => {
+          const st = getSummaryStatus(state, item, graph);
+          return Boolean(st?.valid && !st?.drift);
+        },
+      });
+    },
+    floorStoryTime(floor) {
+      return this.floorStoryTimeDetail(floor).time;
     },
     activate,
     applyMode,

@@ -21,7 +21,7 @@ import {countExtraParams, normalizeExtraParams, parseExtraParams} from '../core/
 
 export function enginesApp(ctx) {
   const {api} = ctx, v = createView(ctx, 'engines'), drafts = new Map();
-  let engine = null, dirty = false, subscription = null, subscriptionError = '', subscriptionStatus = 0, textDraft = null, textProfilePick = false, models = [], subscriptionLoad = 0;
+  let useModels = {}, engine = null, dirty = false, subscription = null, subscriptionError = '', subscriptionStatus = 0, textDraft = null, textProfilePick = false, models = [], subscriptionLoad = 0;
   const voiceDirectories=new Map();
   // ComfyUI: what the last connection check found ({models, samplers, schedulers} or {error}), and the tavern's workflows.
   let comfyInfo = null, comfyRequest = 0;
@@ -183,6 +183,8 @@ export function enginesApp(ctx) {
     }).join('')}</div>`;
   };
   /** The text model preset being edited (the draft's active one). */
+  /** 「各功能用哪个模型」里配套使用的功能放在一组：选一次，组里每个功能都用它。 */
+  const USE_GROUPS = [['chat', '聊天社交', ['chat', 'call', 'moments', 'forum', 'peek']], ['picture', '生图', ['picture', 'wardrobe']], ['voice', '声音音乐', ['voices', 'sound', 'song']], ['memory', '记忆手账', ['memory', 'story', 'journal']], ['make', '创作和其他', ['book', 'generator', 'other']]];
   const textPreset = () => textDraft.presets.find(p => p.id === textDraft.active) || textDraft.presets[0];
   /** The embedding model preset being edited (the draft's active one). */
   const embedPreset = () => embedDraft.presets.find(p => p.id === embedDraft.active) || embedDraft.presets[0];
@@ -1050,8 +1052,15 @@ export function enginesApp(ctx) {
           ${field('最长回复（tokens）', input('text-maxTokens', t.maxTokens, 'number', 'min="64" max="128000" step="1"'), '一次回复最多写多少（最多 128000），所有用到文字模型的地方都至少给这么多。配音、配图规划这些要重写整段正文的，正文很长时会自动给到更多，不会比这里少。会先思考的模型，思考也算在里面。')}
           ${mode !== 'profile' ? extraParamsFold('text', t.extraParams, false) : ''}
         </div>` : '')
-      + groupTitle('各功能用哪个模型', help('手机里每个功能默认都用上面正在用的那套，请求全挤在一个接口上，容易触发并发限制。这里可以让某个功能改用另一套接口（或酒馆主模型），每套接口各用各的密钥和额度。\n下面的「模型」框可以在同一套接口里给这个功能指定另一个模型（模型名照接口里的写，比如 gpt-4o-mini）；留空就用接口自己填的模型。选了酒馆主模型或酒馆连接配置时，模型由酒馆决定，这个框不起作用。\n选项里只列出填好地址或连接配置的接口：先在上面「接口」里存好几套，再回来分配。\n「助手」App 有自己的模型设置，不在这里。'))
-      + `<div class="group pad">${Object.entries(TEXT_USES).filter(([k]) => k !== 'assistant').map(([k, l]) => field(l, select('use-' + k, all.byUse?.[k] || '', [['', '跟随上面的设置'], ['tavern', '酒馆主模型'], ...all.presets.filter(p => p.url || p.profile).map(p => [p.id, p.name])]) + input('usemodel-' + k, all.modelByUse?.[k] || '', 'text', 'autocomplete="off" spellcheck="false" placeholder="模型：留空用这套接口填的模型"'))).join('')}</div>`
+      + groupTitle('各功能用哪个模型', help('默认所有功能都用上面正在用的那套，请求全挤在一个接口上，容易触发并发限制。这里按功能分成几组：每组可以改用另一套接口（或酒馆主模型），也可以在同一套接口里换一个模型。每套接口各用各的密钥和额度。\n模型从接口读到的列表里选：先点「获取模型列表」。选了酒馆主模型或酒馆连接配置的，模型由酒馆决定。\n选项里只列出填好地址或连接配置的接口，先在上面「接口」里存好几套。「助手」App 有自己的模型设置，不在这里。'))
+      + `<div class="group pad">${USE_GROUPS.map(([key, label, uses]) => {
+          const conn = all.byUse?.[uses[0]] || '', model = all.modelByUse?.[uses[0]] || '', pid = conn && conn !== 'tavern' ? conn : conn === 'tavern' ? '' : all.active;
+          const list = pid ? (useModels[pid] || []) : [], fixed = conn === 'tavern' || !!all.presets.find(p => p.id === pid)?.profile;
+          const choices = ['', ...list]; if (model && !choices.includes(model)) choices.push(model);
+          return field(label, select('usegroup-' + key, conn, [['', '跟随上面的设置'], ['tavern', '酒馆主模型'], ...all.presets.filter(p => p.url || p.profile).map(p => [p.id, p.name])])
+            + select('usemodel-' + key, fixed ? '' : model, fixed ? [['', '模型由酒馆决定']] : choices.map(m => [m, m || '用接口自己的模型']), fixed ? 'disabled' : ''), uses.map(u => TEXT_USES[u]).join('、'));
+        }).join('')}
+        <div class="row-actions">${btn('use-fetch', '获取模型列表', 'text-button')}<span class="hint" data-use-status>${Object.keys(useModels).length ? '' : '先点「获取模型列表」，再给每组选模型'}</span></div></div>`
       + `<div class="savebar"><span class="save-state" data-save-state>${dirty ? '未保存' : '已保存'}</span>${btn('save-text', '保存', 'primary')}</div>`);
   }
 
@@ -1078,7 +1087,7 @@ export function enginesApp(ctx) {
     resetGptModels();
     engine = id;
     if (!order.length || order.at(-1) !== id) order = [...order.filter(x => x !== id), id];
-    if (id === 'llm') { textDraft = structuredClone(api.getState().text); textProfilePick = false; dirty = false; render(); v.root.scrollTop = 0; return; }
+    if (id === 'llm') { useModels = {}; textDraft = structuredClone(api.getState().text); textProfilePick = false; dirty = false; render(); v.root.scrollTop = 0; return; }
     if (id === 'embed') { embedDraft = normalizeEmbed(api.getState().embed); resetEmbedModels(); dirty = false; render(); v.root.scrollTop = 0; return; }
     if (song(id)) { render(); v.root.scrollTop = 0; return; }
     if (id === 'nai') { render(); v.root.scrollTop = 0; loadSubscription(false); return; }
@@ -1159,20 +1168,23 @@ export function enginesApp(ctx) {
   v.onSync = () => { if (!engine) render(); };
   if (api.keyStatus('nai')) loadSubscription(false);
 
-  /** 「各功能用哪个模型」：use-<功能> 选接口，usemodel-<功能> 填模型，都记进草稿（点保存才生效）。 */
+  /** 「各功能用哪个模型」：usegroup-<组> 选接口，usemodel-<组> 选模型，组里每个功能一起改；记进草稿，点保存才生效。 */
   function setUse(el) {
-    const f = el.dataset.field || '', model = f.startsWith('usemodel-'), map = model ? 'modelByUse' : 'byUse';
-    if (!model && !f.startsWith('use-')) return false;
-    const use = f.slice(model ? 9 : 4), value = model ? el.value.trim() : el.value;
-    textDraft[map] = {...(textDraft[map] || {})};
-    if (value) textDraft[map][use] = value; else delete textDraft[map][use];
-    if (!Object.keys(textDraft[map]).length) delete textDraft[map];
+    const f = el.dataset.field || '', model = f.startsWith('usemodel-');
+    if (!model && !f.startsWith('usegroup-')) return false;
+    const group = USE_GROUPS.find(g => g[0] === f.slice(model ? 9 : 9));
+    if (!group) return true;
+    const put = (map, use, value) => { textDraft[map] = {...(textDraft[map] || {})}; if (value) textDraft[map][use] = value; else delete textDraft[map][use]; if (!Object.keys(textDraft[map]).length) delete textDraft[map]; };
+    for (const use of group[2]) {
+      if (model) put('modelByUse', use, el.value);
+      else { put('byUse', use, el.value); put('modelByUse', use, ''); } // 换了接口，原来的模型名多半不属于新接口
+    }
     changed();
+    if (!model) render();
     return true;
   }
   v.on('input', '[data-field]', el => {
     const f = el.dataset.field || '';
-    if (engine === 'llm' && f.startsWith('usemodel-') && setUse(el)) return;
     if (engine === 'embed' && f.startsWith('embed-extra-')) {
       updateExtraParamField('embed', f.slice(12), el.value, embedPreset());
       return;
@@ -1473,6 +1485,21 @@ export function enginesApp(ctx) {
       case 'image-connections': await imageConnectionMenu(); break;
       case 'custom-sets': await customSetMenu(); break;
       case 'engine': if (frontOf(el.dataset.engine) === el.dataset.engine) { const from = el.getBoundingClientRect(); listScroll = v.root.scrollTop; edit(el.dataset.engine); lift(from); } else bringFront(el.dataset.engine); break;
+      case 'use-fetch': {
+        const ids = [...new Set([textDraft.active, ...Object.values(textDraft.byUse || {})])].filter(id => id !== 'tavern');
+        await v.busy(el, async () => {
+          const failed = [];
+          for (const id of ids) {
+            const preset = textDraft.presets.find(p => p.id === id);
+            if (!preset || !(preset.url || preset.profile)) continue;
+            try { useModels[id] = mergeModelCandidates(await api.textModels({...textDraft, active: id}), getRecentModels(preset.url, 'chat')); } catch (error) { failed.push(`${preset.name}：${error.message}`); }
+          }
+          render();
+          const status = v.root.querySelector('[data-use-status]');
+          if (status) status.textContent = failed.length ? failed.join('；') : '已读到模型列表，在每组的第二个框里选';
+        });
+        break;
+      }
       case 'text-source': textDraft.source = el.dataset.source; textProfilePick = false; changed(); dirty = true; render(); break;
       case 'text-preset': if (textDraft.active !== el.dataset.id) { textDraft.active = el.dataset.id; textProfilePick = false; models = []; changed(); dirty = true; render(); } break;
       case 'text-new': {

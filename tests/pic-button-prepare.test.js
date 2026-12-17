@@ -26,7 +26,7 @@ test('点击生成: 马上显示正在准备，慢的时候重复点不会多发
   const node = (props = {}) => ({dataset: {}, ...props});
   const mes = node({getAttribute: () => '1'});
   const box = node({dataset: {stttsToken: 'test', stttsHash: hash}, innerHTML: '', toggleAttribute() {}, querySelector: () => null, closest: s => s.includes('.mes') ? mes : null});
-  mes.querySelectorAll = () => [box];
+  mes.querySelector = () => null; mes.querySelectorAll = s => String(s).includes("pic-gallery") ? [] : [box];
   const globalDoc = globalThis.document;
   globalThis.document = {querySelector: () => mes, querySelectorAll: () => [mes]};
   try {
@@ -64,7 +64,7 @@ function localSetup(storyTavern) {
   const hash = parsePictures(chat[1].mes)[0].hash;
   const mes = {dataset: {}, getAttribute: () => '1'};
   const box = {dataset: {stttsToken: 'test', stttsHash: hash}, innerHTML: '', toggleAttribute() {}, querySelector: () => null, closest: s => s.includes('.mes') ? mes : null};
-  mes.querySelectorAll = () => [box];
+  mes.querySelector = () => null; mes.querySelectorAll = s => String(s).includes("pic-gallery") ? [] : [box];
   let host;
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url) => { uploads.push(url); return {ok: true, json: async () => ({path: 'user/images/角色/x.png'})}; };
