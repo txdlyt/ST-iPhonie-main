@@ -118,7 +118,7 @@ export default {
   accent: '#15aabf', accentLight: '#99e9f2', note: '瞄准反射三消坠落', live: true, continuous: true,
   how: '拖动或点击屏幕瞄准发射泡泡（可借左右墙壁反弹），3 个同色即爆破并让悬空整串坠落。点底部下一颗可互换颜色；键盘 ←/→ 瞄准、空格发射、↓ 换色。',
   make({doc, win, host, api, saved}) {
-    const {canvas: c, g} = canvas(doc, W, H);
+    const {canvas: c, g} = canvas(doc, W, H, {alpha: false});
     c.className = 'game-canvas bubble-canvas';
     c.tabIndex = 0;
     host.append(c);
@@ -347,8 +347,10 @@ export default {
 
     const runner = loop(win, step);
 
-    function aimFromEvent(e) {
-      const rect = c.getBoundingClientRect();
+    let cachedRect = null;
+    function aimFromEvent(e, refresh = false) {
+      if (refresh || !cachedRect || !cachedRect.width) cachedRect = c.getBoundingClientRect();
+      const rect = cachedRect;
       if (!rect.width || !rect.height) return null;
       const x = ((e.clientX - rect.left) / rect.width) * W;
       const y = ((e.clientY - rect.top) / rect.height) * H;
@@ -364,7 +366,7 @@ export default {
 
     c.addEventListener('pointerdown', e => {
       if (over) return;
-      const pt = aimFromEvent(e);
+      const pt = aimFromEvent(e, true);
       if (!pt) return;
       if (Math.hypot(pt.x - 44, pt.y - (SHOOTER_Y + 2)) < 26) { swapBubbles(); return; }
       aiming = true;

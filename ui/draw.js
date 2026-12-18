@@ -50,7 +50,7 @@ const guideHTML = g => { const [across, down] = guideLines(g); return across.map
 
 export function drawApp(ctx) {
   const {api} = ctx, v = createView(ctx, 'draw'), urls = new Map();
-  let tab = 'prompt', idea = '', prompt = '', negative = '', characters = [], seed = -1, results = [], current = -1, newest = false, busy = false, inflight = 0, subscription = null, epoch = 0;
+  let tab = 'prompt', idea = '', prompt = '', negative = '', characters = [], seed = -1, results = [], current = -1, newest = false, busy = false, inflight = 0, submitting = false, subscription = null, epoch = 0, lastCharGroup = 'all';
   const workspace = drawWorkspace(ctx.win, api.getState().scope), pinned = new Set();
   const blankOnOpen = () => { try { return ctx.win.localStorage?.getItem?.(BLANK_ON_OPEN_KEY) === '1'; } catch { return false; } };
   const setBlankOnOpen = on => { try { if (on) ctx.win.localStorage?.setItem?.(BLANK_ON_OPEN_KEY, '1'); else ctx.win.localStorage?.removeItem?.(BLANK_ON_OPEN_KEY); } catch { /* ignore */ } };
@@ -1325,28 +1325,35 @@ export function drawApp(ctx) {
   }
   const joinWords = list => list.map(x => (x || '').trim()).filter(Boolean).join(', ');
   async function generate() {
-    if (eng() === 'pixai' && state().pixai.mode !== 'api') {
-      // The page may have changed since the last look: read it again, so the picture is the size the page will draw and the cost shown is the cost charged.
-      await refreshPixai(6000);
-      if (v.disposed) return;
-      if (pixaiInfo && !pixaiInfo.stale && Number.isInteger(pixaiInfo.count) && pixaiInfo.count !== count) await setPixaiCount(count, true);
-      if (v.disposed) return;
-      const plan = pixaiPlan();
-      if (plan && plan.left !== null && plan.left < 0 && !await ctx.confirm('积分可能不够', `这次要 ${pxNum(plan.total)} 积分（${plan.tasks} 次任务，每次 ${pxNum(plan.cost)}），账号只剩 ${pxNum(plan.balance)}。仍然要画吗？`)) return;
+    if (busy || submitting) return;
+    submitting = true;
+    try {
+      if (eng() === 'pixai' && state().pixai.mode !== 'api') {
+        // The page may have changed since the last look: read it again, so the picture is the size the page will draw and the cost shown is the cost charged.
+        await refreshPixai(6000);
+        if (v.disposed) return;
+        if (pixaiInfo && !pixaiInfo.stale && Number.isInteger(pixaiInfo.count) && pixaiInfo.count !== count) await setPixaiCount(count, true);
+        if (v.disposed) return;
+        const plan = pixaiPlan();
+        if (plan && plan.left !== null && plan.left < 0 && !await ctx.confirm('积分可能不够', `这次要 ${pxNum(plan.total)} 积分（${plan.tasks} 次任务，每次 ${pxNum(plan.cost)}），账号只剩 ${pxNum(plan.balance)}。仍然要画吗？`)) return;
+      }
+      const s = style(), q = quote(), extra = eng() !== 'comfy' && eng() !== 'pixai' ? await refs.payload() : {base: null, refs: []};
+      const paid = await askPaid(q, count);
+      if (paid === false) return;
+      // 随机提示词 only exists for NovelAI; it is drawn in place of what is written.
+      const words = eng() === 'nai' && randomText || prompt, people = eng() === 'nai' && randomChars || characters;
+      if (eng() === 'pixai' && state().pixai.mode === 'api') submitting = false; // 每次点击各自进反代的队列，不用等上一张
+      await drawMany({
+        prompt: joinWords([s.artist, s.positive, words]),
+        negative: joinWords([s.negative, negative]),
+        characters: people.filter(c => c.prompt.trim()).map(({name, ...c}) => ({...c})),
+        params: eng() === 'nai' ? {...state().params, seed} : {seed, ...pixaiSize()}, name: engineName().replace(/\s+/g, ''), label: '绘图 App · ' + (words.trim().slice(0, 24) || s.name),
+        source: {prompt: words, negative, characters: structuredClone(people), params: {...state().params}, styleId: styleId()},
+        ...(extra.base ? {base: extra.base} : {}), ...(extra.refs.length ? {refs: extra.refs} : {}), ...(extra.focus ? {focus: extra.focus} : {})
+      }, count, paid === true);
+    } finally {
+      submitting = false;
     }
-    const s = style(), q = quote(), extra = eng() !== 'comfy' && eng() !== 'pixai' ? await refs.payload() : {base: null, refs: []};
-    const paid = await askPaid(q, count);
-    if (paid === false) return;
-    // 随机提示词 only exists for NovelAI; it is drawn in place of what is written.
-    const words = eng() === 'nai' && randomText || prompt, people = eng() === 'nai' && randomChars || characters;
-    await drawMany({
-      prompt: joinWords([s.artist, s.positive, words]),
-      negative: joinWords([s.negative, negative]),
-      characters: people.filter(c => c.prompt.trim()).map(({name, ...c}) => ({...c})),
-      params: eng() === 'nai' ? {...state().params, seed} : {seed, ...pixaiSize()}, name: engineName().replace(/\s+/g, ''), label: '绘图 App · ' + (words.trim().slice(0, 24) || s.name),
-      source: {prompt: words, negative, characters: structuredClone(people), params: {...state().params}, styleId: styleId()},
-      ...(extra.base ? {base: extra.base} : {}), ...(extra.refs.length ? {refs: extra.refs} : {}), ...(extra.focus ? {focus: extra.focus} : {})
-    }, count, paid === true);
   }
   /**
    * 参数网格: every cell one picture in the queue, with the settings of now and the cell's own on top. Without a seed on an
@@ -1354,38 +1361,46 @@ export function drawApp(ctx) {
    * put together in one sheet with the labels.
    */
   async function drawGrid(plan) {
+    if (busy || submitting) return;
     if (plan.error) { ctx.notify(plan.error, {error: true}); return; }
-    const s = style(), extra = await refs.payload(), now = state().params, sameSeed = seed >= 0 ? seed : Math.floor(Math.random() * 4294967295);
-    const people = randomChars || characters, words = randomText || prompt;
-    const asked = plan.cells.map(c => ({...c, params: {...now, seed: sameSeed, ...c.overrides.params}, words: c.overrides.prompt ?? words, unwanted: c.overrides.negative ?? negative}));
-    const quotes = asked.map(c => api.drawQuote(c.params, refs.extra())), paid = quotes.filter(q => q.free === false).length;
-    if (paid && !await ctx.confirm(`这 ${asked.length} 张里有 ${paid} 张会扣 Anlas`, `按当前参数和订阅算的${subscription ? `（现有 ${subscription.anlas} Anlas）` : ''}，实际扣多少以 NovelAI 结算为准。排队时可以取消还没画的。`)) return;
-    if (quotes.some(q => q.clamped)) ctx.notify('免费档守卫开着：超过 28 步或 1024×1024 的格子按守卫的范围画');
-    busy = true;
-    render();
-    const jobs = asked.map((c, i) => {
-      const request = {prompt: joinWords([s.artist, s.positive, c.words]), negative: joinWords([s.negative, c.unwanted]), characters: people.filter(x => x.prompt.trim()).map(({name, ...x}) => ({...x}))};
-      return api.generateImage({...request, params: c.params, allowPaid: true, name: 'NovelAI', label: `网格 · ${i + 1}/${asked.length}`, ...(extra.base ? {base: extra.base} : {}), ...(extra.refs.length ? {refs: extra.refs} : {})})
-        .then(made => { const {seed: cellSeed, uncondScale, ...own} = c.overrides.params; return keepPicture(made, {focus: extra.focus, request, source: {prompt: c.words, negative: c.unwanted, characters: structuredClone(people), params: {...now, ...own}}}); });
-    });
-    const done = await Promise.allSettled(jobs), failed = done.find(x => x.status === 'rejected' && !x.reason?.cancelled);
-    if (failed) ctx.notify(failed.reason.message);
-    const drawn = done.filter(x => x.status === 'fulfilled').length;
-    if (drawn > 1) {
-      try {
-        const pictures = await Promise.all(done.map(async x => x.value ? (await api.getPhoto(x.value.photoId))?.blob || null : null));
-        const sheet = await composeGrid(ctx.win, {cells: plan.cells.map((c, i) => ({blob: pictures[i], xLabel: c.xLabel, yLabel: c.yLabel})), columns: plan.columns, rows: plan.rows, axisX: plan.axisX, axisY: plan.axisY});
-        if (sheet) {
-          const info = [['引擎', 'NovelAI'], ['网格', `${plan.columns}×${plan.rows}`], ...(plan.axisX ? [['X 轴', plan.axisX]] : []), ...(plan.axisY ? [['Y 轴', plan.axisY]] : []), ['画于', new Date().toLocaleString('zh-CN', {hour12: false})]];
-          const photo = await api.addPhoto({name: `NovelAI-网格-${Date.now()}.jpg`, blob: sheet.blob, info});
-          addResults({photoId: photo.id, seed: -1, params: {width: sheet.width, height: sheet.height}, prompt: `参数网格 ${plan.columns}×${plan.rows}`, engine: 'nai', tool: 'grid'});
-        }
-      } catch (error) { ctx.notify('拼网格图失败：' + error.message, {error: true}); }
+    submitting = true;
+    try {
+      const s = style(), extra = await refs.payload(), now = state().params, sameSeed = seed >= 0 ? seed : Math.floor(Math.random() * 4294967295);
+      const people = randomChars || characters, words = randomText || prompt;
+      const asked = plan.cells.map(c => ({...c, params: {...now, seed: sameSeed, ...c.overrides.params}, words: c.overrides.prompt ?? words, unwanted: c.overrides.negative ?? negative}));
+      const quotes = asked.map(c => api.drawQuote(c.params, refs.extra())), paid = quotes.filter(q => q.free === false).length;
+      if (paid && !await ctx.confirm(`这 ${asked.length} 张里有 ${paid} 张会扣 Anlas`, `按当前参数和订阅算的${subscription ? `（现有 ${subscription.anlas} Anlas）` : ''}，实际扣多少以 NovelAI 结算为准。排队时可以取消还没画的。`)) return;
+      if (quotes.some(q => q.clamped)) ctx.notify('免费档守卫开着：超过 28 步或 1024×1024 的格子按守卫的范围画');
+      busy = true;
+      render();
+      const jobs = asked.map((c, i) => {
+        const request = {prompt: joinWords([s.artist, s.positive, c.words]), negative: joinWords([s.negative, c.unwanted]), characters: people.filter(x => x.prompt.trim()).map(({name, ...x}) => ({...x}))};
+        return api.generateImage({...request, params: c.params, allowPaid: true, name: 'NovelAI', label: `网格 · ${i + 1}/${asked.length}`, ...(extra.base ? {base: extra.base} : {}), ...(extra.refs.length ? {refs: extra.refs} : {})})
+          .then(made => { const {seed: cellSeed, uncondScale, ...own} = c.overrides.params; return keepPicture(made, {focus: extra.focus, request, source: {prompt: c.words, negative: c.unwanted, characters: structuredClone(people), params: {...now, ...own}}}); });
+      });
+      const done = await Promise.allSettled(jobs), failed = done.find(x => x.status === 'rejected' && !x.reason?.cancelled);
+      if (failed) ctx.notify(failed.reason.message);
+      const drawn = done.filter(x => x.status === 'fulfilled').length;
+      if (drawn > 1) {
+        try {
+          const pictures = await Promise.all(done.map(async x => x.value ? (await api.getPhoto(x.value.photoId))?.blob || null : null));
+          const sheet = await composeGrid(ctx.win, {cells: plan.cells.map((c, i) => ({blob: pictures[i], xLabel: c.xLabel, yLabel: c.yLabel})), columns: plan.columns, rows: plan.rows, axisX: plan.axisX, axisY: plan.axisY});
+          if (sheet) {
+            const info = [['引擎', 'NovelAI'], ['网格', `${plan.columns}×${plan.rows}`], ...(plan.axisX ? [['X 轴', plan.axisX]] : []), ...(plan.axisY ? [['Y 轴', plan.axisY]] : []), ['画于', new Date().toLocaleString('zh-CN', {hour12: false})]];
+            const photo = await api.addPhoto({name: `NovelAI-网格-${Date.now()}.jpg`, blob: sheet.blob, info});
+            addResults({photoId: photo.id, seed: -1, params: {width: sheet.width, height: sheet.height}, prompt: `参数网格 ${plan.columns}×${plan.rows}`, engine: 'nai', tool: 'grid'});
+          }
+        } catch (error) { ctx.notify('拼网格图失败：' + error.message, {error: true}); }
+      }
+      refreshSubscription(true);
+      refreshPixai();
+    } finally {
+      submitting = false;
+      if (busy) {
+        busy = false;
+        render();
+      }
     }
-    refreshSubscription(true);
-    refreshPixai();
-    busy = false;
-    render();
   }
   /** What a picture was drawn with, for 变体 and 增强: its own request, else what the app holds now (for a tool's picture). */
   function requestOf(result) {
@@ -1412,6 +1427,8 @@ export function drawApp(ctx) {
       if (pickLevel) { level = pickLevel; draw(); return; }
       if (pickN) { n = Number(pickN); draw(); return; }
       if (!e.target.closest('[data-action=variation-run]')) return;
+      if (busy || submitting) return;
+      submitting = true;
       try {
         const blob = await shownBlob(), strength = levels.find(x => x[0] === level)[2];
         const fitted = await fitBase(ctx.win, blob, (shown?.params?.width || 832) * (shown?.params?.height || 1216));
@@ -1419,6 +1436,7 @@ export function drawApp(ctx) {
         await drawMany({...requestOf(shown), params: {...state().params, ...pick(shown?.params), seed: -1}, base: {image: fitted.image, width: fitted.width, height: fitted.height, strength, noise: .1},
           name: 'NovelAI', label: '变体'}, n, true);
       } catch (error) { ctx.notify(error.message, {error: true}); }
+      finally { submitting = false; }
     });
   }
   /** 增强: the shown picture made larger, then drawn over lightly with its own prompt (NovelAI's Enhance). */
@@ -1454,12 +1472,15 @@ export function drawApp(ctx) {
       if (k) { size = sizes.find(s => String(s[0]) === k); draw(); return; }
       if (e.target.closest('[data-action=enhance-apart]')) { apart = !apart; if (!apart) [strength, noise] = MAGNITUDES[magnitude - 1]; draw(); return; }
       if (!e.target.closest('[data-action=enhance-run]')) return;
+      if (busy || submitting) return;
+      submitting = true;
       try {
         const [k, width, height] = size, base = k === 'max' ? {image: picture.image, width: picture.width, height: picture.height, upscaled: true} : {...await scaledPicture(ctx.win, blob, width, height), width, height};
         d.close();
         await drawMany({...requestOf(shown), params: {...state().params, ...pick(shown?.params), steps: 28, seed: -1}, base: {image: base.image, width: base.width, height: base.height, strength, noise, enhance: true, ...(base.upscaled ? {upscaled: true} : {})},
           name: 'NovelAI', label: k === 'max' ? '增强 · 最大' : `增强 ×${k}`, ...(k === 'max' ? {comesBack: {width, height}} : {})}, 1, true);
       } catch (error) { ctx.notify(error.message, {error: true}); }
+      finally { submitting = false; }
     });
   }
   /** The parameters of a picture worth carrying to 变体 / 增强 (its model and how it was sampled; not its size or seed). */
@@ -1634,11 +1655,79 @@ export function drawApp(ctx) {
   }
   function pickCharacter() {
     // The card in the tavern now first: with dozens of roles from other cards the ones wanted are otherwise far down.
-    const space = api.phoneSpace?.() || {}, here = r => !!space.key && ((space.members || []).includes(r.name) || !!r.cards?.includes(space.key)), all = api.getState().routes;
+    const st = api.getState();
+    const space = api.phoneSpace?.() || {};
+    const here = r => !!space.key && ((space.members || []).includes(r.name) || !!r.cards?.includes(space.key));
+    const all = st.routes || [];
+    const roleGroups = Array.isArray(st.roleGroups) ? st.roleGroups : [];
+    const groupById = new Map(roleGroups.map(g => [g.id, g]));
     const routes = [...all.filter(here), ...all.filter(r => !here(r))];
+    const hereCount = routes.filter(here).length;
+    const ungroupedCount = routes.filter(r => !r.group || !groupById.has(r.group)).length;
+
+    const groupChips = [];
+    if (roleGroups.length > 0 || (hereCount > 0 && hereCount < routes.length)) {
+      groupChips.push({id: 'all', label: '全部', count: routes.length});
+      if (hereCount > 0 && hereCount < routes.length) {
+        groupChips.push({id: '__here__', label: '当前卡', count: hereCount});
+      }
+      const orderedGroups = [...roleGroups].sort((a, b) => Number(!!space.key && b.card === space.key) - Number(!!space.key && a.card === space.key));
+      for (const g of orderedGroups) {
+        const count = routes.filter(r => r.group === g.id).length;
+        if (count > 0) groupChips.push({id: g.id, label: g.name, count});
+      }
+      if (roleGroups.length > 0 && ungroupedCount > 0) {
+        groupChips.push({id: '__none__', label: '未分组', count: ungroupedCount});
+      }
+    }
+
+    let activeGroup = groupChips.some(c => c.id === lastCharGroup) ? lastCharGroup : 'all';
+    let word = '';
+
+    const matchGroup = (r, gid) => {
+      if (gid === 'all') return true;
+      if (gid === '__here__') return here(r);
+      if (gid === '__none__') return !r.group || !groupById.has(r.group);
+      return r.group === gid;
+    };
+    const matchWord = (r, q) => {
+      if (!q) return true;
+      const hay = [r.name, ...(r.aliases || []), r.appearance || '', groupById.get(r.group)?.name || ''].join(' ').toLowerCase();
+      return hay.includes(q);
+    };
+    const rowsHTML = () => {
+      const q = word.trim().toLowerCase();
+      const shown = routes.filter(r => matchGroup(r, activeGroup) && matchWord(r, q));
+      if (!shown.length) {
+        const otherHits = activeGroup !== 'all' && q ? routes.filter(r => !matchGroup(r, activeGroup) && matchWord(r, q)).length : 0;
+        return `<p class="hint draw-pick-empty">${otherHits ? `当前分组没有匹配角色（其他分组有 ${otherHits} 位）` : '这个分组里还没有匹配的角色'}${otherHits ? ' <button type="button" class="text-button" data-pick-reset-group>看全部分组</button>' : ''}</p>`;
+      }
+      return `<div class="group draw-pick-group">${shown.map(r => {
+        const gName = activeGroup === 'all' ? (groupById.get(r.group)?.name || '') : '';
+        const showGroup = Boolean(gName && gName.trim().toLowerCase() !== String(r.name || '').trim().toLowerCase());
+        const lookText = r.appearance?.trim() || '';
+        return `<button type="button" class="list-row draw-pick-row" data-pick="${esc(r.id)}">${avatar(r.name, r.voice ? r.engine : 'none', 36, r.ownKey || r.name)}<span class="draw-pick-body"><span class="draw-pick-head"><strong>${esc(r.name)}</strong>${showGroup ? `<span class="draw-pick-tag">${esc(gName)}</span>` : ''}${r.appearances?.length > 1 ? `<span class="draw-pick-tag is-look">${r.appearances.length} 套外貌</span>` : ''}</span><span class="draw-pick-look${lookText ? '' : ' is-empty'}">${esc(lookText || '还没有填写外貌 tag')}</span></span>${icon('add')}</button>`;
+      }).join('')}</div>`;
+    };
+
+    const groupBarHTML = groupChips.length > 1
+      ? `<div class="draw-char-groups" role="tablist" aria-label="按分组筛选角色" data-hscroll>${groupChips.map(c =>
+          `<button type="button" class="draw-char-group-chip" role="tab" data-pick-group="${esc(c.id)}" aria-selected="${activeGroup === c.id}" aria-pressed="${activeGroup === c.id}"><span>${esc(c.label)}</span><small>${c.count}</small></button>`).join('')}</div>`
+      : '';
+
     const d = ctx.dialog('从角色里添加', routes.length
-      ? `${routes.length > 8 ? '<div class="field"><input class="search" type="search" data-pick-search placeholder="搜索名字" aria-label="搜索角色"></div>' : ''}<div class="group">${routes.map(r => `<button class="list-row" data-pick="${esc(r.id)}" data-name="${esc([r.name, ...(r.aliases || [])].join(' ').toLowerCase())}">${avatar(r.name, r.voice ? r.engine : 'none', 36)}<span><strong>${esc(r.name)}${r.appearances?.length > 1 ? ` <small class="chip">${r.appearances.length} 套外貌</small>` : ''}</strong><small>${esc(r.appearance?.trim() || '还没有填写外貌 tag')}</small></span>${icon('add')}</button>`).join('')}</div>`
+      ? `${routes.length > 6 ? '<div class="field draw-pick-search"><input class="search" type="search" data-pick-search placeholder="搜索名字、别名或外貌" aria-label="搜索角色"></div>' : ''}${groupBarHTML}<div data-pick-list>${rowsHTML()}</div>`
       : '<p class="hint">还没有角色。可以先在角色 App 里新增，并填写外貌 tag。</p>');
+
+    const paintList = () => {
+      const box = d.body.querySelector('[data-pick-list]');
+      if (box) box.innerHTML = rowsHTML();
+      for (const chip of d.body.querySelectorAll('[data-pick-group]')) {
+        const on = chip.dataset.pickGroup === activeGroup;
+        chip.setAttribute('aria-pressed', String(on));
+        chip.setAttribute('aria-selected', String(on));
+      }
+    };
     const addPicked = (r, look = null) => {
       const appearance = look ? (look.appearance || '') : lookOf(api.getState(), r);
       const neg = look ? (look.negative || '') : (r.negative || '');
@@ -1647,12 +1736,29 @@ export function drawApp(ctx) {
       render();
     };
     d.body.addEventListener('click', e => {
+      const resetBtn = e.target.closest('[data-pick-reset-group]');
+      if (resetBtn) {
+        activeGroup = 'all';
+        lastCharGroup = 'all';
+        paintList();
+        return;
+      }
+      const gBtn = e.target.closest('[data-pick-group]');
+      if (gBtn) {
+        activeGroup = gBtn.dataset.pickGroup || 'all';
+        lastCharGroup = activeGroup;
+        paintList();
+        return;
+      }
       const b = e.target.closest('[data-pick]');
       if (!b) return;
       const r = routes.find(x => x.id === b.dataset.pick);
       if (!r) return;
       if (Array.isArray(r.appearances) && r.appearances.length > 1) {
-        const sub = ctx.dialog(`选「${r.name}」的外貌`, `<div class="group">${r.appearances.map(p => `<button class="list-row" data-pick-look="${esc(p.id)}"><span><strong>${esc(p.name)}${r.activeAppearance === p.id ? '（当前）' : ''}</strong><small class="mono">${esc(p.appearance?.trim() || '空白外貌')}</small></span>${icon('add')}</button>`).join('')}</div>`, {over: true});
+        const sub = ctx.dialog(`选「${r.name}」的外貌`, `<div class="group draw-pick-group">${r.appearances.map(p => {
+          const lookText = p.appearance?.trim() || '';
+          return `<button type="button" class="list-row draw-pick-row" data-pick-look="${esc(p.id)}"><span class="draw-pick-body"><span class="draw-pick-head"><strong>${esc(p.name)}</strong>${r.activeAppearance === p.id ? '<span class="draw-pick-tag">当前</span>' : ''}</span><span class="draw-pick-look mono${lookText ? '' : ' is-empty'}">${esc(lookText || '空白外貌')}</span></span>${icon('add')}</button>`;
+        }).join('')}</div>`, {over: true});
         sub.body.addEventListener('click', ev => {
           const item = ev.target.closest('[data-pick-look]');
           if (!item) return;
@@ -1666,9 +1772,12 @@ export function drawApp(ctx) {
     });
     d.body.addEventListener('input', e => {
       if (e.target.dataset?.pickSearch === undefined) return;
-      const word = e.target.value.trim().toLowerCase();
-      for (const b of d.body.querySelectorAll('[data-pick]')) b.hidden = !!word && !b.dataset.name.includes(word);
+      word = e.target.value;
+      paintList();
     });
+    if (activeGroup !== 'all') {
+      d.body.querySelector('[data-pick-group][aria-pressed=true]')?.scrollIntoView?.({block: 'nearest', inline: 'center'});
+    }
   }
 
   const launchArtistLab = () => openArtistLab({

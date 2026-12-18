@@ -330,8 +330,12 @@ export function openArtistLab({
   let runStatus = '';
   let runAbort = null;
 
-  // Photo object URL cache (revoked on sheet close)
-  const urls = new Map();
+  // Photo object URL caches (revoked on sheet close) — preview/thumbs for grid, full-res lazily on zoom.
+  const thumbUrls = new Map();
+  const fullUrls = new Map();
+  const missingPhotos = new Set();
+  const inflightPhotos = new Set();
+  let hydrateEpoch = 0;
   let disposed = false;
 
   const persist = () => {
@@ -432,27 +436,103 @@ export function openArtistLab({
     return {added, skipped};
   };
 
-  const ensurePhotoUrl = async photoId => {
-    if (!photoId) return '';
-    if (urls.has(photoId)) return urls.get(photoId);
+  const ensureCardPhoto = async photoId => {
+    if (!photoId || disposed) return '';
+    if (thumbUrls.has(photoId)) return thumbUrls.get(photoId);
+    if (missingPhotos.has(photoId)) return '';
     try {
-      const photo = await api.getPhoto(photoId);
-      if (!photo?.blob || disposed) return '';
-      if (urls.has(photoId)) return urls.get(photoId);
+      const photo = await api.getPhoto?.(photoId);
+      if (disposed) return '';
+      if (!photo?.blob) {
+        missingPhotos.add(photoId);
+        return '';
+      }
+      if (thumbUrls.has(photoId)) return thumbUrls.get(photoId);
       const url = ctx.win.URL.createObjectURL(photo.blob);
-      urls.set(photoId, url);
+      thumbUrls.set(photoId, url);
+      if (!fullUrls.has(photoId)) fullUrls.set(photoId, url);
       return url;
     } catch {
+      missingPhotos.add(photoId);
       return '';
     }
   };
 
+  const ensureFullUrl = async photoId => {
+    if (!photoId || disposed) return '';
+    if (fullUrls.has(photoId)) return fullUrls.get(photoId);
+    try {
+      const photo = await api.getPhoto?.(photoId);
+      if (disposed) return '';
+      if (photo?.blob) {
+        if (!fullUrls.has(photoId)) fullUrls.set(photoId, ctx.win.URL.createObjectURL(photo.blob));
+        return fullUrls.get(photoId);
+      }
+    } catch { /* fallback to cached thumb */ }
+    return thumbUrls.get(photoId) || '';
+  };
+
+  const cardMediaHTML = (card, idx) => {
+    if (card.status === 'error') return `<div class="al-card-state is-error">${icon('alert')}<span>${esc(card.error || '出图失败')}</span></div>`;
+    if (card.status === 'cancelled') return `<div class="al-card-state">${icon('stop')}<span>已停止</span></div>`;
+    if (card.status === 'running') return `<div class="al-card-state"><span class="al-spinner">${icon('spin')}</span><span>正在绘制…</span></div>`;
+    if (card.status === 'done') {
+      const url = card.photoId ? (thumbUrls.get(card.photoId) || fullUrls.get(card.photoId)) : '';
+      if (url) return `<button type="button" class="al-card-zoom" data-al-zoom="${esc(card.id)}" aria-label="查看大图 #${idx + 1}"><img src="${esc(url)}" alt="试炼结果 #${idx + 1}" loading="lazy" decoding="async"></button>`;
+      if (!card.photoId || missingPhotos.has(card.photoId)) return `<div class="al-card-state is-missing">${icon('image')}<span>原图已清理</span></div>`;
+      return `<div class="al-card-state is-pending"><span class="al-spinner">${icon('spin')}</span><span>读取图片…</span></div>`;
+    }
+    return `<div class="al-card-state is-pending">${icon('clock')}<span>排队中…</span></div>`;
+  };
+
+  const patchCardMedia = (card, idx) => {
+    if (disposed || tab !== 'results') return;
+    const slot = [...d.body.querySelectorAll('[data-al-media]')].find(el => el.dataset.alMedia === card.id);
+    if (slot) slot.innerHTML = cardMediaHTML(card, idx);
+  };
+
   const hydrateRoundImages = async round => {
     if (!round || disposed) return;
-    const ids = (round.cards || []).map(c => c.photoId).filter(id => id && !urls.has(id));
-    if (!ids.length) return;
-    await Promise.all(ids.map(ensurePhotoUrl));
-    if (!disposed && tab === 'results') paint();
+    const ticket = ++hydrateEpoch;
+    const roundId = round.id;
+    const cards = (round.cards || []).map((card, idx) => ({card, idx}))
+      .filter(({card}) => card.status === 'done' && card.photoId && !thumbUrls.has(card.photoId) && !missingPhotos.has(card.photoId) && !inflightPhotos.has(card.photoId));
+    if (!cards.length) return;
+    for (const {card} of cards) inflightPhotos.add(card.photoId);
+    const activeStill = () => !disposed && ticket === hydrateEpoch && tab === 'results' && activeRound()?.id === roundId;
+    try {
+      // Pass 1: single readonly batch read of already-cached thumbnails (zero canvas encode, zero #previewSoon storm).
+      if (typeof api.photoThumbs === 'function') {
+        const ids = [...new Set(cards.map(({card}) => card.photoId))];
+        const kept = await Promise.resolve().then(() => api.photoThumbs(ids)).catch(() => []) || [];
+        if (disposed) return;
+        const hitMap = new Map();
+        for (const row of kept) if (row?.id && row?.blob) hitMap.set(row.id, row.blob);
+        for (const {card, idx} of cards) {
+          const blob = hitMap.get(card.photoId);
+          if (!blob) continue;
+          if (!thumbUrls.has(card.photoId)) thumbUrls.set(card.photoId, ctx.win.URL.createObjectURL(blob));
+          inflightPhotos.delete(card.photoId);
+          if (activeStill()) patchCardMedia(card, idx);
+        }
+      }
+      // Pass 2: for cards without a cached thumb yet, read directly via getPhoto in fast batches of 4 (1 IDB read, 0 re-encode).
+      const remaining = cards.filter(({card}) => !thumbUrls.has(card.photoId) && !missingPhotos.has(card.photoId));
+      for (let i = 0; i < remaining.length; i += 4) {
+        if (!activeStill()) return;
+        const batch = remaining.slice(i, i + 4);
+        await Promise.all(batch.map(async ({card, idx}) => {
+          try {
+            await ensureCardPhoto(card.photoId);
+          } finally {
+            inflightPhotos.delete(card.photoId);
+          }
+          if (activeStill()) patchCardMedia(card, idx);
+        }));
+      }
+    } finally {
+      for (const {card} of cards) inflightPhotos.delete(card.photoId);
+    }
   };
 
   const d = ctx.dialog('画师炼丹', '');
@@ -464,12 +544,15 @@ export function openArtistLab({
 
   d.onClose?.(() => {
     disposed = true;
+    hydrateEpoch++;
     verifyAbort?.abort();
     runAbort?.abort();
-    for (const url of urls.values()) {
-      if (url) ctx.win.URL.revokeObjectURL(url);
-    }
-    urls.clear();
+    const allUrls = new Set([...thumbUrls.values(), ...fullUrls.values()]);
+    for (const url of allUrls) if (url) ctx.win.URL.revokeObjectURL(url);
+    thumbUrls.clear();
+    fullUrls.clear();
+    missingPhotos.clear();
+    inflightPhotos.clear();
   });
 
   // Hydrate asynchronously from IndexedDB (recovers full pool/rounds even when localStorage was full or cleared!).
@@ -737,16 +820,7 @@ export function openArtistLab({
     }).join('');
 
     const cardsHtml = (round.cards || []).map((card, idx) => {
-      const url = card.photoId ? urls.get(card.photoId) : '';
-      const media = card.status === 'done' && url
-        ? `<button type="button" class="al-card-zoom" data-al-zoom="${esc(card.id)}" aria-label="查看大图 #${idx + 1}"><img src="${esc(url)}" alt="试炼结果 #${idx + 1}" loading="lazy" decoding="async"></button>`
-        : card.status === 'error'
-          ? `<div class="al-card-state is-error">${icon('alert')}<span>${esc(card.error || '出图失败')}</span></div>`
-          : card.status === 'cancelled'
-            ? `<div class="al-card-state">${icon('stop')}<span>已停止</span></div>`
-            : card.status === 'running'
-              ? `<div class="al-card-state"><span class="al-spinner">${icon('spin')}</span><span>正在绘制…</span></div>`
-              : `<div class="al-card-state is-pending">${icon('clock')}<span>排队中…</span></div>`;
+      const media = cardMediaHTML(card, idx);
 
       const allItems = card.items || [];
       const isExpanded = expandedCards.has(card.id);
@@ -764,7 +838,7 @@ export function openArtistLab({
         <div class="al-card-media">
           <span class="al-card-badge">#${idx + 1}</span>
           ${card.status === 'done' ? `<button type="button" class="al-card-star" data-al-like="${esc(card.id)}" aria-pressed="${!!card.liked}" aria-label="${card.liked ? '取消喜欢' : '喜欢，选作下轮参考'}">${icon('star', !!card.liked)}</button>` : ''}
-          ${media}
+          <div class="al-card-slot" data-al-media="${esc(card.id)}">${media}</div>
         </div>
         <div class="al-card-body">
           <div class="al-tags">${tags}</div>
@@ -811,6 +885,7 @@ export function openArtistLab({
     d.body.innerHTML = renderTabs() + bodyHtml;
     restoreScroll(d.body, saved);
     if (tab === 'results') hydrateRoundImages(activeRound());
+    else hydrateEpoch++;
   }
 
   // ---------- Group Helpers ----------
@@ -1213,7 +1288,14 @@ export function openArtistLab({
           card.photoId = made.photoId;
           card.seed = made.seed ?? roundSeed;
           card.status = 'done';
-          await ensurePhotoUrl(made.photoId);
+          missingPhotos.delete(made.photoId);
+          if (made.blob && !thumbUrls.has(made.photoId)) {
+            const url = ctx.win.URL.createObjectURL(made.blob);
+            thumbUrls.set(made.photoId, url);
+            fullUrls.set(made.photoId, url);
+          } else {
+            await ensureCardPhoto(made.photoId);
+          }
         } catch (err) {
           if (err?.cancelled || runAbort.signal.aborted) {
             card.status = 'cancelled';
@@ -1298,41 +1380,52 @@ export function openArtistLab({
   }
 
   function openCardViewer(round, card, fromEl) {
-    const doneCards = (round.cards || []).filter(c => c.status === 'done' && c.photoId && urls.has(c.photoId));
+    const doneCards = (round.cards || []).filter(c => c.status === 'done' && c.photoId && (fullUrls.has(c.photoId) || thumbUrls.has(c.photoId)));
     const startIdx = Math.max(0, doneCards.findIndex(c => c.id === card.id));
-    if (!doneCards.length) return;
-    openImageViewer({
+    if (!doneCards.length || disposed) return;
+    let viewer = null;
+    const upgradeFull = idx => {
+      const target = doneCards[idx];
+      if (!target?.photoId || fullUrls.has(target.photoId)) return;
+      ensureFullUrl(target.photoId).then(url => {
+        if (url && !disposed) viewer?.setSrc?.(idx, url);
+      });
+    };
+    viewer = openImageViewer({
       doc: ctx.doc,
       from: fromEl,
       gallery: {
         items: doneCards.map((c, idx) => ({
-          src: urls.get(c.photoId),
+          src: fullUrls.get(c.photoId) || thumbUrls.get(c.photoId),
           alt: `第 ${round.index} 轮 #${idx + 1}`,
           caption: c.text,
         })),
         index: startIdx,
+        onIndex: upgradeFull,
       },
       actions: [
         {
-          label: '喜欢 / 取消',
+          label: i => doneCards[i]?.liked ? '已喜欢' : '喜欢',
           run: i => {
             const target = doneCards[i];
-            if (!target) return;
+            if (!target) return false;
             target.liked = !target.liked;
             persist();
             paint();
             ctx.notify(target.liked ? '已选作下轮调配参考' : '已取消喜欢标记');
+            return false;
           },
         },
         {
-          label: '复制画师串',
+          label: '复制',
           run: async i => {
             const target = doneCards[i];
             if (target && await copyText(ctx, target.text)) ctx.notify('已复制画师串');
+            return false;
           },
         },
         {
-          label: '存为画风',
+          label: '存画风',
           run: i => {
             const target = doneCards[i];
             if (target) saveCardAsStyle(target);
@@ -1340,6 +1433,7 @@ export function openArtistLab({
         },
       ],
     });
+    upgradeFull(startIdx);
   }
 
   // ---------- Event Delegation ----------
@@ -1634,7 +1728,7 @@ export function openArtistLab({
     const zoomBtn = e.target.closest('[data-al-zoom]');
     if (zoomBtn) {
       const hit = findCardById(zoomBtn.dataset.alZoom);
-      if (hit) openCardViewer(hit.round, hit.card, zoomBtn);
+      if (hit) await openCardViewer(hit.round, hit.card, zoomBtn);
       return;
     }
 

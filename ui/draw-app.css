@@ -102,3 +102,24 @@
 .style-detail .sheet-header h2{flex:0 1 auto;min-width:0;background:var(--card2);border-radius:4px;padding:2px 4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:17px}
 .overlay.style-detail:not(.overlay-out) .sheet .sheet-header [data-sheet-close]{position:static;flex:none;width:40px;height:40px;margin:0 0 0 auto;clip:auto;overflow:visible}
 .overlay.style-detail .sheet-body{display:flex;flex-direction:column;min-height:0;padding:0;overflow:hidden}
+
+/* Draw studio: role picker group filter bar */
+.draw-pick-search{margin:0 0 8px}
+.draw-char-groups{display:flex;align-items:center;gap:6px;overflow-x:auto;padding:0 0 10px;scrollbar-width:none;min-width:0}
+.draw-char-groups::-webkit-scrollbar{display:none}
+.draw-char-group-chip{flex:none;display:inline-flex;align-items:center;gap:5px;min-height:36px;padding:6px 11px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink2);font:700 12.5px/1 inherit;cursor:pointer;white-space:nowrap}
+.draw-char-group-chip small{font-size:11px;font-weight:700;opacity:.75}
+.draw-char-group-chip[aria-pressed=true]{background:var(--accent-soft);color:var(--accent-ink);border-color:transparent}
+.draw-char-group-chip[aria-pressed=true] small{opacity:.9}
+.draw-char-group-chip:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.draw-pick-empty{margin:10px 2px;text-align:center}
+.draw-pick-empty .text-button{display:inline-flex;min-height:32px;padding:2px 6px;font-size:12.5px}
+.draw-pick-group{padding:0 14px}
+.draw-pick-row{min-height:58px;padding:10px 0;gap:10px;align-items:center}
+.draw-pick-body{flex:1;min-width:0;display:grid;gap:3px}
+.draw-pick-head{display:flex;align-items:center;gap:6px;min-width:0}
+.draw-pick-head strong{flex:0 1 auto;min-width:0;font-size:15px;font-weight:800;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.draw-pick-tag{flex:none;display:inline-flex;align-items:center;max-width:44%;height:20px;padding:0 8px;border-radius:999px;font-size:11px;font-weight:700;line-height:1;background:var(--accent-soft);color:var(--accent-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.draw-pick-tag.is-look{background:var(--card2);color:var(--ink2);border:1px solid var(--line)}
+.draw-pick-look{font-size:12px;line-height:1.45;color:var(--ink2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}
+.draw-pick-look.is-empty{opacity:.72}
