@@ -13,23 +13,18 @@ import gomoku from './games/gomoku.js';
 import mines from './games/mines.js';
 import memory from './games/memory.js';
 import slide from './games/slide.js';
-import breakout from './games/breakout.js';
 import stack3 from './games/stack3.js';
-import parking from './games/parking.js';
 import water from './games/water.js';
 import suika from './games/suika.js';
 import tower from './games/tower.js';
 import hop from './games/hop.js';
 import minecart from './games/minecart.js';
-import fidget from './games/fidget.js';
-import plinko from './games/plinko.js';
 import jelly from './games/jelly.js';
 import blockblast from './games/blockblast.js';
 import nonogram from './games/nonogram.js';
 import mahjong from './games/mahjong.js';
 import solitaire from './games/solitaire.js';
 import bubble from './games/bubble.js';
-import landlord from './games/landlord.js';
 import reversi from './games/reversi.js';
 import ultimatettt from './games/ultimatettt.js';
 import chess from './games/chess.js';
@@ -40,18 +35,71 @@ import infinitettt from './games/infinitettt.js';
 import balatro from './games/balatro.js';
 import sudoku from './games/sudoku.js';
 import flow from './games/flow.js';
+import scoundrel from './games/scoundrel.js';
+import survivor from './games/survivor.js';
+import ballz from './games/ballz.js';
+import match3 from './games/match3.js';
+import battleship from './games/battleship.js';
 
-// Featured arcade, roguelike, AI board/card & decompression games first, then casual hits and classics.
+import orchard from './games/orchard.js';
+import liars from './games/liars.js';
+import pocket from './games/pocket.js';
+import auction from './games/auction.js';
+import doudizhu from './games/doudizhu.js';
+import tablemj from './games/tablemj.js';
+import squad from './games/squad.js';
+import outpost from './games/outpost.js';
+import tides from './games/tides.js';
+import nighttown from './games/nighttown.js';
+import fuse from './games/fuse.js';
+import railmap from './games/railmap.js';
+import mastermind from './games/mastermind.js';
+import klotski from './games/klotski.js';
+import loopover from './games/loopover.js';
+import lightsout from './games/lightsout.js';
+import quoridor from './games/quoridor.js';
+import hex from './games/hex.js';
+
+// Featured arcade, roguelike, strategy & puzzle games first; ordered across the 2-column grid so adjacent cards stay >=64deg apart in hue across all, solo, and versus tabs.
 export const GAMES = [
-  minecart, fidget, plinko, landlord, blockblast, bubble, mahjong, nonogram, solitaire,
-  balatro, sudoku, flow, chess, xiangqi, connect4, blackjack, infinitettt,
-  stack3, parking, water, suika, tower, hop, jelly,
-  g2048, snake, tetris, gomoku, reversi, ultimatettt, mines, memory, slide, breakout,
+  minecart, scoundrel,
+  balatro, sudoku,
+  survivor, ballz,
+  match3, flow,
+  battleship, ultimatettt,
+  snake, orchard,
+  auction, mastermind,
+  tower, infinitettt,
+  loopover, hex,
+  suika, jelly,
+  water, quoridor,
+  lightsout, squad,
+  blackjack, tides,
+  doudizhu, liars,
+  nighttown, g2048,
+  gomoku, railmap,
+  stack3, hop,
+  bubble, klotski,
+  mahjong, slide,
+  reversi, fuse,
+  mines, memory,
+  solitaire, blockblast,
+  tetris, chess,
+  outpost, tablemj,
+  pocket, xiangqi,
+  connect4, nonogram,
 ];
+const filters = {all: '全部', recent: '最近', solo: '单人', versus: '人机'};
+const versus = new Set([
+  battleship, liars, pocket, auction, doudizhu, tablemj, squad, tides, nighttown, fuse,
+  infinitettt, reversi, xiangqi, ultimatettt, blackjack, connect4, chess, gomoku,
+  mastermind, quoridor, hex,
+]);
 const scoreText = (game, n) => game.unit === '秒' ? `${n} 秒` : game.unit === '步' ? `${n} 步` : String(n);
 
 export function gamesApp(ctx) {
   const v = createView(ctx, 'games'), best = store(ctx.win, detail => ctx.api.reportDiagnostic?.('小游戏', detail, 'warn')), keys = new ctx.win.AbortController(), sounds = gameSounds(ctx.win);
+  let category = 'all';
   let pendingBest = 0, suspended = false;
   let game = null, play = null, paused = false, persistTimer = 0;
   let scoreEl = null, bestEl = null, overEl = null, lastScoreText = '', lastBestText = '';
@@ -59,12 +107,22 @@ export function gamesApp(ctx) {
 
   function renderList() {
     const records = best.summary(GAMES.map(g => g.id));
+    const lastPlayed = g => records.get(g.id).lastPlayed || 0;
+    let visible = GAMES;
+    if (category === 'recent') {
+      visible = GAMES.filter(lastPlayed).sort((a, b) => lastPlayed(b) - lastPlayed(a)).slice(0, 12);
+    } else if (category !== 'all') {
+      visible = GAMES.filter(g => versus.has(g) === (category === 'versus'));
+    }
+    const tabs = Object.entries(filters).map(([id, title]) =>
+      `<button type="button" data-game-filter="${id}" aria-pressed="${category === id}">${title}</button>`).join('');
     v.draw(heading('小游戏', '', 'Arcade')
-      + `<div class="game-list">${GAMES.map(g => {
+      + `<div class="segmented" role="group" aria-label="游戏分类">${tabs}</div>`
+      + `<div class="game-list">${visible.map(g => {
         const b = records.get(g.id).best;
         return `<button type="button" class="game-card" data-game="${g.id}" style="--game-accent:${g.accent};--game-accent-light:${g.accentLight}"><span class="game-icon" aria-hidden="true">${icon(g.icon)}<span class="game-art">${esc(g.art)}</span></span><strong>${esc(g.name)}</strong><small>${b ? `${g.lower ? '最好' : '最高'} ${esc(scoreText(g, b))}` : esc(g.note)}</small></button>`;
       }).join('')}</div>`
-      + '<p class="hint game-foot">最高分记在这个浏览器里。</p>');
+      + `<p class="hint game-foot">${visible.length ? '最高分记在这个浏览器里。' : '还没有最近玩过的游戏，去「全部」挑一款吧。'}</p>`);
   }
   function bar() {
     const b = best.best(game.id);
@@ -94,7 +152,7 @@ export function gamesApp(ctx) {
     lastBestText = bestEl ? bestEl.textContent : '';
     paused = suspended = false;
     let recordBefore = best.best(game.id);
-    if (!saved) best.played(game.id);
+    best.played(game.id, {resume: !!saved});
     play = game.make({doc: ctx.doc, win: ctx.win, host, saved, api: {
       /** A sound of the game (ui/games/sound.js), when sound is on. */
       sound: (name, options) => sounds.play(name, options),
@@ -148,6 +206,13 @@ export function gamesApp(ctx) {
   }
 
   v.root.addEventListener('pointerdown', () => sounds.unlock(), {signal: keys.signal});
+  v.on('click', '[data-game-filter]', el => {
+    if (category === el.dataset.gameFilter) return;
+    const focus = el.matches(':focus-visible');
+    category = el.dataset.gameFilter;
+    renderList();
+    if (focus) v.root.querySelector('[data-game-filter][aria-pressed=true]')?.focus({preventScroll: true});
+  });
   v.on('click', '[data-game]', el => open(el.dataset.game));
   v.on('click', '[data-action=game-pause]', () => {
     if (game?.live && !paused && play?.pause?.() !== false) { paused = true; showPause(); persist(); }

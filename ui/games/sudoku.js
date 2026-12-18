@@ -96,8 +96,8 @@ export function isSudokuSolved(grid, solution) {
 }
 
 export default {
-  id: 'sudoku', name: '数独', icon: 'grid', art: '9',
-  accent: '#228be6', accentLight: '#a5d8ff', unit: '秒', lower: true,
+  id: 'sudoku', name: '数独', icon: 'grid', art: '🔢',
+  accent: '#3b8ff5', accentLight: '#d6f8f5', unit: '秒', lower: true,
   note: '三档难度唯一解数独',
   how: '点格子再点下方数字填入；每行、每列与每个 3×3 宫内 1–9 不重复。支持草稿笔记、同数高亮、冲突提示与悔棋。',
   make({doc, win, host, api, saved}) {
