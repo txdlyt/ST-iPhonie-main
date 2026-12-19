@@ -38,3 +38,18 @@ test('本地文件：带文件的照旧存进文件', async () => {
   assert.equal(put[0].size, 10);
   assert.ok(put[0].blob);
 });
+
+import {nameFromLink, parseLinkLines} from '../core/sounds.js';
+test('从链接取名字：中文原样、%编码、带空格编码、后缀、参数', () => {
+  assert.equal(nameFromLink('https://tavo.thh.kdns.fr/ag-audio/骚逼被干到高潮翻白眼浪叫.m4a'), '骚逼被干到高潮翻白眼浪叫');
+  assert.equal(nameFromLink('https://tavo.thh.kdns.fr/ag-audio/%E6%B5%8B%E8%AF%95%E9%9F%B3%E9%A2%91%20%E6%A0%87%E9%A2%98.m4a?x=1#t'), '测试音频标题');
+  assert.equal(nameFromLink('https://a.b/c/knock.mp3'), 'knock');
+  assert.equal(nameFromLink('https://a.b/'), '');
+  assert.equal(nameFromLink('https://a.b/' + '测试音频标题'.repeat(5) + '.mp3').length, 20);
+  assert.equal(nameFromLink('https://a.b/%E6%B5%8.mp3'), '%E6%B5%8');
+});
+test('导入链接：只贴链接没写名字，名字取自文件名；写了名字的不变', () => {
+  const r = parseLinkLines('https://tavo.thh.kdns.fr/ag-audio/骚逼被干到高潮翻白眼浪叫.m4a\n敲门=https://a.b/x.mp3\nhttps://a.b/');
+  assert.deepEqual(r.rows.map(x => x.name), ['骚逼被干到高潮翻白眼浪叫', '敲门']);
+  assert.equal(r.bad, 1);
+});

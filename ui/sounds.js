@@ -9,7 +9,7 @@ import {lockSliders} from './slider-lock.js';
 import {icon} from './icons.js';
 import {saveFile} from '../download.js';
 import {
-  KIND_NAMES, SOUND_SOURCES, soundName,
+  KIND_NAMES, SOUND_SOURCES, soundName, nameFromLink,
   soundItemKey, buildSoundTree, applySoundTree, autoGroupBuiltInSounds,
 } from '../core/sounds.js';
 import {sfxMakeSheet} from './sounds-make.js';
@@ -386,15 +386,24 @@ export function soundsApp(ctx) {
       ${field('链接', input('url', '', 'url', 'maxlength="2000" placeholder="https://…/knock.mp3"'))}
       ${field('音量', select('volume', '1', volumeChoices(1)))}
       <div class="actions">${btn('keep-link', '保存', 'primary')}</div>`);
+    // 贴链接时名字自动取自文件名；名字是自己改过的就不再动
+    d.body.addEventListener('input', e => {
+      if (e.target?.dataset?.field !== 'url') return;
+      const nameBox = d.body.querySelector('[data-field="name"]');
+      if (!nameBox || (nameBox.value && nameBox.dataset.auto !== '1')) return;
+      const auto = nameFromLink(e.target.value);
+      nameBox.value = auto; nameBox.dataset.auto = auto ? '1' : '';
+    });
+    d.body.addEventListener('input', e => { if (e.target?.dataset?.field === 'name') e.target.dataset.auto = ''; });
     d.body.addEventListener('click', e => {
       const b = e.target.closest('[data-action="keep-link"]');
       if (!b) return;
       e.preventDefault();
       v.busy(b, async () => {
         const get = f => d.body.querySelector(`[data-field="${f}"]`).value;
-        const name = soundName(get('name'));
-        if (!name) throw Error('给声音起个名字');
         if (!/^https?:\/\/\S+$/i.test(get('url').trim())) throw Error('链接要以 http:// 或 https:// 开头');
+        const name = soundName(get('name')) || nameFromLink(get('url'));
+        if (!name) throw Error('给声音起个名字');
         await api.addSounds([{name, ...kindPatch(get('kind')), url: get('url').trim(), volume: Number(get('volume')), source: 'link'}]);
         d.close(); await render();
         ctx.notify('已添加链接「' + name + '」');

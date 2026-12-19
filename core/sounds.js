@@ -115,6 +115,13 @@ export function normalizeSounds(value) {
 
 /** A sound's name as the model and the library write it: no spaces or brackets, at most 20 characters. */
 export const soundName = value => String(value ?? '').replace(/[\s<>|｜"'`]+/g, '').slice(0, 20);
+/** 链接 → 声音名：取地址最后一段，%E8%… 这样的中文编码还原成汉字（原样写的中文也行），去掉 .m4a 之类的后缀。读不出来就是空。 */
+export function nameFromLink(url) {
+  let path = String(url ?? '').trim().replace(/[?#].*$/, '').replace(/^https?:\/\/[^/]*/i, '');
+  path = path.split('/').filter(Boolean).pop() || '';
+  try { path = decodeURIComponent(path); } catch { /* 编码不完整：用原样 */ }
+  return soundName(path.replace(/\.[A-Za-z0-9]{1,5}$/, ''));
+}
 
 // ---------- The tags ----------
 // Also reads the tags of the 声临其境 extension: <SFX>, <SFX_WAIT> (the reading waits for it), <Ambiance>.
@@ -372,7 +379,8 @@ export function parseLinkLines(text) {
   for (const line of String(text ?? '').split(/\r?\n/)) {
     const raw = line.trim();
     if (!raw || raw.startsWith('#')) continue;
-    const m = LINK_LINE.exec(raw);
+    // 只贴了链接没写名字：名字取自文件名
+    const m = LINK_LINE.exec(raw) || (/^https?:\/\/\S+$/i.test(raw) && nameFromLink(raw) ? [raw, nameFromLink(raw), raw] : null);
     if (!m) { bad++; continue; }
     let name = m[1].trim(), type = 'sfx';
     const prefix = /^(SFX_WAIT|SFX|Ambiance|Ambience|Music)_/i.exec(name);
