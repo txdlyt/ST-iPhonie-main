@@ -342,7 +342,7 @@ export function rolesApp(ctx) {
 
           ${field('固定着装 tag', textArea('outfitFixed', r.outfitFixed || '', 'class="code" rows="2" maxlength="600" placeholder="例如 black suit, white shirt, red tie"'), '这个角色平时穿的衣服，英文 tag。只在没有别的信息说他这一刻穿什么时才带：这个聊天里记着的当前服装、这张图的「服装」行、衣柜里穿着的，任何一个有了，这一栏就不带。\n\n建议把衣服从上面的「外貌 tag」挪到这里，外貌 tag 只留长相身材。')}
           ${field('外貌 自然语言', textArea('appearanceNl', r.appearanceNl || '', 'rows="3" maxlength="1500" placeholder="例如 四十二岁女性，黑色长发松散地挽在脑后，皮肤白皙，身材丰腴"'), '出图预设打开「出图块用自然语言」时，入画用这一栏；没打开就用上面的外貌 tag。两栏都写最省事，换预设不用改角色。\n\n用自然语言写，只写不会变的特征：年龄和性别、发型发色、瞳色、体型、肤色；衣服、表情、动作让模型按剧情写。哪一栏留空，就退回用另一栏。\n\n新角色第一次入画时，模型写的外貌会按当前预设的写法，自动填到对应的一栏。')}
-          ${field('固定负面', textArea('negative', r.negative || '', 'class="code" rows="2" maxlength="1000" placeholder="例如 glasses, short hair, freckles"'), '这个角色每次入画都不要出现的 tag，写总被画错的地方。\n\nNovelAI V4 以后这是这个人自己的负面；V3 和 ComfyUI 没有分人的负面，会合进整张图的。多人同框时，性别和人数类的词会自动去掉，不然会把别人也压掉。GPT 生图不读负面。')}
+          ${field('固定负面', textArea('negative', r.negative || '', 'class="code" rows="2" maxlength="1000" placeholder="例如 glasses, short hair, freckles"'), '这个角色每次入画都不要出现的 tag，写总被画错的地方。\n\nNovelAI V4 以后这是这个人自己的负面；V3 和 ComfyUI 没有分人的负面，会合进整张图的。多人同框时，性别和人数类的词会自动去掉，不然会把别人也压掉。通用生图不读负面。')}
           ${api.outfitsList ? field('这个聊天里现在穿的', textArea('outfitNow', outfitDraft ?? outfitFor(r.name), 'class="code" rows="2" maxlength="400" placeholder="' + (outfitNatural() ? '例如 白色衬衫，藏青色百褶裙，红色蝴蝶结' : '例如 white blouse, navy pleated skirt, red ribbon') + '"'), '出图预设打开「记住角色当前的服装」后，出图时模型会按这里接着画，换了衣服模型会更新它。这里可以手改，留空再保存就是清掉。只写衣服和配饰（出图块用自然语言的预设写中文，用 tag 的预设写 tag，两种分开记）；按聊天分开记：新聊天从头开始，回到旧聊天旧的还在。世界书里写的固定服装是起点，聊天里的换装优先。') : ''}
           <div class="actions role-try">${api.readLook ? btn('role-from-chat', icon('chat') + '从世界书/正文读取', 'secondary') : ''}${api.completeLook ? btn('role-complete', icon('paint') + '补全另一栏', 'secondary') : ''}${api.tagImage ? btn('role-from-image', icon('image') + '从图片提取', 'secondary') + '<input type="file" accept="image/*" data-role-image hidden>' : ''}${btn('role-try', icon('paint') + '试画一张', 'secondary')}${help('用现在写的外貌和负面、在用的画风画一张半身像，看看对不对，不用先保存。图也会存进相册。要扣 Anlas 或花钱时会先问。')}</div>
           ${tried && tried.id === (r.id || 'new') ? `<div class="role-tried"><img src="${esc(tried.url)}" alt="试画的图"></div>` : ''}
@@ -1352,7 +1352,7 @@ export function rolesApp(ctx) {
     const mine = tried && tried.id === (r.id || 'new');
     const tools = r.id ? `<div class="actions">${btn('role-ref-pick', r.ref ? '换一张' : '从相册选', 'secondary small')}${mine ? btn('role-ref-tried', '用试画这张', 'secondary small') : ''}${r.ref ? btn('role-ref-clear', '去掉', 'text-button small') : ''}</div>` : '<p class="hint">先保存角色，再放参考图。</p>';
     return field('参考图', `<div class="role-ref">${r.ref ? `<img src="${esc(r.ref.thumb)}" alt="${esc(r.name || '角色')}的参考图">` : ''}${tools}</div>`,
-      'GPT 画到这个人时，会照着这张图画脸、发型、身材和平常的衣服；画风、动作和场景还是按提示词。正文配图、聊天照片、朋友圈、查手机和绘本都会带上，没放图的人和以前一样。\n\n每多带一张图，GPT 画这张的费用就多一点。中转要支持改图接口（/images/edits），不支持时这张先不带参考图照常画；GPT 的地址是酒馆转发（/proxy/ 开头）或者模型是 dall-e-3 时也带不了。NovelAI 正文配图也可以用这张图。在「设置 → 正文 → 正文出图」开启「使用 NovelAI 角色参考图」，穿搭按剧情画。\n\n图存在酒馆里：同一个酒馆的每台设备都能用，删掉相册里的原图它也还在。');
+      '通用生图（OpenAI / Gemini / 中转）画到这个人时，会照着这张图画脸、发型、身材和平常的衣服；画风、动作和场景还是按提示词。正文配图、聊天照片、朋友圈、查手机和绘本都会带上，没放图的人和以前一样。\n\n每多带一张图，云端接口的输入费用会多一点。OpenAI 图像接口需要中转支持改图接口（/images/edits），不支持时这张先不带参考图照常画；OpenAI 对话生图（Nano Banana 等）与 Gemini 原生直接随请求附带图片。NovelAI 正文配图也可以用这张图。在「设置 → 正文 → 正文出图」开启「使用 NovelAI 角色参考图」，穿搭按剧情画。\n\n图存在酒馆里：同一个酒馆的每台设备都能用，删掉相册里的原图它也还在。');
   }
   async function putRef(el, blob) {
     const target = current, id = target?.id;

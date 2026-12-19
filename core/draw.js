@@ -372,7 +372,7 @@ export function defaultDraw() {
   return {enabled: false, auto: true, guard: true, fold: false, mode: 'separate', strip: true, engine: 'nai', gpt: defaultGpt(), comfy: defaultComfy(), pixai: defaultPixai(),
     connections: {nai: normalizeImageConnections('nai'), gpt: normalizeImageConnections('gpt')},
     queue: {gap: 3, retries: 4, cloud: {enabled: false, kind: 'room', url: '', room: ''}}, relay: {url: '', assumeOpus: false}, vibe: defaultVibe(), params: defaultDrawParams(),
-    chunks: [], chunkGroups: [], storyNaiRef: false, storyTavern: false, compatGallery: false, selectionDraw: true, stream: false, autoDownload: false, locks: [], grid: normalizeGrid(), positionGrid: normalizePositionGrid(), maskLook: normalizeMaskLook(), styles: [structuredClone(DEFAULT_STYLE)], styleGroups: [], activeStyle: 'default', presets: [structuredClone(DEFAULT_PRESET)], activePreset: 'default'};
+    chunks: [], chunkGroups: [], storyNaiRef: false, storyTavern: false, compatGallery: false, selectionDraw: true, randomStyle: false, stream: false, autoDownload: false, locks: [], grid: normalizeGrid(), positionGrid: normalizePositionGrid(), maskLook: normalizeMaskLook(), styles: [structuredClone(DEFAULT_STYLE)], styleGroups: [], activeStyle: 'default', presets: [structuredClone(DEFAULT_PRESET)], activePreset: 'default'};
 }
 
 /** 画风 groups made tidy, in place. */
@@ -412,10 +412,10 @@ export function normalizeImageConnections(engine, value, legacy = {}) {
     if (!/^[\w-]{1,64}$/.test(id) || ids.has(id)) id = crypto.randomUUID();
     ids.add(id);
     const name = String(row.name || '未命名连接').trim().slice(0, 60) || '未命名连接';
-    if (engine === 'gpt') { const g = normalizeGpt(row); presets.push({id, name, url: g.url, model: g.model}); }
+    if (engine === 'gpt') { const g = normalizeGpt(row); presets.push({id, name, url: g.url, model: g.model, protocol: g.protocol}); }
     else { let url = ''; try { url = relayUrl(row.url, ''); } catch { /* an address that does not read: straight to NovelAI */ } presets.push({id, name, url, assumeOpus: !!row.assumeOpus}); }
   }
-  if (!presets.length) presets.push(engine === 'gpt' ? {id: 'default', name: '默认连接', url: '', model: 'gpt-image-1'} : {id: 'default', name: '默认连接', url: '', assumeOpus: false});
+  if (!presets.length) presets.push(engine === 'gpt' ? {id: 'default', name: '默认连接', url: '', model: 'gpt-image-1', protocol: 'auto'} : {id: 'default', name: '默认连接', url: '', assumeOpus: false});
   return {active: presets.some(p => p.id === value?.active) ? value.active : presets[0].id, presets};
 }
 
@@ -423,7 +423,7 @@ export function normalizeImageConnections(engine, value, legacy = {}) {
 export function applyImageConnection(draw, engine) {
   const group = draw.connections[engine], p = group.presets.find(p => p.id === group.active);
   if (engine === 'nai') draw.relay = {url: p.url, assumeOpus: p.assumeOpus};
-  else Object.assign(draw.gpt, {url: p.url, model: p.model});
+  else Object.assign(draw.gpt, {url: p.url, model: p.model, protocol: p.protocol || 'auto'});
 }
 
 const text = (value, max) => String(value ?? '').slice(0, max);
@@ -438,6 +438,7 @@ export function normalizeDraw(value) {
   d.enabled = !!d.enabled;
   d.auto = d.auto !== false;
   d.selectionDraw = d.selectionDraw !== false;
+  d.randomStyle = d.randomStyle === true;
   d.compatGallery = d.compatGallery === true;
   d.storyNaiRef = d.storyNaiRef === true;
   d.storyTavern = d.storyTavern === true;
@@ -460,7 +461,7 @@ export function normalizeDraw(value) {
     const group = d.connections[engine], p = group.presets.find(p => p.id === group.active);
     // Existing settings editors still write these fields; they belong to the selected preset.
     if (engine === 'nai' && value.relay) Object.assign(p, d.relay);
-    if (engine === 'gpt' && value.gpt) Object.assign(p, {url: d.gpt.url, model: d.gpt.model});
+    if (engine === 'gpt' && value.gpt) Object.assign(p, {url: d.gpt.url, model: d.gpt.model, protocol: d.gpt.protocol || 'auto'});
     applyImageConnection(d, engine);
   }
   d.vibe = normalizeVibeSettings(d.vibe);
@@ -547,6 +548,15 @@ export const PIXAI_STYLE = Object.freeze({id: 'pixai-record', name: '记录', ar
 export const activeStyle = draw => draw.engine === 'pixai' ? PIXAI_STYLE : draw.styles.find(s => s.id === styleIdFor(draw)) || draw.styles[0];
 /** The 出图块格式 of a preset: the tag one, or the 自然语言 one when the preset says so (柏宝绘 writes its own). */
 const drawFormat = (settings, p, plan = false) => { const key = (plan ? 'planFormat' : 'format') + (p?.natural === true && !isBaibai(p) ? 'Nl' : ''); return pictureTemplate(settings, promptTemplate(settings.promptRules, 'draw-story', key), key); };
+/** Picks a random style from draw.styles, avoiding avoidId when at least 2 styles exist. */
+export function pickRandomStyle(draw, {avoidId = '', rng = Math.random} = {}) {
+  const styles = Array.isArray(draw?.styles) ? draw.styles : [];
+  if (!styles.length) return null;
+  if (styles.length === 1) return styles[0];
+  const pool = avoidId ? styles.filter(s => s.id !== avoidId) : styles;
+  const list = pool.length ? pool : styles;
+  return list[Math.floor(Math.max(0, Math.min(0.999999, Number(rng()) || 0)) * list.length)];
+}
 const activePreset = (draw, preset) => preset || draw.presets.find(x => x.id === draw.activePreset) || draw.presets[0];
 /** Does the preset in use write its picture blocks in natural language? (柏宝绘 never does.) */
 export const naturalLooks = settings => { const p = settings?.draw ? activePreset(settings.draw) : null; return p?.natural === true && !isBaibai(p); };
@@ -1463,22 +1473,25 @@ export function sizeFor(params, size) {
  * (fixed appearance from the 角色 App or the block's 新外貌 line, then this picture's tags and sentence).
  * names: the people in the picture. text: the message, used by older one-line tags that name nobody we know.
  */
-export function pictureInputs(settings, tag, text = '', {wardrobeTags = null, outfitNow = [], appearanceChanges = []} = {}) {
-  const spec = tag.spec, out = spec?.whole && !spec.cast.length ? wholeInputs(settings, spec) : pictureInputsOf(settings, tag, text, wardrobeTags, outfitNow, appearanceChanges);
+export function pictureInputs(settings, tag, text = '', {wardrobeTags = null, outfitNow = [], appearanceChanges = [], styleOverride = null} = {}) {
+  const spec = tag.spec, out = spec?.whole && !spec.cast.length ? wholeInputs(settings, spec, styleOverride) : pictureInputsOf(settings, tag, text, wardrobeTags, outfitNow, appearanceChanges, styleOverride);
   // The block's own 负面 line (柏宝绘 writes one for each picture) joins the 画风's negative.
   if (spec?.negative) out.negative = mergeTags(out.negative, spec.negative);
   return out;
 }
 /** A block that holds everyone's looks in its own tags (原样): drawn as written, with no looks added from the 角色 App. */
-function wholeInputs(settings, spec) {
-  const draw = settings.draw, style = activeStyle(draw);
+function wholeInputs(settings, spec, styleOverride = null) {
+  const draw = settings.draw, style = styleOverride || activeStyle(draw);
   const sized = {...draw.params, ...sizeFor(draw.params, spec.size)}, params = draw.guard ? guardParams(sized) : sized;
   const head = [style.artist, style.positive].map(x => (x || '').trim()).filter(Boolean);
   return {prompt: [...head, spec.tags, spec.nl].filter(Boolean).join(', '), negative: style.negative.trim(), characters: [], names: [], params};
 }
-function pictureInputsOf(settings, tag, text = '', wardrobeTags = null, outfitNow = [], appearanceChanges = []) {
-  const draw = settings.draw, style = activeStyle(draw), spec = tag.spec;
-  const sized = {...draw.params, ...sizeFor(draw.params, spec?.size)};
+function pictureInputsOf(settings, tag, text = '', wardrobeTags = null, outfitNow = [], appearanceChanges = [], styleOverride = null) {
+  const draw = settings.draw, style = styleOverride || activeStyle(draw), spec = tag.spec;
+  const baseParams = (styleOverride && draw.engine === 'nai' && styleOverride.params)
+    ? normalizeDrawParams({...draw.params, ...styleOverride.params})
+    : draw.params;
+  const sized = {...baseParams, ...sizeFor(baseParams, spec?.size)};
   const params = draw.guard ? guardParams(sized) : sized;
   const head = [style.artist, style.positive].map(x => (x || '').trim()).filter(Boolean);
   // 固定着装 (a role's own field): worn when nothing says what this person has on right now; the chat's 当前服装, this block's 服装 line or the 衣柜 take its place.

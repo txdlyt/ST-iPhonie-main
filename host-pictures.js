@@ -1,4 +1,4 @@
-import {storyDrawSource, storyRefCandidates} from './core/draw.js';
+import {storyDrawSource, storyRefCandidates, activeStyle, pickRandomStyle} from './core/draw.js';
 import {findChatScroller, preserveChatScroll} from './host-scroll.js';
 import {replacePicture,storyPickerContext} from './ui/replace-picture.js';
 import {replyBody, replyRevision} from './core/reply-revision.js';
@@ -62,7 +62,8 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     storyLooks.set(message, {text, skip, events});
     return events;
   }
-  function inputsFor(s, tag, text = '', message = null) {
+  let lastRandomStyleId = '';
+  function inputsFor(s, tag, text = '', message = null, styleOverride = null) {
     const appearanceChanges = [];
     if (message && s.routes.some(r => r.storyAppearance === true)) {
       const chat = context()?.chat || [], end = chat.indexOf(message), skip = s.narration?.skip;
@@ -76,7 +77,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         appearanceChanges.push(...event.spec.appearanceChanges);
       }
     }
-    return pictureInputs(s, tag, text, {wardrobeTags: wardrobeTags?.(), outfitNow: outfitsList(), appearanceChanges});
+    return pictureInputs(s, tag, text, {wardrobeTags: wardrobeTags?.(), outfitNow: outfitsList(), appearanceChanges, styleOverride});
   }
   const jobs = new Map(); // queue key -> {state: 'generating'|'error', message}
   const folds = new Map(); // `${id}:${hash}` -> true/false, this session's fold choice per picture
@@ -175,7 +176,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const quote = backend.drawQuote(params, {refs});
     if (quote.free === true) return 'free';
     if (!interactive) return false;
-    const why = (who ? `「${who}」想用小手机画一张图。\n` : '') + (engine === 'gpt' ? 'GPT 生图每张都要花钱（按 OpenAI 或中转的价格）。' : quote.free === null ? '暂时读不到 NovelAI 订阅信息，无法确认是否免费。' : '按当前参数和订阅，这张图会扣 Anlas。');
+    const why = (who ? `「${who}」想用小手机画一张图。\n` : '') + (engine === 'gpt' ? '通用生图每张都要花钱（按所连接口的价格）。' : quote.free === null ? '暂时读不到 NovelAI 订阅信息，无法确认是否免费。' : '按当前参数和订阅，这张图会扣 Anlas。');
     const note = batchNote || (quote.referenceAnlas ? `参考图额外 +${quote.referenceAnlas} Anlas。` : '');
     return globalThis.confirm([why, note, '确定要生成吗？'].filter(Boolean).join('\n')) ? 'paid' : false;
   }
@@ -243,7 +244,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     if (!message || preparingImages.has(key) || selectionJobs.has(message)) return;
     if (jobs.get(key)?.state === 'generating') { if (interactive) notice('这张图已经在画了（或卡在队列里）。点「取消」后再重画'); return; }
     const source = storyDrawSource(settings().draw);
-    let inputs, plan, current;
+    let inputs, plan, current, pickedStyle = null;
     preparingImages.add(key);
     scheduleRender([id]);
     try {
@@ -252,7 +253,16 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         const live = context().chat[id];
         if (!sameStoryMsg(live, message) || live.swipe_id !== swipe || storyDrawSource(settings().draw) !== source || (valid && !valid()) || selectionJobs.has(message)) return;
       }
-      inputs = prepared?.inputs ?? inputsFor(settings(), tag, message.mes, message);
+      const curDraw = settings().draw;
+      if (prepared) {
+        pickedStyle = prepared.style || activeStyle(curDraw);
+      } else if (curDraw?.randomStyle === true && (curDraw.styles?.length || 0) >= 2) {
+        pickedStyle = pickRandomStyle(curDraw, {avoidId: lastRandomStyleId});
+        if (pickedStyle?.id) lastRandomStyleId = pickedStyle.id;
+      } else {
+        pickedStyle = activeStyle(curDraw);
+      }
+      inputs = prepared?.inputs ?? inputsFor(settings(), tag, message.mes, message, curDraw?.randomStyle === true && (curDraw.styles?.length || 0) >= 2 ? pickedStyle : null);
       plan = prepared?.plan ?? storyReferences(message, tag, inputs);
       current = () => {
         const live = context().chat[id];
@@ -280,7 +290,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       const now = context().chat[id];
       if (sameStoryMsg(now, message) && now.swipe_id === swipe && parsePictures(now.mes).some(t => t.hash === tag.hash)) {
         const list = versionsOf(stored(now, tag.hash));
-        list.push({url, photoId: result.photoId, seed: result.seed, width: result.params.width, height: result.params.height, model: result.params.model, steps: result.params.steps, style: result.style, prompt: tag.prompt, characters: inputs.names, referenceRole: plan.name, at: Date.now()});
+        list.push({url, photoId: result.photoId, seed: result.seed, width: result.params.width, height: result.params.height, model: result.params.model, steps: result.params.steps, style: result.style, prompt: tag.prompt, characters: inputs.names, referenceRole: plan.name, ...(pickedStyle?.name ? {styleName: pickedStyle.name} : {}), at: Date.now()});
         keep(now, tag.hash, list, list.length - 1);
         await context().saveChat();
         if (settings().general.hideStoryWaves) redrawMessage(id, now);
@@ -747,11 +757,11 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   }
 
   /** The engine drawing, by its own name (PixAI 反代 speaks NovelAI's interface; it is still not NovelAI). */
-  const engineName = () => ({nai: 'NovelAI', gpt: 'GPT 生图', comfy: 'ComfyUI', pixai: 'PixAI 反代'})[settings().draw.engine] || 'NovelAI';
+  const engineName = () => ({nai: 'NovelAI', gpt: '通用生图', comfy: 'ComfyUI', pixai: 'PixAI 反代'})[settings().draw.engine] || 'NovelAI';
 
   /** What the queue says about a job, for the placeholder. */
   function queueText(key) {
-    const engine = jobs.get(key)?.engine || settings().draw.engine, name = {nai: 'NovelAI', gpt: 'GPT 生图', comfy: 'ComfyUI', pixai: 'PixAI 反代'}[engine] || '绘图服务';
+    const engine = jobs.get(key)?.engine || settings().draw.engine, name = {nai: 'NovelAI', gpt: '通用生图', comfy: 'ComfyUI', pixai: 'PixAI 反代'}[engine] || '绘图服务';
     if (engine !== 'nai') return `${name} 正在画……`;
     const job = backend.drawQueue?.get?.(key);
     if (!job) return `${name} 正在画……`;
@@ -789,7 +799,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const inputs = state === 'idle' && s.draw.enabled && backend.drawReady() ? inputsFor(s,tag,message.mes,message) : null;
     const plan = inputs ? storyReferences(message, tag, inputs) : noReferences;
     const quote = inputs && !plan.pending ? backend.drawQuote?.(inputs.params, {refs:plan.refs}) : null;
-    const reason = state === 'idle' ? (!s.draw.enabled ? '正文出图没有开启' : !backend.drawReady() ? backend.drawMissing() : s.draw.mode === 'manual' ? '等待手动配图' : !s.draw.auto ? '自动出图已关闭' : s.draw.engine === 'gpt' ? 'GPT 生图每张都要花钱' : quote?.free === false || quote?.paid ? '这张图预计会扣点' : quote?.free === null ? '当前连接无法确认免费额度' : '这张图没有自动生成') : '';
+    const reason = state === 'idle' ? (!s.draw.enabled ? '正文出图没有开启' : !backend.drawReady() ? backend.drawMissing() : s.draw.mode === 'manual' ? '等待手动配图' : !s.draw.auto ? '自动出图已关闭' : s.draw.engine === 'gpt' ? '通用生图每张都要花钱' : quote?.free === false || quote?.paid ? '这张图预计会扣点' : quote?.free === null ? '当前连接无法确认免费额度' : '这张图没有自动生成') : '';
     const paidSource = state === 'idle' && s.draw.enabled && s.draw.mode !== 'manual' && s.draw.auto && backend.drawReady() &&
       (s.draw.engine === 'gpt' || quote?.free === false || quote?.free === null) ? storyDrawSource(s.draw) : '';
     const refNote = plan.pending ? '正在读取角色参考图' : quote?.referenceAnlas ? `${plan.name} · 参考图额外 +${quote.referenceAnlas} Anlas` : '';
@@ -1364,6 +1374,36 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         watch ||= new MutationObserver(() => { if (!document.querySelector('.sttts-viewer')) flush(); });
         watch.observe(document.body, {childList: true});
       };
+      const canSwitchStyle = () => (settings()?.draw?.styles?.length || 0) >= 2 && typeof backend.saveDraw === 'function';
+      const openStylePanel = async vctx => {
+        const {buildStylePicker} = await import('./host-style-picker.js');
+        const picker = buildStylePicker({
+          doc: document,
+          theme: 'viewer',
+          getDraw: () => settings()?.draw,
+          onPick: style => {
+            backend.saveDraw({activeStyle: style.id, randomStyle: false});
+            vctx.paintActions();
+            notice(`已切换画风：${style.name}`);
+            return true;
+          },
+          onRoll: style => {
+            backend.saveDraw({activeStyle: style.id, randomStyle: false});
+            vctx.paintActions();
+            notice(`随机抽到画风：${style.name}`);
+            return true;
+          },
+          onToggleRandom: on => {
+            backend.saveDraw({randomStyle: on});
+            vctx.paintActions();
+            notice(on ? '已开启：每次正文生图随机换画风' : '已关闭每次随机换画风');
+            return true;
+          },
+          onBack: () => vctx.back(),
+          onRedraw: () => { vctx.close(); act('redo', id, message, tag); },
+        });
+        vctx.showPanel(picker.el, picker.focus);
+      };
       // (fork) The versions next to the one shown are fetched once it has loaded, so ‹ › finds them already there.
       // (fork) The viewer opens as soon as its code is there; the list of 收藏 only changes the heart on its button when it arrives.
       Promise.resolve(backend.favoritePhotoIds?.()).catch(() => null).then(ids => { hearts = new Set(ids || []); viewer?.refresh?.(); });
@@ -1372,30 +1412,37 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         actions: [
           {label: i => list[i].photoId && hearts.has(list[i].photoId) ? '♥ 已收藏' : '♡ 收藏', run: i => toggleHeart(message, tag, list, i).then(() => false, error => { notice(error.message); return false; })},
           downloadAction(document, downloadPick(list), notice),
-          {label: '重画', run: () => act('redo', id, message, tag)},
-          {label: '改提示词再画', run: () => rewrite(id, tag).then(ok => ok ? undefined : false, error => { notice(error.message); return false; })},
-          {label: '在绘图中打开', run: () => act('open', id, message, tag)},
-          {label: '收起', run: () => act('fold', id, message, tag)},
-          {label: '删除这版', danger: true, run: i => { pick(i); return remove(id, tag).then(done => done ? undefined : false, error => { notice(error.message); return false; }); }},
-          {label:'替换图片',run:()=>replacePicture(storyPickerContext(document,notice),backend.api(),()=>viewer.close(),async photoId=>{
-            const photo=await backend.library.getPhoto(photoId);
-            if(!photo?.blob) throw Error('图片已不存在');
-            const stamp='st-iphonie-'+Date.now(),url=await storedUrl(photo.blob,photoId,stamp);
-            if(context().chat[id]!==message || message.swipe_id!==swipe || !parsePictures(message.mes).some(t=>t.hash===tag.hash)) {
-              await removeFile(url).catch(()=>{});
-              throw Error('正文已变化，请重新打开插图');
-            }
-            const versions=[...versionsOf(stored(message,tag.hash)),{url,photoId,at:Date.now(),prompt:tag.prompt}];
-            const previous=stored(message,tag.hash);
-            keep(message,tag.hash,versions,versions.length-1);
-            const changed=stored(message,tag.hash);
-            try { await context().saveChat(); }
-            catch(error) {
-              if(stored(message,tag.hash)===changed) message.extra.sttts_pics[tag.hash]=previous;
-              throw error;
-            }
-            scheduleRender([id]);
-          }).run()}
+          {label: '重画', run: () => act('redo', id, message, tag)}
+        ],
+        moreActions: [
+          {group: '画面与画风', items: [
+            ...(canSwitchStyle() ? [{label: '切换画风', sub: () => settings()?.draw?.randomStyle ? '每次随机' : (activeStyle(settings().draw)?.name || ''), wide: true, run: (i, vctx) => openStylePanel(vctx).then(() => false, error => { notice(error.message); return false; })}] : []),
+            {label: '改提示词再画', run: () => rewrite(id, tag).then(ok => ok ? undefined : false, error => { notice(error.message); return false; })},
+            {label: '在绘图中打开', run: () => act('open', id, message, tag)}
+          ]},
+          {group: '管理', items: [
+            {label: '替换图片', run: () => replacePicture(storyPickerContext(document, notice), backend.api(), () => viewer.close(), async photoId => {
+              const photo = await backend.library.getPhoto(photoId);
+              if (!photo?.blob) throw Error('图片已不存在');
+              const stamp = 'st-iphonie-' + Date.now(), url = await storedUrl(photo.blob, photoId, stamp);
+              if (context().chat[id] !== message || message.swipe_id !== swipe || !parsePictures(message.mes).some(t => t.hash === tag.hash)) {
+                await removeFile(url).catch(() => {});
+                throw Error('正文已变化，请重新打开插图');
+              }
+              const versions = [...versionsOf(stored(message, tag.hash)), {url, photoId, at: Date.now(), prompt: tag.prompt}];
+              const previous = stored(message, tag.hash);
+              keep(message, tag.hash, versions, versions.length - 1);
+              const changed = stored(message, tag.hash);
+              try { await context().saveChat(); }
+              catch (error) {
+                if (stored(message, tag.hash) === changed) message.extra.sttts_pics[tag.hash] = previous;
+                throw error;
+              }
+              scheduleRender([id]);
+            }).run()},
+            {label: '收起', run: () => act('fold', id, message, tag)},
+            {label: '删除这版', wide: true, center: true, danger: true, run: i => { pick(i); return remove(id, tag).then(done => done ? undefined : false, error => { notice(error.message); return false; }); }}
+          ]}
         ]}))).catch(error => notice(error.message));
     }
     if (action === 'delete') remove(id, tag).catch(error => notice(error.message));
@@ -1405,6 +1452,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     return [
       ['画风', v.style || ''],
       ['模型', NAI_MODEL_NAMES?.[v.model] || v.model],
+      ...(v.styleName ? [['画风', v.styleName]] : []),
       ['尺寸', v.width && v.height ? `${v.width} × ${v.height}` : ''],
       ...(v.referenceRole ? [['参考角色', v.referenceRole]] : []),
       ['步数', v.steps],

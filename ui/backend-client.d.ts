@@ -309,6 +309,8 @@ export interface DrawPositionGrid { type: 'none' | 'thirds' | 'golden' | 'grid';
 export interface DrawMaskLook { color: string; opacity: number; border: boolean; pattern: 'solid' | 'stripes' | 'dots' | 'crosshatch' | 'grid' | 'checker' | 'hearts'; }
 export interface DrawSettings {
     selectionDraw?: boolean;
+    /** Whether each story illustration picks a random 画风 automatically (avoiding immediate repeats). */
+    randomStyle?: boolean;
     compatGallery?: boolean;
     storyNaiRef?: boolean;
     /** 正文图片同时存到酒馆的图片文件夹（false：只存本机相册，聊天里记 album:地址）。 */
@@ -372,7 +374,7 @@ export interface VibeSettings { enabled: boolean; use: { kind: '' | 'group' | 'v
 export interface VibeSummary { id: string; name: string; thumb: string; strength: number; ie: number; image: boolean; keys: string[]; ready?: string[]; ies?: Record<string, number[]>; }
 /** The vibes a picture would use: encode = how many need encoding first (2 Anlas each), over = left out by the free-tier guard. */
 export interface VibePlan { on: boolean; model: boolean; used: Array<{ id: string; name: string; strength: number; encode: boolean }>; skipped: Array<{ name: string; why: 'missing' | 'model' | 'no-encoding' }>; over: number; encode: number; extra: number; }
-export interface DrawSettingsPatch { storyNaiRef?: boolean; storyTavern?: boolean; compatGallery?: boolean; selectionDraw?: boolean; storyPaidSource?: string; mode?: 'separate' | 'inline' | 'manual'; strip?: boolean; chunks?: PromptChunk[]; stream?: boolean; autoDownload?: boolean; locks?: string[]; grid?: DrawGrid; positionGrid?: Partial<DrawPositionGrid>; maskLook?: Partial<DrawMaskLook>; enabled?: boolean; auto?: boolean; guard?: boolean; fold?: boolean; queue?: Partial<DrawQueueSettings>; params?: Partial<DrawParams>; activeStyle?: string; activePreset?: string; relay?: Partial<{ url: string; assumeOpus: boolean }>; vibe?: Partial<VibeSettings>; engine?: DrawEngine; gpt?: Partial<GptImageSettings>; comfy?: Partial<ComfySettings>; pixai?: Partial<PixaiSettings>; }
+export interface DrawSettingsPatch { storyNaiRef?: boolean; storyTavern?: boolean; compatGallery?: boolean; selectionDraw?: boolean; randomStyle?: boolean; storyPaidSource?: string; mode?: 'separate' | 'inline' | 'manual'; strip?: boolean; chunks?: PromptChunk[]; stream?: boolean; autoDownload?: boolean; locks?: string[]; grid?: DrawGrid; positionGrid?: Partial<DrawPositionGrid>; maskLook?: Partial<DrawMaskLook>; enabled?: boolean; auto?: boolean; guard?: boolean; fold?: boolean; queue?: Partial<DrawQueueSettings>; params?: Partial<DrawParams>; activeStyle?: string; activePreset?: string; relay?: Partial<{ url: string; assumeOpus: boolean }>; vibe?: Partial<VibeSettings>; engine?: DrawEngine; gpt?: Partial<GptImageSettings>; comfy?: Partial<ComfySettings>; pixai?: Partial<PixaiSettings>; }
 /** gap: seconds between two NovelAI requests (0-60). retries: how often an "account busy" (429) is retried (0-10). */
 export interface DrawQueueSettings { gap: number; retries: number; cloud: CloudQueueSettings; }
 /** Shared queue service (cloud-queue/worker.js) that everyone using one NovelAI account joins with the same room code. */
@@ -599,6 +601,13 @@ export interface ChatThread {
  id: string; type: 'dm' | 'group'; name: string; members: string[]; silenced?: Record<string, number>; unread: number; pinned: boolean; muted: boolean; createdAt: number; updatedAt: number; messages: ChatMessage[]; friend?: ChatFriendState; /** 黑名单: what they sent meanwhile (held, never in the chat) and their 好友申请; refused: when the user last turned one down. The list carries count instead of held. */ blocked?: {at: number; held?: {kind: string; text: string; at: number}[]; count?: number; requests: {text: string; at: number}[]; refused?: number; reason?: string}; /** 重新回复的版本 of the last round: what the user's message it answers is, each version's messages, which one shows. */ alts?: {after: string; versions: ChatMessage[][]; shown: number}; }
 /** streak: 聊天火花, days in a row both sides wrote. */
 export interface ChatThreadSummary extends Omit<ChatThread, 'messages' | 'alts'> { count: number; last: ChatMessage | null; streak: number; }
+export interface ChatThreadWindowOptions { limit?: number; beforeId?: string; afterId?: string; aroundId?: string; fromId?: string; startId?: string; fallbackStart?: number; }
+export interface ChatThreadWindow extends ChatThread {
+    totalMessages: number; windowStart: number; windowEnd: number;
+    hasOlder: boolean; olderCount: number; hasNewer: boolean; newerCount: number;
+    lastMessageId: string | null; lastContactAt?: number; unreadAnchorId?: string | null;
+    lastRoundAfter?: string; openBoards?: ChatMessage[]; partial: boolean;
+}
 export type ChatMessageInput = Omit<ChatMessage, 'id' | 'at'>;
 export interface PromptPlanEntry {
     key: string;
@@ -784,7 +793,7 @@ export type BackendEvent =
     | { type: 'phone'; revision: number; preferences: PhonePreferences }
     | { type: 'draw'; revision: number; phase?: 'generating' | 'done' | 'error' | 'cancelled'; message?: string; subscription?: NovelAISubscription; queue?: DrawJob[]; /** Why the cloud queue could not be used, when it could not. */ cloud?: string }
     /** A chat changed; typing is set while a reply is being generated. threadId is null when a chat was created. */
-    | { type: 'chat'; revision: number; threadId: string | null; typing?: boolean; searchStatus?: string; bring?: boolean; friend?: boolean; request?: boolean; held?: boolean; incoming?: {from: string; text: string; kind: string; count: number} }
+    | { type: 'chat'; revision: number; threadId: string | null; reason?: 'read'; typing?: boolean; searchStatus?: string; bring?: boolean; friend?: boolean; request?: boolean; held?: boolean; incoming?: {from: string; text: string; kind: string; count: number} }
     | { type: 'albums' | 'looks' | 'logs' | 'paint' | 'ledger' | 'wardrobe' | 'theater' | 'partition' | 'references' | 'journal'; revision: number }
     | { type: 'forum' | 'peek'; revision: number; busy?: boolean }
     | { type: 'sounds'; revision: number; busy?: boolean; missing?: boolean }
@@ -1438,7 +1447,8 @@ export interface BackendFacade {
     /** Messages holding these words, the newest first, with the words around each find. */
     searchChatMessages(query: string, options?: {limit?: number; around?: number; tail?: number}): Promise<{hits: {thread: string; id: string; from: string; at: number; before: string; hit: string; after: string}[]; total: number}>;
     listThreads(): Promise<ChatThreadSummary[]>;
-    getThread(id: string): Promise<ChatThread | null>;
+    getThread(id: string, options?: ChatThreadWindowOptions): Promise<ChatThread | null>;
+    getThreadWindow(id: string, options?: ChatThreadWindowOptions): Promise<ChatThreadWindow | null>;
     /** 重新回复的版本: another version of the chat's last round shows (the one showing is kept among them). */
     chatShowVersion(id: string, index: number): Promise<ChatThread>;
     chatUnread(): Promise<number>;
@@ -1492,7 +1502,7 @@ export interface BackendFacade {
     deleteChatMessages(id: string, ids: string[]): Promise<ChatThread>;
     /** {state, openedBy} for a red packet or transfer, or {recall: true} to withdraw a message. */
     updateChatMessage(id: string, messageId: string, patch: { text?: string; translation?: string; state?: string; openedBy?: string; recall?: boolean; photoId?: string; imageTags?: string; imageVersions?: string[] }): Promise<ChatThread>;
-    markThreadRead(id: string): Promise<ChatThread>;
+    markThreadRead: { (id: string, options: { upTo?: string | null; receiptOnly: true }): Promise<Pick<ChatThread, 'id' | 'unread'>>; (id: string, options?: { upTo?: string | null; receiptOnly?: false }): Promise<ChatThread>; };
     /** Plays a voice message through the normal player. */
     /** Plays one voice line, or several in a row (a voicemail). */
     speak(line: SpokenLine | SpokenLine[]): Promise<void> | void;
@@ -1716,7 +1726,9 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     storySendPlan?(): string;
     storyTestModel?(kind: string): Promise<boolean>;
     storyFetchModels?(options?: { kind?: 'llm' | 'queryRewrite' | 'embedding' | 'rerank'; baseUrl?: string; apiKey?: string; viaTavern?: boolean; reuse?: boolean; embeddingProvider?: string }): Promise<{ models: string[]; recommended: string[]; notice: string }>;
-    storyBackfill?(options?: { mode?: 'missing' | 'backfill'; range?: string; batchSize?: number }): Promise<Record<string, any>>;
+    storyPreviewBackfill?(options?: { chatToken?: string; mode?: 'missing' | 'backfill'; range?: string; batchSize?: number; maxChars?: number }): Record<string, any>;
+    storyBackfill?(options?: { chatToken?: string; planKey?: string; mode?: 'missing' | 'backfill'; range?: string; batchSize?: number; maxChars?: number }): Promise<Record<string, any>>;
+    storyImportExternal?(options: { chatToken?: string; text: string; title?: string; range?: string; splitMode?: 'auto' | 'single'; maxChunkChars?: number; consolidateFacts?: boolean }): Promise<Record<string, any>>;
     storyReviewDraft?(options: { id?: string; action: 'apply' | 'applyValid' | 'applyAll' | 'discard' | 'discardAll' | 'edit' | 'reparse' | 'regenerate'; content?: string }): Promise<Record<string, any>>;
     storyQueueAction?(options: { action: 'pause' | 'resume' | 'stop' | 'retry' | 'reparse' | 'remove' | 'clearFinished'; taskId?: string }): Promise<Record<string, any>>;
     storyEditSummary?(options: { hash: string; title?: string; content?: string }): Promise<Record<string, any>>;

@@ -54,7 +54,7 @@ export function createInjectionService({
         const stageIndex = onDemandNow ? stageIndexLine(stagePlan.onDemand) : '';
         const shouldInjectStory = state.memoryStrategy === memoryStrategies?.GENERIC;
         const storyBlocks = (state.storySummaries || [])
-            .filter(item => shouldInjectStory || item?.carriedOver || item?.metadata?.carriedOver)
+            .filter(item => shouldInjectStory || item?.carriedOver || item?.metadata?.carriedOver || item?.externalImport || item?.metadata?.externalImport)
             .filter(item => isMemoryCurrent(state, item, graph))
             .filter(item => !coveredStories.has(item.hash));
         return {
@@ -83,7 +83,7 @@ export function createInjectionService({
         const summaryGraph = graph || resolveSummaryGraph(state);
         const recentSceneSummaries = [...(state.storySummaries || []), ...(state.blocks || []).filter(block => !block?.isGeneratedSummary)]
             .map(item => {
-                if (!item?.content || item?.carriedOver || item?.metadata?.carriedOver) return null;
+                if (!item?.content || item?.carriedOver || item?.metadata?.carriedOver || item?.externalImport || item?.metadata?.externalImport) return null;
                 const status = summaryGraph ? getSummaryStatus(state, item, summaryGraph) : null;
                 if (status && (!status.valid || status.driftCode === 'source_missing')) return null;
                 const resolvedFloors = summaryGraph ? summarySourceFloors(state, item, summaryGraph) : [];
@@ -356,8 +356,11 @@ export function createInjectionService({
             syncGraphFunnelBudget(state, budget, plan);
             const keptHits = Array.isArray(plan.keptVectorHits) ? plan.keptVectorHits : [];
             lastInjectedVectorHitsCache.set(state, keptHits);
-            if (vectorSection) {
-                const prevDisplay = state.vectorMemory.lastDisplayRecall;
+            const prevDisplay = state.vectorMemory.lastDisplayRecall;
+            // Even a search with zero hits may have ordinary summaries. Preserve the last report after reply cleanup.
+            const freshEmptySearch = prevDisplay?.diagnostics?.selected === 0
+                && prevDisplay.diagnostics.ordinarySummaries === undefined && !prevDisplay.hits?.length;
+            if (vectorSection || freshEmptySearch) {
                 state.vectorMemory.lastDisplayRecall = {
                     hits: keptHits.map(hit => ({
                         id: hit.id,
@@ -383,7 +386,11 @@ export function createInjectionService({
                     })),
                     query: String(state.vectorMemory.lastRecallQuery || prevDisplay?.query || ''),
                     rewriteIntent: String(state.vectorMemory.lastRewriteIntent || prevDisplay?.rewriteIntent || ''),
-                    diagnostics: prevDisplay?.diagnostics || null,
+                    diagnostics: prevDisplay?.diagnostics ? {
+                        ...prevDisplay.diagnostics,
+                        ordinarySummaries: plan.keptStoryBlocks.length,
+                        omittedOrdinarySummaries: plan.omittedStoryBlocks.length,
+                    } : null,
                     graphFunnel: state.vectorMemory.lastGraphFunnel ? { ...state.vectorMemory.lastGraphFunnel } : (prevDisplay?.graphFunnel || null),
                     skippedReason: String(state.vectorMemory.lastRecallSkippedReason || ''),
                     at: String(state.vectorMemory.lastRecallAt || prevDisplay?.at || ''),

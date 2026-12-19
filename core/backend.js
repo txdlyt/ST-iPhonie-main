@@ -32,18 +32,16 @@ import { normalizeTagger, reachableFromHttps } from './tagger.js';
 import { normalizeComic } from './comic-settings.js';
 import { decodeMono, encodeWav } from './audio-join.js';
 import { BACKUP_PARTS, PART_STORES, ROW_PARTS, fieldsOf, writeBackup, readBackup, rowJSON, withBlobs, sealKeys, openKeys, backupPhotoRows } from './backup.js';
-import { lookPictures, lookThumb } from './looks.js';
 import { DRAWN_SOURCES, FAVORITES, ALBUM_LIMITS, albumName, albumsInOrder } from './albums.js';
 import { paintStore } from './paint-store.js';
 import { Ledger } from './ledger.js';
-import {writeWardrobePack, readWardrobePack, compareWardrobePack} from './wardrobe-pack.js';
-import { cleanItem, cleanSet, cleanWear, sameWardrobeDrawing, WARDROBE_LIMITS, WARDROBE_KINDS, CATEGORY_DOC, categoryName, wardrobeCategories, candidateRefs, wardrobePhotos, nextWardrobePhotos } from './wardrobe.js';
+import { WARDROBE_KINDS, wardrobePhotos } from './wardrobe.js';
 import { FishMcp } from './fish-mcp.js';
 import {fishTavernProxy} from './fish-transport.js';
 import {fishAudioProxy} from './fish-audio.js';
 import { cleanTheater, GENERATOR_LIMITS } from './generator.js';
 import { WALLET_LIMITS, PREMIUM, DECOR_KINDS, LEDGER_KINDS, premiumOf, decorKey, cents, yuan, shopGifts, normalizeGift, validateGift } from './wallet.js';
-import { gptModels, DRAW_ENGINES, DRAW_ENGINE_NAMES, GPT_IMAGE_MODELS, GPT_QUALITIES, GPT_MAX_REFS, gptBase, gptSize, gptPrompt, gptGenerate, comfyUrl, comfySize, comfyPrompt, comfyValues, fillWorkflow, comfyGenerate, comfyCatalog, comfyLoras, comfyClips, comfyProgress, defaultWorkflow, tavernWorkflows, tavernWorkflow, orientationOf, DEFAULT_COMFY_WORKFLOW, COMFY_PARAM_KEYS } from './image-engines.js';
+import { gptModels, DRAW_ENGINES, DRAW_ENGINE_NAMES, GPT_IMAGE_MODELS, GPT_PROTOCOLS, GPT_PROTOCOL_NAMES, GPT_TEMPLATES, GPT_QUALITIES, GPT_MAX_REFS, resolveGptProtocol, gptBase, gptSize, gptPrompt, gptGenerate, comfyUrl, comfySize, comfyPrompt, comfyValues, fillWorkflow, comfyGenerate, comfyCatalog, comfyLoras, comfyClips, comfyProgress, defaultWorkflow, tavernWorkflows, tavernWorkflow, orientationOf, DEFAULT_COMFY_WORKFLOW, COMFY_PARAM_KEYS } from './image-engines.js';
 import {activeLoraWorkflow} from './comfy-loras.js';
 import {keepOneOutput, switchNodesOff} from './comfy-graph.js';
 import { normalizeSettings, validateSettings, modelRules, freshState } from './state.js';
@@ -51,7 +49,6 @@ import { normalizeRoute, switchRouteEngine, removeRoute, withRoles, findRoute, c
 import { cleanAddress, reachService, explainReach, detectService, scanTargets, findVoiceList, voiceIsName, API_PROBES } from './custom-detect.js';
 import { CUSTOM_DEFAULT, CUSTOM_SETS_MAX, officialSpeechService } from './custom-voice.js';
 import { arrangeRows, tidyGroups } from './layers.js';
-import { fetchWebHtml, fetchWebAsset, fetchVideoTranscript, parseWebDocument, searchWeb } from './web-client.js';
 import { DEFAULT_PROMPT, DEFAULT_FORMAT, builtinVoiceFormat, promptPlan, validatePreset, parseDialogue, isPlaceholderRole, knownFormats } from './protocol.js';
 import { normalizeMarks, withMarks } from './voice-fx.js';
 import { TTSParameters, FISH_API, tauriTavern } from './parameters.js';
@@ -61,6 +58,7 @@ import { Providers, buildRequest } from './providers.js';
 import { AudioCache } from './cache.js';
 import { installDrawSettings, sweepRoleRefs } from './backend-draw.js';
 import { installSongs, songFacade } from './backend-song.js';
+import { installWardrobe } from './backend-wardrobe.js';
 import {BookshelfStore} from './bookshelf.js';
 import { SONG_KEYS } from './song-engines.js';
 import { createStorageBudget } from './storage-budget.js';
@@ -81,6 +79,12 @@ import { CloudQueue, KeyHashQueue, newRoomCode, validRoom, sha256Hex } from './c
 import { vibeKey, vibeMode, vibeReady, readVibeFile, imageVibe, encodingVibe, mergeVibe, encodingFor, withEncoding, vibeSummary, vibeParameters, rawVibeParameters, encodingsOnly, embedVibeFile, embeddedVibeFile, singleFile, bundleFile, chatu8File, extracted as vibeExtracted, strength as vibeStrength, MAX_FREE_VIBES } from './vibes.js';
 /** musicFetch's answer when a 取歌地址 gave the song itself. */
 const AUDIO = Symbol('audio');
+// Low-frequency async helpers loaded on first use to shrink initial startup module graph.
+let _webClient = null, _looksMod = null, _audioJoin = null, _customDetect = null;
+const loadWebClient = () => (_webClient ||= import('./web-client.js'));
+const loadLooks = () => (_looksMod ||= import('./looks.js'));
+const loadAudioJoin = () => (_audioJoin ||= import('./audio-join.js'));
+const loadCustomDetect = () => (_customDetect ||= import('./custom-detect.js'));
 
 export const BACKEND_API_VERSION = '1.0.0';
 const ENGINES = ['fish', 'mini', 'eleven', 'mimo', 'doubao', 'custom'];
@@ -2077,6 +2081,7 @@ export class TTSBackend {
                 });
                 const finalUrl = publicWebUrl(res?.finalUrl || target.href, { publicOnly: true });
                 if (finalUrl && res?.ok !== false && res?.text?.trim()) {
+                    const { parseWebDocument } = await loadWebClient();
                     doc = parseWebDocument(res.text, finalUrl.href);
                 }
             } catch (err) {
@@ -2085,10 +2090,12 @@ export class TTSBackend {
         }
         if (signal?.aborted) throw Error('已取消加载');
         if (!doc) {
+            const { fetchWebHtml, parseWebDocument } = await loadWebClient();
             const html = await fetchWebHtml(target.href, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, signal, timeoutMs });
             doc = parseWebDocument(html, target.href);
         }
         if (options?.withTranscript && doc.media?.kind === 'youtube') {
+            const { fetchVideoTranscript } = await loadWebClient();
             doc.captions = await fetchVideoTranscript(doc.media.videoId, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, signal: options?.signal });
         }
         return doc;
@@ -2105,10 +2112,12 @@ export class TTSBackend {
                 }
             } catch { /* fallback to built-in search */ }
         }
+        const { searchWeb } = await loadWebClient();
         return searchWeb(query, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, provider, braveKey: this.braveKey, signal: options?.signal, timeoutMs: options?.timeoutMs });
     }
     async webAsset(url, options = {}) {
         this.assertOpen();
+        const { fetchWebAsset } = await loadWebClient();
         const blob = await fetchWebAsset(url, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, signal: options?.signal });
         if (blob) return blob;
         if (this.companionState?.connected && this.companionState.capabilities?.includes('proxy.image')) {
@@ -2436,7 +2445,12 @@ export class TTSBackend {
         const url = (engine === 'nai' ? relayUrl : gptBase)(patch.url ?? old?.url ?? '');
         const item = {id, name, url};
         if (engine === 'nai') item.assumeOpus = patch.assumeOpus ?? old?.assumeOpus ?? false;
-        else { item.model = String(patch.model ?? old?.model ?? 'gpt-image-1').trim(); if (!/^[\w.:/-]{1,80}$/.test(item.model)) throw Error('模型名称无效'); }
+        else {
+            item.model = String(patch.model ?? old?.model ?? 'gpt-image-1').trim();
+            if (!/^[\w.:/-]{1,80}$/.test(item.model)) throw Error('模型名称无效');
+            const proto = String(patch.protocol ?? old?.protocol ?? 'auto');
+            item.protocol = GPT_PROTOCOLS.includes(proto) ? proto : 'auto';
+        }
         const typed = String(patch.key ?? '').trim();
         // The public editing API accepts one key, never the internal backup representation.
         if (typed.includes('\t') || typed.includes('\n')) throw Error('每组连接请填写一个密钥');
@@ -2722,8 +2736,8 @@ export class TTSBackend {
     /** Whether pictures can be drawn with the engine in use; drawMissing() says what is missing. */
     drawReady() { const engine = this.settings.draw.engine; return engine === 'nai' ? this.novelai.configured : engine === 'gpt' ? !!this.gptKey : engine === 'pixai' ? !!this.settings.draw.pixai.url : !!this.settings.draw.comfy.url; }
     /** What to ask before a picture that costs money, for the engine in use: {title, text, note}. */
-    paidPrompt() { return this.settings.draw.engine === 'gpt' ? { title: 'GPT 生图要花钱', text: '每张图都按 OpenAI（或中转）的价格收费，确认后再画。', note: 'GPT 生图要花钱，点一下确认后再画' } : { title: '这张图会扣 Anlas', text: '超出了 NovelAI 的免费档，确认后再画。', note: '这张图会扣 Anlas，点一下确认后再画' }; }
-    drawMissing() { const engine = this.settings.draw.engine; return this.drawReady() ? '' : engine === 'gpt' ? '还没有填写 GPT 生图的密钥' : engine === 'comfy' ? '还没有填写 ComfyUI 地址' : engine === 'pixai' ? '还没有填写 PixAI 反代地址' : '还没有填写 NovelAI 密钥'; }
+    paidPrompt() { return this.settings.draw.engine === 'gpt' ? { title: '通用生图要花钱', text: '每张图都按所连接口（OpenAI / Gemini / 中转）的价格收费，确认后再画。', note: '通用生图要花钱，点一下确认后再画' } : { title: '这张图会扣 Anlas', text: '超出了 NovelAI 的免费档，确认后再画。', note: '这张图会扣 Anlas，点一下确认后再画' }; }
+    drawMissing() { const engine = this.settings.draw.engine; return this.drawReady() ? '' : engine === 'gpt' ? '还没有填写通用生图的密钥' : engine === 'comfy' ? '还没有填写 ComfyUI 地址' : engine === 'pixai' ? '还没有填写 PixAI 反代地址' : '还没有填写 NovelAI 密钥'; }
     /** The GPT drawing models the saved relay (or OpenAI) offers. */
     /** PixAI 反代: the bridge's /health as saved (address; the token is not needed for it): {status, page, generating …}. */
     async pixaiHealth() {
@@ -2901,7 +2915,8 @@ export class TTSBackend {
                 // page is open), not the picture. That answer drew nothing, so nothing is paid twice.
                 const missing = [404, 405, 501].includes(error?.status) || error?.status === 400 && /not (supported|implemented)|unsupported|invalid url|no route|不支持/i.test(error.message);
                 if (!roles || !sent.length || !missing) throw error;
-                (this.gptNoEdits ??= new Set()).add((draw.gpt.url || '') + '|' + draw.gpt.model);
+                const proto = resolveGptProtocol(draw.gpt);
+                (this.gptNoEdits ??= new Set()).add((draw.gpt.url || '') + '|' + draw.gpt.model + '|' + proto);
                 sent = [];
                 made = await paint(sent);
             }
@@ -2954,7 +2969,7 @@ export class TTSBackend {
         const gptRefs = engine === 'gpt' ? (refs || []).filter(r => typeof r?.image === 'string' && r.image).slice(0, GPT_MAX_REFS).map(r => ({ image: r.image, type: /^image\/(png|jpeg|webp)$/.test(r.type) ? r.type : 'image/png', label: String(r.label || '').slice(0, 80) })) : [];
         const quote = this.drawQuote(params, extra);
         if (engine !== 'nai') {
-            if (quote.free === false && !allowPaid) return Promise.reject(Object.assign(Error('GPT 生图每张都要花钱，需要确认后再生成'), { code: 'PAID' }));
+            if (quote.free === false && !allowPaid) return Promise.reject(Object.assign(Error('通用生图每张都要花钱，需要确认后再生成'), { code: 'PAID' }));
             // A queued ComfyUI picture keeps the scheme it was asked with, whatever is changed while it waits.
             const c = this.settings.draw.comfy;
             const comfy = engine === 'comfy' ? clone(Object.fromEntries(['url', 'workflow', 'disabledLoras', 'disabledNodes', 'output', ...COMFY_PARAM_KEYS].map(k => [k, c[k]]))) : undefined;
@@ -4448,9 +4463,20 @@ export class TTSBackend {
     /** Full chats linked to one story reply, with the same partition/visit guard as the list. */
     async storyThreads(story) { const here = this.here(), valid = this.spaceGuard(); const list = await this.chats.forStory(story); return valid() ? list.filter(t => inSpace(t, here)) : []; }
     /** Direct ids (an open chat or a notification) obey the same filter as the list. */
-    async getChatThread(id) {
-        const here = this.here(), valid = this.spaceGuard(), thread = await this.chats.get(id);
+    async getChatThread(id, options) {
+        const here = this.here(), valid = this.spaceGuard();
+        const thread = options && typeof options === 'object' ? await this.chats.getWindow(id, options) : await this.chats.get(id);
         return valid() && thread && inSpace(thread, here) ? thread : null;
+    }
+    /** Windowed read of a chat thread: clones only the requested message slice while preserving partition checks. */
+    async getChatThreadWindow(id, options = {}) {
+        const here = this.here(), valid = this.spaceGuard(), thread = await this.chats.getWindow(id, options);
+        return valid() && thread && inSpace(thread, here) ? thread : null;
+    }
+    /** Metadata-only read of a chat thread (0 messages cloned) for partition and membership checks. */
+    async getChatThreadMeta(id) {
+        const here = this.here(), valid = this.spaceGuard(), meta = await this.chats.getMeta(id);
+        return valid() && meta && inSpace(meta, here) ? meta : null;
     }
     /** Messages holding these words, in the chats the list shows (core/chats.js searchThreads). */
     async searchChatMessages(query, options = {}) {
@@ -4475,6 +4501,7 @@ export class TTSBackend {
         const out = [];
         for (const { blob, ...row } of await this.apps.listFrom('looks:')) {
             if (!row.thumb && blob) {
+                const { lookThumb } = await loadLooks();
                 row.thumb = await lookThumb({ blob }).catch(() => null);
                 if (row.thumb) await this.apps.change(row.id, doc => { doc.thumb = row.thumb; }).catch(() => {});
             }
@@ -4504,7 +4531,9 @@ export class TTSBackend {
     /** A theme's pictures, as the phone shows them. */
     async lookFiles(id) {
         const look = await this.apps.get(id);
-        return look?.kind === 'look' && look.blob ? lookPictures(look) : null;
+        if (!(look?.kind === 'look' && look.blob)) return null;
+        const { lookPictures } = await loadLooks();
+        return lookPictures(look);
     }
 
     // ---------- 相册的分类 (core/albums.js) ----------
@@ -4676,245 +4705,7 @@ export class TTSBackend {
             post.likes += replies.filter(r => r.from !== 'me').length ? Math.round(Math.random() * 6) : 0;
         }));
     }
-    // ---------- 衣柜 (core/wardrobe.js) ----------
-    /** The 衣柜 here (this card's, with 分区): its clothes and outfits, newest first, and what each one wears; one owner's only. */
-    async wardrobe(owner = '') {
-        this.assertOpen();
-        const here = this.here(), rows = await this.apps.listFrom('wardrobe:');
-        const visible = rows.filter(d => (!owner || d.owner === owner) && (d.kind !== 'wardrobe-wear' || inSpace(d, here)));
-        const newest = (a, b) => b.at - a.at;
-        return { items: visible.filter(d => d.kind === 'wardrobe-item').sort(newest), sets: visible.filter(d => d.kind === 'wardrobe-set').sort(newest),
-            wears: visible.filter(d => d.kind === 'wardrobe-wear'), candidates: visible.filter(d => d.kind === 'wardrobe-candidates'),
-            categories: wardrobeCategories(rows.filter(d => d.kind === 'wardrobe-item'), rows.find(d => d.id === CATEGORY_DOC)?.names) };
-    }
-    async exportWardrobePack(ids) {
-        const picks = Array.isArray(ids) ? new Set(ids) : null;
-        const {items} = await this.wardrobe();
-        return writeWardrobePack(items.filter(item => !picks || picks.has(item.id)), id => this.library.getPhoto(id));
-    }
-    async previewWardrobePack(file) {
-        const {items} = await this.wardrobe();
-        const {summary, plans, revision} = await compareWardrobePack(await readWardrobePack(file), items, id => this.library.getPhoto(id));
-        return {...summary, revision, names:plans.filter(row => row.action === 'conflicts').map(row => row.item.name)};
-    }
-    async importWardrobePack(file, {overwrite = false, expected} = {}) {
-        const {items} = await this.wardrobe();
-        const {summary, plans, revision} = await compareWardrobePack(await readWardrobePack(file), items, id => this.library.getPhoto(id));
-        if (expected && expected.revision !== revision) throw Error('衣柜内容已变化，请重新预览');
-        const selected = plans.filter(plan => plan.action === 'added' || overwrite && plan.action === 'conflicts');
-        if (!selected.length) return {added:0, replaced:0};
-        const photos = [], docs = [], ids = new Set(items.map(item => item.id));
-        try {
-            for (const plan of selected) {
-                const {item, photo, photos: packed, prior, action} = plan, now = Date.now();
-                const blobs = Array.isArray(packed) && packed.length ? packed : photo ? [photo] : [];
-                const createdIds = [];
-                for (const [idx, blob] of blobs.entries()) {
-                    const created = await this.library.addPhoto({name:'衣柜-' + item.name + (idx ? '-' + (idx + 1) : ''), blob});
-                    photos.push(created.id);
-                    createdIds.push(created.id);
-                }
-                const id = action === 'conflicts' || !ids.has(item.id) ? item.id : undefined;
-                const old = action === 'conflicts' ? prior : null;
-                docs.push(cleanItem({...item, id, owner:old?.owner || item.owner, space:old?.space, save:old?.save, at:old?.at || now, updatedAt:now, photoId:createdIds[0] || '', photoIds:createdIds}));
-            }
-            await this.appsMutate('wardrobe', () => this.apps.transformKinds(['wardrobe-item'], rows => {
-                const live = new Map(rows.map(row => [row.id, row]));
-                for (const plan of selected) {
-                    const row = live.get(plan.item.id);
-                    if (JSON.stringify(row) !== JSON.stringify(plan.prior)) throw Error('衣柜内容已变化，请重新预览');
-                }
-                if (rows.filter(row => row.owner === 'shared').length + docs.filter(row => row.owner === 'shared' && !live.has(row.id)).length > WARDROBE_LIMITS.items) throw Error('通用衣柜的存储数量已满');
-                for (const doc of docs) {
-                    if (live.has(doc.id) && !selected.some(row => row.action === 'conflicts' && row.item.id === doc.id)) throw Error('衣物编号发生冲突，请重试');
-                    live.set(doc.id, doc);
-                }
-                return [...live.values()];
-            }));
-        } catch (error) {
-            await Promise.allSettled(photos.map(id => this.library.deletePhoto(id)));
-            throw error;
-        }
-        if (photos.length) {
-            for (const id of photos) this.#thumbSoon(id);
-            this.emit('library', {collection:'photos'});
-        }
-        return {added:selected.filter(row => row.action === 'added').length, replaced:overwrite ? summary.conflicts : 0};
-    }
-    async wardrobeStory(key, value) {
-        const id = 'wardrobe:story:' + String(key || '').slice(0, 800);
-        if (!key) return false;
-        if (value === undefined) return (await this.apps.get(id))?.enabled === true;
-        const now = Date.now(), enabled = value === true;
-        await this.appsMutate('wardrobe', () => this.apps.put([{id, kind:'wardrobe-story', enabled, at:now, updatedAt:now}]));
-        return enabled;
-    }
-    async editWardrobeCategory({old = '', name = '', remove = false, deleteItems = false, expectedCount, order} = {}) {
-        const before = categoryName(old), after = categoryName(name);
-        const sorting = Array.isArray(order);
-        if (!sorting && (remove ? !before : !after)) throw Error('请填写有效的分类名称');
-        let gone = [];
-        await this.appsMutate('wardrobe', () => this.apps.transformKinds(['wardrobe-item','wardrobe-categories'], rows => {
-            const items = rows.filter(row => row.kind === 'wardrobe-item'), saved = rows.find(row => row.id === CATEGORY_DOC);
-            const names = wardrobeCategories(items, saved?.names);
-            const now = Date.now();
-            const categoryDoc = names => ({id:CATEGORY_DOC, kind:'wardrobe-categories', names, at:saved?.at || now, updatedAt:now});
-            if (sorting) {
-                const requested = new Set(order);
-                if (order.length !== names.length || requested.size !== names.length || names.some(name => !requested.has(name))) {
-                    throw Error('分类已变化，请重新打开管理分类');
-                }
-                return [categoryDoc(order), ...items];
-            }
-            if (before && !names.includes(before)) throw Error('这个分类已不存在');
-            if (!remove && before !== after && names.includes(after)) throw Error('已有同名分类');
-            if (remove && after && (!names.includes(after) || before === after)) throw Error('请选择其他分类');
-            const affected = before ? items.filter(item => item.category === before) : [];
-            if (deleteItems && (!remove || affected.length !== expectedCount)) throw Error('分类下的衣物已变化，请重新确认');
-            gone = deleteItems ? affected : [];
-            const next = remove ? names.filter(value => value !== before) : before ? names.map(value => value === before ? after : value) : [...names, after];
-            return [categoryDoc(next),
-                ...items.filter(row => !gone.includes(row)).map(row => before && row.category === before ? {...row, category:after, updatedAt:now} : row)];
-        }));
-        if (gone.length) this.noteGone('wardrobe', gone.map(row => row.id), Math.max(...gone.map(row => row.updatedAt || 0)));
-        return (await this.wardrobe()).categories;
-    }
-    async setWardrobeCandidate(owner, id, on) {
-        const key = String(owner || ''), [ref] = candidateRefs([id]);
-        if (!/^(?:me|role:.{1,40})$/.test(key) || !ref) throw Error('请选择衣物和角色');
-        await this.appsMutate('wardrobe', () => this.apps.transformKinds(['wardrobe-item', 'wardrobe-set', 'wardrobe-candidates'], rows => {
-            const item = rows.find(row => row.id === ref);
-            if (on && (!item || item.owner !== key && !(item.kind === 'wardrobe-item' && item.shared))) throw Error('这个角色无法使用该衣物');
-            const docId = 'wardrobe:candidates:' + key, prior = rows.find(row => row.id === docId), now = Date.now();
-            const refs = new Set(candidateRefs(prior?.refs));
-            if (on) refs.add(ref); else refs.delete(ref);
-            return [...rows.filter(row => row.id !== docId), {id:docId, kind:'wardrobe-candidates', owner:key, refs:[...refs], at:prior?.at || now, updatedAt:now}];
-        }));
-    }
-    /** A piece of clothing, new or changed (kept where it was made: its card, with 分区). */
-    async saveWardrobeItem(item) {
-        this.assertOpen();
-        const old = item?.id ? await this.apps.get(item.id) : null;
-        if (old) return this.appsMutate('wardrobe', () => this.apps.change(old.id, row => {
-            if (row.kind !== 'wardrobe-item') throw Error('这件单品已经不在衣柜里');
-            const photos = nextWardrobePhotos(row, item);
-            const doc = cleanItem({...row, ...item, photoId: photos[0] || '', photoIds: photos, id:row.id, at:row.at, space:row.space, save:row.save, updatedAt:Date.now()});
-            if (!sameWardrobeDrawing(doc, row) && !item.keepNaiTags) {
-                if (!item.naiTags || item.naiTags === row.naiTags) delete doc.naiTags;
-                delete row.naiTags;
-            }
-            if (!doc.naiTags) delete row.naiTags;
-            if (!doc.photoId) delete row.photoId;
-            if (!doc.photoIds) delete row.photoIds;
-            if (!doc.shared) delete row.shared;
-            Object.assign(row, doc);
-        }));
-        const doc = cleanItem({...this.spaceTag(), ...item, updatedAt:Date.now()});
-        if ((await this.wardrobe(doc.owner)).items.length >= WARDROBE_LIMITS.items) throw Error(`一个人的衣柜最多放 ${WARDROBE_LIMITS.items} 件`);
-        return (await this.appsMutate('wardrobe', () => this.apps.put([doc])))[0];
-    }
-    /** Save only the drawing fields, against the clothing description that was sent to the model. */
-    async updateWardrobeDrawing(item, {naiTags, photoId}) {
-        this.assertOpen();
-        try {
-            return await this.appsMutate('wardrobe', () => this.apps.change(item.id, row => {
-                if (row.kind !== 'wardrobe-item' || !sameWardrobeDrawing(item, row) || (photoId && row.photoId !== item.photoId)) {
-                    throw Object.assign(Error('单品在出图期间已修改'), {code:'WARDROBE_CHANGED'});
-                }
-                if (naiTags) row.naiTags = naiTags.trim().slice(0, 3000);
-                if (photoId) {
-                    const photos = nextWardrobePhotos(row, {photoId});
-                    row.photoId = photos[0];
-                    if (photos.length > 1) row.photoIds = photos;
-                    else delete row.photoIds;
-                }
-                row.updatedAt = Date.now();
-            }));
-        } catch (error) {
-            if (error.code === 'MISSING' || error.code === 'WARDROBE_CHANGED') return null;
-            throw error;
-        }
-    }
-    /** An outfit kept (存成一套). */
-    async saveWardrobeSet(set) {
-        this.assertOpen();
-        if (set?.id) return this.appsMutate('wardrobe', () => this.apps.change(set.id, row => {
-            if (row.kind !== 'wardrobe-set') throw Error('这套搭配已经不在了');
-            const photos = nextWardrobePhotos(row, set);
-            const saved = cleanSet({...row, ...set, photoId: photos[0] || '', photoIds: photos, id:row.id, owner:row.owner, at:row.at, space:row.space, save:row.save, updatedAt:Date.now()});
-            Object.assign(row, saved);
-            if (!saved.photoId) delete row.photoId;
-            if (!saved.photoIds) delete row.photoIds;
-            if (!saved.tags) delete row.tags;
-        }));
-        const doc = cleanSet({...this.spaceTag(), ...set, updatedAt:Date.now()});
-        if ((await this.wardrobe(doc.owner)).sets.length >= WARDROBE_LIMITS.sets) throw Error(`一个人最多存 ${WARDROBE_LIMITS.sets} 套`);
-        return (await this.appsMutate('wardrobe', () => this.apps.put([doc])))[0];
-    }
-    /** Clothes or outfits taken out (their photos stay in the album). */
-    async deleteWardrobe(ids) {
-        this.assertOpen();
-        const list = [...new Set((ids || []).map(String).filter(id => /^wardrobe:(?:item|set):/.test(id)))];
-        if (!list.length) return false;
-        await this.appsMutate('wardrobe', async () => {
-            const rows = await Promise.all(list.map(id => this.apps.get(id)));
-            await this.apps.removeMany(list);
-            this.noteGone('wardrobe', list, Math.max(0, ...rows.map(row => row?.updatedAt || 0)));
-        });
-        return true;
-    }
-    /** What someone wears now: put on from the phone (told to the next story reply, once) or changed by the story. One a
-     *  person here: what they wore before (here, also from another card while 分区 is off) is taken off. */
-    async setWardrobeWear({ owner, text, items, setId, tags, pieces, layering, from = 'phone', remove }) {
-        this.assertOpen();
-        const here = this.here(), tag = this.spaceTag(), key = this.spaceKey();
-        let saved, gone = [];
-        await this.appsMutate('wardrobe', () => this.apps.transformKinds(['wardrobe-wear'], rows => {
-            const previous = rows.filter(row => row.owner === owner && inSpace(row, here)).sort((a,b) => b.at-a.at);
-            if (remove) {
-                const current = previous[0];
-                if (!current?.items?.includes(remove)) { saved = current; return rows; }
-                items = current.items.filter(id => id !== remove);
-                pieces = (current.pieces || []).filter(piece => piece.itemId !== remove);
-                text = pieces.map(piece => piece.description).join('；');
-                setId = undefined;
-                tags = undefined;
-                layering = '';
-            }
-            saved = cleanWear({owner, text, items, setId, tags, pieces, layering, from, pending:from !== 'story', ...tag, key});
-            if (!saved && !remove && !/^(?:me|role:.{1,40})$/.test(owner)) throw Error('先选一个角色');
-            if (!saved && !remove && from !== 'story') throw Error('先写一下穿什么');
-            gone = previous.filter(row => row.id !== saved?.id);
-            const oldIds = new Set(previous.map(row => row.id));
-            return [...rows.filter(row => !oldIds.has(row.id)), ...(saved ? [saved] : [])];
-        }));
-        if (gone.length) this.noteGone('wardrobe', gone.map(row => row.id), Math.max(...gone.map(row => row.updatedAt || 0)));
-        // 当前服装 sync (host-wardrobe.js): says who put what on, so the picture planner's record can follow.
-        if (saved) this.emit('wardrobe-wear', { owner: saved.owner, text: saved.text, from });
-        return saved || null;
-    }
-    /** 脱下: no longer told anything about. */
-    async clearWardrobeWear(owner) {
-        this.assertOpen();
-        const ids = (await this.wardrobe(String(owner || '') || '-')).wears.map(w => w.id);
-        if (!ids.length) return false;
-        await this.appsMutate('wardrobe', () => this.apps.removeMany(ids));
-        this.noteGone('wardrobe', ids);
-        this.emit('wardrobe-wear', { owner: String(owner || ''), removed: true });
-        return true;
-    }
-    /** The outfits put on and not yet told, for the story reply starting now: told, so no longer pending (still worn;
-     *  the told copy is the newer one when two devices meet). */
-    async takeWardrobeWear() {
-        this.assertOpen();
-        const here = this.here();
-        let pending = [];
-        await this.appsMutate('wardrobe', () => this.apps.transformKinds(['wardrobe-wear'], rows => {
-            pending = rows.filter(row => row.pending && inSpace(row, here));
-            return rows.map(row => pending.includes(row) ? {...row, pending:false, updatedAt:Date.now()} : row);
-        }));
-        return pending;
-    }
+    // ---------- 衣柜 (core/backend-wardrobe.js) ----------
     // ---------- 小剧场 (core/generator.js) ----------
     /** The 小剧场 kept here (this card's, with 分区), newest first. */
     async theaters() {
@@ -4953,16 +4744,16 @@ export class TTSBackend {
         this.emit('moments', {});
         return result;
     }
-    async chatMutate(threadId, task) {
+    async chatMutate(threadId, task, meta = {}) {
         this.assertOpen();
         this.assertSpaceReady();
         const valid = this.spaceGuard(), here = this.here();
         // Shared mode needs no membership read: keep its original write/read ordering and cost.
-        const thread = threadId && here ? await this.chats.get(threadId) : null;
+        const thread = threadId && here ? await this.chats.getMeta(threadId) : null;
         if (!valid()) throw Object.assign(Error('酒馆聊天已切换，这次操作没有继续'), {name: 'AbortError'});
         if (threadId && here && (!thread || !inSpace(thread, here))) throw Error('这段聊天不在当前手机分区');
         const result = await task(thread);
-        if (valid()) this.emit('chat', { threadId });
+        if (valid()) this.emit('chat', { ...meta, threadId });
         return result;
     }
     /** Messages that left a chat other than by 删除 (a round replaced, a version switched): gone for the sync too, and the
@@ -5058,11 +4849,10 @@ export class TTSBackend {
     }
     /** The user's messages to someone who deleted them: sent, then refused with the usual note. */
     async appendChat(id, messages, options) {
-        return this.chatMutate(id, async thread => {
-            thread ||= await this.chats.get(id);
+        return this.chatMutate(id, async () => {
             let saved = await this.chats.append(id, messages, options);
-            if (thread?.friend?.by === 'them' && messages.some(m => m?.from === 'me' && m.kind !== 'system')) {
-                const name = thread.members[0];
+            if (saved?.friend?.by === 'them' && messages.some(m => m?.from === 'me' && m.kind !== 'system')) {
+                const name = saved.members[0];
                 saved = await this.chats.append(id, [{ from: 'me', kind: 'system', text: `消息已发出，但被对方拒收了。${name}开启了好友验证，你还不是TA的好友。请先发送好友申请，对方通过后才能聊天。` }], { read: true });
             }
             return saved;
@@ -5374,6 +5164,7 @@ export class TTSBackend {
     async reference(file, { wav = false } = {}) {
         const plain = /wav|wave|mpeg|mp3/i.test(file?.type || '') || /\.(wav|mp3)$/i.test(file?.name || '');
         if (wav && file && !plain) {
+            const { decodeMono, encodeWav } = await loadAudioJoin();
             let samples;
             try { samples = await decodeMono(globalThis, file, 24000); } catch { throw Error('这个音频读不出来，请换成 mp3 或 wav'); }
             file = new File([encodeWav(samples, 24000)], String(file.name || '样本').replace(/\.[^.]+$/, '') + '.wav', { type: 'audio/wav' });
@@ -5473,7 +5264,10 @@ export class TTSBackend {
         // None added: the first the service lists.
         if (!voice && c.params?.listUrl) { const listed = await this.providers.voices('custom', c).catch(() => null); if (listed?.voices?.[0]) voice = { name: listed.voices[0].id }; }
         // Still none where one is needed: what to do, not 「请先选择角色音色」 (there is no role here).
-        if (!voice && /\{\{\s*voice\s*\}\}/.test([c.params?.url, c.params?.body].join('\n'))) throw Error(voiceIsName(c.params) ? '先在下面的「音色」里添加一个音色再试：名字随便起，音色 ID 填服务里的（粘贴音色页的网址也行）' : '先在下面的「音色」里添加一个音色再试：参考音频和它说的话');
+        if (!voice && /\{\{\s*voice\s*\}\}/.test([c.params?.url, c.params?.body].join('\n'))) {
+            const { voiceIsName } = await loadCustomDetect();
+            throw Error(voiceIsName(c.params) ? '先在下面的「音色」里添加一个音色再试：名字随便起，音色 ID 填服务里的（粘贴音色页的网址也行）' : '先在下面的「音色」里添加一个音色再试：参考音频和它说的话');
+        }
         const lang = languageCode(this.settings.general.defaultLanguage || 'zh').split('-')[0] || 'zh';
         const text = ({ zh: '你好，这是一句试音。', ja: 'こんにちは、テストです。', en: 'Hello, this is a test.', ko: '안녕하세요, 테스트입니다.' })[lang] || '你好，这是一句试音。';
         const request = buildRequest('custom', c, { voice: voice ? String(voice.name).trim() : '', language: lang }, { text, emotion: '' });
@@ -5486,6 +5280,7 @@ export class TTSBackend {
     /** Whether a service can be reached, and if not why, in plain words. */
     async customReach(address) {
         this.assertOpen();
+        const { cleanAddress, reachService, explainReach, API_PROBES } = await loadCustomDetect();
         const { base, notes, error } = cleanAddress(address);
         if (error || !base) return { ok: false, message: error || '先填服务的地址', notes };
         const reach = await reachService(base, { ...this.providers.customTools(this.customActive()), alsoTry: API_PROBES });
@@ -5493,6 +5288,7 @@ export class TTSBackend {
     }
     /** 自动识别: which service answers there, and the settings for it (nothing is saved here). */
     async customDetect(address) {
+        const { cleanAddress, detectService } = await loadCustomDetect();
         const service = officialSpeechService(cleanAddress(address).base);
         if (service) return {ok:true, base:service.origin, notes:[], found:{id:service.id,name:service.name,needsKey:true,params:service.fill(service.origin)}};
         const reach = await this.customReach(address);
@@ -5514,6 +5310,7 @@ export class TTSBackend {
     /** The voices a service lists, for settings that name no list (picked by hand, read from a curl command): {listUrl, count} or null. */
     async customFindVoices(params) {
         this.assertOpen();
+        const { voiceIsName, findVoiceList } = await loadCustomDetect();
         if (String(params?.listUrl || '').trim() || !voiceIsName(params)) return null;
         let origin = '';
         try { origin = new URL(String(params.url || '').replace(/^\/proxy\//, '')).origin; } catch { return null; }
@@ -5523,6 +5320,7 @@ export class TTSBackend {
     /** No address typed: the addresses where something answers, among those such services usually take. */
     async customScan() {
         this.assertOpen();
+        const { scanTargets } = await loadCustomDetect();
         const { direct } = this.providers.customTools(this.customActive());
         const answers = await Promise.all(scanTargets().map(async url => { try { await direct(url, { mode: 'no-cors', signal: AbortSignal.timeout(1500) }); return url; } catch { return ''; } }));
         return answers.filter(Boolean);
@@ -5759,7 +5557,7 @@ export class TTSBackend {
             sendPaid: (threadId, message) => this.sendPaid(threadId, message), takeSent: (threadId, messageId, accept) => this.takeSent(threadId, messageId, accept !== false),
             shopCatalog: () => clone({ premium: PREMIUM, kinds: DECOR_KINDS, gifts: shopGifts(this.settings.chat.wallet), ledgerKinds: LEDGER_KINDS }), saveContact: contact => this.saveContact(contact), deleteContact: id => this.deleteContact(id), chatContacts: all => clone(all ? chatContacts(this.seen) : this.contacts()), addRoleContact: name => this.addRoleContact(name),
             searchChatMessages: (query, options) => this.searchChatMessages(String(query ?? ''), clone(options || {})),
-            listThreads: () => this.threads(), getThread: id => this.getChatThread(id), chatUnread: async () => (await this.threads()).reduce((n, t) => n + (t.muted ? 0 : t.unread), 0),
+            listThreads: () => this.threads(), getThread: (id, options) => this.getChatThread(id, options ? clone(options) : undefined), getThreadWindow: (id, options) => this.getChatThreadWindow(id, clone(options || {})), chatUnread: async () => (await this.threads()).reduce((n, t) => n + (t.muted ? 0 : t.unread), 0),
             createThread: value => this.chatMutate(null, () => this.chats.create({ ...clone(value), ...this.spaceTag() })),
             updateThread: (id, patch) => this.chatMutate(id, () => {
                 if (patch.manage?.action === 'invite' && patch.manage.names?.some(n => !this.contacts().some(c => c.name === n))) throw Error('只能邀请联系人里的好友');
@@ -5792,13 +5590,13 @@ export class TTSBackend {
             sendChatRecording: (id, value) => this.chatMutate(id, () => this.chats.saveRecording(id, { ...value, blob: ownBlob(value?.blob) })),
             getChatRecording: async (id, recordingId) => {
                 const valid = this.spaceGuard();
-                if (!await this.getChatThread(id) || !valid()) return null;
+                if (!await this.getChatThreadMeta(id) || !valid()) return null;
                 const blob = await this.chats.getRecording(id, recordingId);
                 return valid() ? blob : null;
             },
             deleteChatMessages: (id, ids) => this.chatMutate(id, async () => { const before = await this.chats.get(id); const thread = await this.chats.removeMessages(id, clone(ids)); this.noteGone('chats', (ids || []).map(m => `${id}/${m}`)); await this.memoryAfterDelete(id, before, thread).catch(() => {}); return thread; }),
             updateChatMessage: (id, messageId, patch) => this.chatMutate(id, () => this.chats.updateMessage(id, messageId, clone(patch || {}))),
-            markThreadRead: id => this.chatMutate(id, () => this.chats.markRead(id)),
+            markThreadRead: (id, options) => this.chatMutate(id, () => this.chats.markRead(id, options ? clone(options) : undefined), { reason: 'read' }),
             chatShowVersion: (id, index) => this.chatShowVersion(id, index),
             speak: line => this.speak(clone(line)), retakeVoice: line => this.retakeVoice(clone(line)), voiceFormat: () => this.voiceFormat(),
             synthesizeBookSpeech: input => this.synthesizeBookSpeech(clone(input || {})),
@@ -5809,7 +5607,7 @@ export class TTSBackend {
             get picTagFormat() { return settings().general.shortTags ? PIC_TAG_FORMAT.replaceAll('img>', 'i-img>') : PIC_TAG_FORMAT; }, defaultDrawRule: DEFAULT_DRAW_RULE, drawCountMax: DRAW_COUNT_MAX, defaultChatPreset: Object.freeze((({ id, ...rest }) => rest)(defaultChat().presets[0])),
             // The shipped presets of each kind, without ids: for 恢复默认 in the preset app.
             get defaultVoicePreset() { const {id, ...preset} = freshState().presets[0]; preset.format = this.defaultFormat; return Object.freeze(preset); }, defaultDrawPreset: Object.freeze((({ id, ...rest }) => rest)(defaultDraw().presets[0])), baibaiDrawPreset: Object.freeze(baibaiDrawPreset()),
-            drawCatalog: Object.freeze({ models: NAI_MODELS, modelNames: NAI_MODEL_NAMES, samplers: NAI_SAMPLERS, schedules: NAI_SCHEDULES, engines: DRAW_ENGINES, engineNames: DRAW_ENGINE_NAMES, gptModels: GPT_IMAGE_MODELS, gptQualities: GPT_QUALITIES, comfyWorkflow: DEFAULT_COMFY_WORKFLOW }),
+            drawCatalog: Object.freeze({ models: NAI_MODELS, modelNames: NAI_MODEL_NAMES, samplers: NAI_SAMPLERS, schedules: NAI_SCHEDULES, engines: DRAW_ENGINES, engineNames: DRAW_ENGINE_NAMES, gptModels: GPT_IMAGE_MODELS, gptProtocols: GPT_PROTOCOLS, gptProtocolNames: GPT_PROTOCOL_NAMES, gptTemplates: GPT_TEMPLATES, gptQualities: GPT_QUALITIES, comfyWorkflow: DEFAULT_COMFY_WORKFLOW }),
             phoneCatalog: Object.freeze({ apps: PHONE_APPS, wallpapers: PHONE_WALLPAPERS, glyphs: PHONE_GLYPHS, skins: PHONE_SKINS }),
             ...Object.fromEntries(Object.entries(methods).map(([name, fn]) => [name, (...args) => { if(name==='reportDiagnostic'&&this.closed)return; this.assertOpen(); const failed = error => { if (error?.quiet) throw error; if (!['reportDiagnostic','getRequestLogs','clearRequestLogs'].includes(name)) this.reportDiagnostic('小手机操作', {operation: name, message: error?.message || String(error), stack: error?.stack}, error?.name === 'AbortError'||error?.operation==='subscription' ? 'warn' : 'error'); throw error; }; try { const result = fn(...args); return result?.catch ? result.catch(failed) : result; } catch (error) { return failed(error); } }])),
         });
@@ -5836,3 +5634,4 @@ export class TTSBackend {
 }
 installDrawSettings(TTSBackend);
 installSongs(TTSBackend);
+installWardrobe(TTSBackend);
