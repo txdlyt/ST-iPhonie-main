@@ -3841,6 +3841,8 @@ export class TTSBackend {
         const at = Date.now(), rows = (Array.isArray(list) ? list : [list]).map((value, i) => {
             const row = soundRow(value);
             if (!row.name) throw Error('给声音起个名字');
+            // 链接: no file is kept here; it is fetched when it plays (soundBlob → linkBlob) and kept after that.
+            if (row.url && !value?.blob) return { ...row, id: crypto.randomUUID(), kind: 'sound', at: at + i, mime: '', size: 0 };
             // Files selected in the phone iframe belong to another window: core/compat.js ownBlob.
             let blob;
             try { blob = ownBlob(value?.blob); }
