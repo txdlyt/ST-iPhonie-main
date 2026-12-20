@@ -397,7 +397,7 @@ export interface ComicEntry { id: string; title: string; enabled: boolean; to: '
 export interface ComicValues { color: 'full' | 'mono'; style: string; lang: 'zh' | 'ja'; textSize: 'small' | 'auto' | 'large'; textHide: boolean; bubble: 'round' | 'oval' | 'box'; gutter: 'none' | 'white' | 'black' | 'bleed'; note: string; }
 /** defaultOn: the person's on/off for the built-in 默认分镜预设 entries; a preset with replace stands in for them. */
 export interface ComicSettings extends ComicValues { drawStyle: string; stripNeg: boolean; perPage: string; preset: string; defaultOn: Record<string, boolean>; presets: Array<{ id: string; name: string; replace?: boolean; entries: ComicEntry[] }>; }
-export interface DrawInput { prompt: string; negative?: string; characters?: DrawCharacter[]; params?: Partial<DrawParams>; allowPaid?: boolean; name?: string; /** Queue key; the same key joins the waiting job. */ key?: string; label?: string;
+export interface DrawInput { prompt: string; negative?: string; characters?: DrawCharacter[]; params?: Partial<DrawParams>; allowPaid?: boolean; name?: string; /** Queue key; the same key joins the waiting job. */ key?: string; label?: string; /** Optional style preset name recorded in album photo metadata. */ styleName?: string;
     /** GPT: the 角色参考图 of the people in it (pictureInputs), by the characters' order; null for one with none. */
     roleRefs?: Array<{ name: string; path: string } | null>;
     /** NovelAI: 图生图 (no mask) or 局部重绘 (mask: white where it is drawn again); the picture is drawn at the base's size. */
@@ -411,7 +411,7 @@ export interface DrawInput { prompt: string; negative?: string; characters?: Dra
     /** NovelAI 角色参考 / 精准参考 (fitted pictures). */
     refs?: Array<{ image: string; kind: 'character' | 'style' | 'both' | 'outfit'; strength: number; fidelity?: number; sameOutfit?: boolean }>; }
 /** seed is -1 for GPT (it takes none); params are what the engine used (GPT has no steps). */
-export interface DrawResult { blob: Blob; info: Array<[string, string | number]>; photoId: string; seed: number; params: DrawParams; prompt: string; engine: DrawEngine; actual?: Pick<DrawInput, 'prompt' | 'negative' | 'characters'>; }
+export interface DrawResult { blob: Blob; info: Array<[string, string | number]>; photoId: string; seed: number; params: DrawParams; prompt: string; engine: DrawEngine; styleName?: string; actual?: Pick<DrawInput, 'prompt' | 'negative' | 'characters'>; }
 export interface SettingsSnapshot { state: Settings; revision: number; }
 
 /** 聊天预设: how phone contacts reply, how much they see, and how a chat is brought into the story. */

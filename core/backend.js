@@ -41,7 +41,7 @@ import {fishTavernProxy} from './fish-transport.js';
 import {fishAudioProxy} from './fish-audio.js';
 import { cleanTheater, GENERATOR_LIMITS } from './generator.js';
 import { WALLET_LIMITS, PREMIUM, DECOR_KINDS, LEDGER_KINDS, premiumOf, decorKey, cents, yuan, shopGifts, normalizeGift, validateGift } from './wallet.js';
-import { gptModels, DRAW_ENGINES, DRAW_ENGINE_NAMES, GPT_IMAGE_MODELS, GPT_PROTOCOLS, GPT_PROTOCOL_NAMES, GPT_TEMPLATES, GPT_QUALITIES, GPT_MAX_REFS, resolveGptProtocol, gptBase, gptSize, gptPrompt, gptGenerate, comfyUrl, comfySize, comfyPrompt, comfyValues, fillWorkflow, comfyGenerate, comfyCatalog, comfyLoras, comfyClips, comfyProgress, defaultWorkflow, tavernWorkflows, tavernWorkflow, orientationOf, DEFAULT_COMFY_WORKFLOW, COMFY_PARAM_KEYS } from './image-engines.js';
+import { gptModels, gptNeedsKey, DRAW_ENGINES, DRAW_ENGINE_NAMES, GPT_IMAGE_MODELS, GPT_PROTOCOLS, GPT_PROTOCOL_NAMES, GPT_TEMPLATES, GPT_QUALITIES, GPT_MAX_REFS, resolveGptProtocol, gptBase, gptSize, gptPrompt, gptGenerate, comfyUrl, comfySize, comfyPrompt, comfyValues, fillWorkflow, comfyGenerate, comfyCatalog, comfyLoras, comfyClips, comfyProgress, defaultWorkflow, tavernWorkflows, tavernWorkflow, orientationOf, DEFAULT_COMFY_WORKFLOW, COMFY_PARAM_KEYS } from './image-engines.js';
 import {activeLoraWorkflow} from './comfy-loras.js';
 import {keepOneOutput, switchNodesOff} from './comfy-graph.js';
 import { normalizeSettings, validateSettings, modelRules, freshState } from './state.js';
@@ -2734,7 +2734,7 @@ export class TTSBackend {
         return { engine, params: { model: c.model, ...size, steps: c.steps, scale: c.scale, sampler: c.sampler, seed: Number.isInteger(params?.seed) && params.seed >= 0 ? params.seed : -1 }, clamped: false, free: true, guard: false, v5: false, usage: null, vibes: none, vibeAnlas: 0 };
     }
     /** Whether pictures can be drawn with the engine in use; drawMissing() says what is missing. */
-    drawReady() { const engine = this.settings.draw.engine; return engine === 'nai' ? this.novelai.configured : engine === 'gpt' ? !!this.gptKey : engine === 'pixai' ? !!this.settings.draw.pixai.url : !!this.settings.draw.comfy.url; }
+    drawReady() { const engine = this.settings.draw.engine; return engine === 'nai' ? this.novelai.configured : engine === 'gpt' ? (!!this.gptKey || !gptNeedsKey(this.settings.draw.gpt)) : engine === 'pixai' ? !!this.settings.draw.pixai.url : !!this.settings.draw.comfy.url; }
     /** What to ask before a picture that costs money, for the engine in use: {title, text, note}. */
     paidPrompt() { return this.settings.draw.engine === 'gpt' ? { title: '通用生图要花钱', text: '每张图都按所连接口（OpenAI / Gemini / 中转）的价格收费，确认后再画。', note: '通用生图要花钱，点一下确认后再画' } : { title: '这张图会扣 Anlas', text: '超出了 NovelAI 的免费档，确认后再画。', note: '这张图会扣 Anlas，点一下确认后再画' }; }
     drawMissing() { const engine = this.settings.draw.engine; return this.drawReady() ? '' : engine === 'gpt' ? '还没有填写通用生图的密钥' : engine === 'comfy' ? '还没有填写 ComfyUI 地址' : engine === 'pixai' ? '还没有填写 PixAI 反代地址' : '还没有填写 NovelAI 密钥'; }
@@ -2934,9 +2934,10 @@ export class TTSBackend {
         return { blob, seed, params: { model: c.model || '工作流', width: p.width, height: p.height, steps: c.steps, scale: c.scale, sampler: c.sampler }, prompt: text.prompt, actual: { negative: text.negative, characters: text.characters } };
     }
     /** How a picture was drawn, as the viewer's 参数 rows (kept with the album photo). */
-    pictureInfo(engine, { params = {}, seed, prompt }, { negative = '', characters = [], style = '' } = {}) {
+    pictureInfo(engine, { params = {}, seed, prompt }, { negative = '', characters = [], styleName = '' } = {}) {
         return [
-            ['引擎', DRAW_ENGINE_NAMES[engine] || engine], ['画风', style], ['模型', NAI_MODEL_NAMES[params.model] || params.model],
+            ['引擎', DRAW_ENGINE_NAMES[engine] || engine], ['模型', NAI_MODEL_NAMES[params.model] || params.model],
+            ...(styleName ? [['画风', styleName]] : []),
             ['尺寸', params.width && params.height ? `${params.width} × ${params.height}` : ''], ['步数', params.steps], ['CFG', params.scale], ['Rescale', params.cfgRescale || ''], ['采样器', params.sampler],
             ...(params.effort === 'medium' ? [['努力程度', '中']] : []), ...(params.quality && params.quality !== 'none' ? [['质量标签', qualityPresets(params.model).find(q => q.id === params.quality)?.name]] : []), ...(params.ucPreset && params.ucPreset !== 'none' ? [['负面预设', ucPresets(params.model).find(u => u.id === params.ucPreset)?.name]] : []),
             ['种子', seed >= 0 ? seed : ''], ['画于', new Date().toLocaleString('zh-CN', { hour12: false })],
@@ -2953,7 +2954,7 @@ export class TTSBackend {
     }
     /** Generates one image. Unless temporary, it is kept in the album. Requests wait in the drawing queue.
      *  key identifies the job in the queue (the same key joins the job already waiting); label is shown in the line. */
-    generateImage({ prompt, negative = '', characters = [], params, allowPaid = false, name = '', key, label = '', valid = null, base = null, refs = [], roleRefs = [], preview = false, batch = null, temporary = false } = {}, preparePhoto) {
+    generateImage({ prompt, negative = '', characters = [], params, allowPaid = false, name = '', key, label = '', valid = null, base = null, refs = [], roleRefs = [], preview = false, batch = null, temporary = false, styleName = '' } = {}, preparePhoto) {
         this.assertOpen();
         // A picture asked for without a key is a job of its own. Left as undefined it shared one kept PixAI run with every other keyless
         // picture: a second click with the same words fetched the first picture again (bridge_batch.recover) instead of drawing a new one.
@@ -2962,7 +2963,7 @@ export class TTSBackend {
         const engine = this.settings.draw.engine;
         if (!this.drawReady()) return Promise.reject(Error(this.drawMissing()));
         // The 画风 in use when the picture is asked for (shown in its 参数); PixAI draws from a 记录, not a 画风.
-        const styleName = engine === 'pixai' ? '' : String(activeStyle(this.settings.draw)?.name || '');
+        if (engine === 'pixai') styleName = ''; else if (!styleName) styleName = String(activeStyle(this.settings.draw)?.name || '');
         // 底图 (图生图 / 局部重绘) and 角色参考 are NovelAI's: the drawing app sends them only when NovelAI draws.
         const extra = engine === 'nai' ? { base: !!base?.image, mask: !!(base?.image && base?.mask), refs, ...(base?.image ? { size: { width: base.width, height: base.height } } : {}) } : {};
         // GPT's 参考图 (up to 16, known by their order): the pictures and what the user wrote each one is.
@@ -3013,7 +3014,7 @@ export class TTSBackend {
                 if (preparePhoto) made.blob = await preparePhoto(made.blob);
                 this.assertOpen();
                 const ext = made.blob.type === 'image/jpeg' ? 'jpg' : made.blob.type === 'image/webp' ? 'webp' : 'png';
-                const info = this.pictureInfo(engine, made, { ...(made.actual || picture), style: styleName });
+                const info = this.pictureInfo(engine, made, { ...(made.actual || picture), styleName });
                 if (made.dropped) info.push(['参考图', '没带：中转不支持改图接口（/images/edits）']);
                 else if (made.refs) info.push(['参考图', made.faces?.length ? made.faces.join('、') : `${made.refs} 张`]);
                 const photo = temporary ? null : await this.library.addPhoto({ name: (name || DRAW_ENGINE_NAMES[engine]) + '-' + (made.seed >= 0 ? made.seed : Date.now()) + '.' + ext, blob: made.blob, info, card: this.cardKey(), cardName: this.space.name });
@@ -3024,7 +3025,7 @@ export class TTSBackend {
                     this.emit('library', { collection: 'photos' });
                 }
                 this.emit('draw', { phase: 'done' });
-                return { photoId: photo?.id || '', seed: made.seed, params: made.params, prompt: made.prompt, style: styleName, engine, blob: made.blob, info };
+                return { photoId: photo?.id || '', seed: made.seed, params: made.params, prompt: made.prompt, engine, blob: made.blob, info, ...(styleName ? { styleName, style: styleName } : {}) };
             } });
             job.catch(error => { this.emit('draw', { phase: error.cancelled ? 'cancelled' : 'error', message: error.message }); });
             return job;
@@ -3058,7 +3059,7 @@ export class TTSBackend {
             this.assertOpen();
             if (preparePhoto) blob = await preparePhoto(blob);
             this.assertOpen();
-            const info = this.pictureInfo('nai', { params: request.params, seed: request.seed, prompt: request.body.input }, { ...request.actual, style: styleName });
+            const info = this.pictureInfo('nai', { params: request.params, seed: request.seed, prompt: request.body.input }, { ...request.actual, styleName });
             if (request.body.action !== 'generate') info.push(['方式', request.body.action === 'infill' ? `局部重绘 · 强度 ${request.body.parameters.strength}` : `图生图 · 强度 ${request.body.parameters.strength} · 噪声 ${request.body.parameters.noise}`]);
             if (request.refs) info.push([referenceTitle(request.params.model), activeReferences(request.params, refs, extra.mask).map(r => r.label).filter(Boolean).join('、') || `${request.refs} 张`]);
             const photo = temporary ? null : await this.library.addPhoto({ name: (name || 'NovelAI') + '-' + request.seed + (blob.type === 'image/webp' ? '.webp' : blob.type === 'image/jpeg' ? '.jpg' : '.png'), blob, info, card: this.cardKey(), cardName: this.space.name });
@@ -3072,7 +3073,7 @@ export class TTSBackend {
             this.emit('draw', { phase: 'done' });
             // Paid images change the Anlas balance and V5 images use up the allowance: read the subscription again next time.
             if (this.subscription && (quote.free === false || isV5(request.params.model))) this.subscription.checkedAt = 0;
-            return { photoId: photo?.id || '', seed: request.seed, params: request.params, prompt: request.body.input, actual: request.actual, style: styleName, engine: 'nai', blob, info };
+            return { photoId: photo?.id || '', seed: request.seed, params: request.params, prompt: request.body.input, actual: request.actual, engine: 'nai', blob, info, ...(styleName ? { styleName, style: styleName } : {}) };
         } });
         job.catch(error => { this.emit('draw', { phase: error.cancelled ? 'cancelled' : 'error', message: error.message }); });
         return job;
@@ -4553,12 +4554,40 @@ export class TTSBackend {
         const [wardrobe, books] = await Promise.all([this.apps.listFrom('wardrobe:'),this.bookshelf.list()]);
         return new Set([...wardrobe.flatMap(wardrobePhotos),...books.flatMap(book => (book.illustrations || []).flatMap(pic => [pic.photoId, ...(pic.versions || []).map(version => version.photoId)]))].filter(Boolean));
     }
+    /** Active photos pinned by avatars, wallpapers, icons, chat backgrounds, stickers, apps or journal. */
+    async protectedPhotoIds() {
+        const [phone, appIds] = await Promise.all([this.getPhone(), this.appPhotoIds()]);
+        const chat = this.settings.chat || {};
+        const shown = a => a?.kind === 'photo' ? a.photoId : null;
+        const bgPhoto = v => typeof v === 'string' && v.startsWith('photo:') ? v.slice(6) : null;
+        const journalHeroPhotos = () => {
+            try {
+                const raw = globalThis.localStorage?.getItem?.('st-iphonie-journal-hero-looks');
+                if (!raw) return [];
+                const parsed = JSON.parse(raw);
+                const entries = [parsed?.default, ...Object.values(parsed?.byChat || {}), ...(Array.isArray(parsed?.recent) ? parsed.recent : [])];
+                return entries.filter(x => x?.kind === 'photo' && x.value).map(x => String(x.value));
+            } catch { return []; }
+        };
+        const extra = typeof this.extraProtectedPhotos === 'function' ? ((await Promise.resolve(this.extraProtectedPhotos()).catch(() => [])) || []) : [];
+        return new Set([
+            shown(phone.wallpaper),
+            shown(phone.wallpaperNight),
+            ...Object.values(phone.icons || {}).map(shown),
+            ...Object.values(chat.avatars || {}).map(shown),
+            chat.profile?.backgroundPhoto,
+            ...Object.values(chat.bgOf || {}).map(bgPhoto),
+            ...(Array.isArray(chat.stickers) ? chat.stickers.map(s => s?.photoId) : []),
+            ...Object.values(chat.roleStickers || {}).flatMap(list => Array.isArray(list) ? list.map(s => s?.photoId) : []),
+            ...appIds,
+            ...journalHeroPhotos(),
+            ...extra,
+        ].filter(Boolean));
+    }
     async unkeptPhotos() {
         this.assertOpen();
-        const [photos,albums,phone]=await Promise.all([this.library.listPhotos(),this.listAlbums(),this.getPhone()]);
-        const chat=this.settings.chat||{},shown=a=>a?.kind==='photo'?a.photoId:null;
-        const keep=new Set([...albums.flatMap(a=>a.photos||[]),shown(phone.wallpaper),shown(phone.wallpaperNight),...Object.values(phone.icons||{}).map(shown),...Object.values(chat.avatars||{}).map(shown),chat.profile?.backgroundPhoto].filter(Boolean));
-        for (const id of await this.appPhotoIds()) keep.add(id);
+        const [photos,albums,protectedIds]=await Promise.all([this.library.listPhotos(),this.listAlbums(),this.protectedPhotoIds()]);
+        const keep=new Set([...albums.flatMap(a=>a.photos||[]),...protectedIds].filter(Boolean));
         const rows=photos.filter(p=>!keep.has(p.id));
         return {photos:rows.map(({id,name,size})=>({id,name,size})),count:rows.length,bytes:rows.reduce((n,p)=>n+(p.size||0),0),kept:photos.length-rows.length};
     }
@@ -4969,10 +4998,11 @@ export class TTSBackend {
     }
     /**
      * Album photos the phone drew, by where they were drawn (told apart by the name generateImage gives them):
-     * {count, bytes, ids, sources: {draw|chat|peek|moments: {label, count, bytes, ids}}}. Imported photos are not here.
+     * {count, bytes, ids, sources: {draw|chat|peek|moments: {label, count, bytes, ids}}}. Imported photos and photos
+     * actively used as avatars, wallpapers, icons, chat backgrounds, stickers, wardrobe/bookshelf or journal are kept.
      */
     async generatedPhotos() {
-        const kept = await this.appPhotoIds();
+        const kept = await this.protectedPhotoIds();
         const rows = await this.library.listPhotos(), sources = {}, all = [];
         for (const [key, label, pattern] of DRAWN_SOURCES) {
             const mine = rows.filter(row => !kept.has(row.id) && pattern.test(row.name || ''));
@@ -4982,9 +5012,9 @@ export class TTSBackend {
         return { count: all.length, bytes: all.reduce((n, row) => n + (row.size || 0), 0), ids: all.map(row => row.id), sources };
     }
     /**
-     * Deletes the drawn photos of the given sources (all when none are given). Whatever showed them lets go: a 朋友圈
-     * post's picture and a 查手机 photo go back to «not drawn» (they can be drawn again), an avatar or a chat background
-     * that used one goes back to the default.
+     * Deletes the drawn photos of the given sources (all when none are given), skipping actively used photos (avatars,
+     * wallpapers, icons, chat backgrounds, stickers, wardrobe, bookshelf, journal). Whatever showed a deleted photo lets
+     * go: a 朋友圈 post's picture and a 查手机 photo go back to «not drawn» (they can be drawn again).
      */
     async deleteGeneratedPhotos(sources = null) {
         const found = await this.generatedPhotos();
@@ -5045,7 +5075,8 @@ export class TTSBackend {
         this.assertOpen();
         const phone = await this.getPhone(), chat = this.getState().chat || {};
         const shown = a => a?.kind === 'photo' ? a.photoId : null;
-        const used = new Set([shown(phone.wallpaper), shown(phone.wallpaperNight), ...Object.values(phone.icons || {}).map(shown), ...Object.values(chat.avatars || {}).map(shown), chat.profile?.backgroundPhoto].filter(Boolean));
+        const bgPhoto = v => typeof v === 'string' && v.startsWith('photo:') ? v.slice(6) : null;
+        const used = new Set([shown(phone.wallpaper), shown(phone.wallpaperNight), ...Object.values(phone.icons || {}).map(shown), ...Object.values(chat.avatars || {}).map(shown), chat.profile?.backgroundPhoto, ...Object.values(chat.bgOf || {}).map(bgPhoto)].filter(Boolean));
         const before = Date.now() - Math.max(0, Number(days) || 0) * 864e5;
         const rows = (await this.library.listPhotos()).filter(r => r.type === 'image/png' && !r.packed && r.packTried !== r.size && !used.has(r.id) && (!days || (r.createdAt || 0) <= before));
         return { photos: rows.map(({ id, name, size }) => ({ id, name, size })), count: rows.length, bytes: rows.reduce((n, r) => n + (r.size || 0), 0) };
@@ -5119,11 +5150,12 @@ export class TTSBackend {
                 return copy;
             })));
         }
-        const next = this.getState(), avatars = { ...next.chat.avatars };
+        const next = this.getState(), avatars = { ...next.chat.avatars }, bgOf = { ...(next.chat.bgOf || {}) };
         let changed = false;
         for (const [key, a] of Object.entries(avatars)) if (a.kind === 'photo' && gone.has(a.photoId)) { delete avatars[key]; changed = true; }
         if (gone.has(next.chat.profile.backgroundPhoto)) { next.chat.profile = { ...next.chat.profile, backgroundPhoto: '' }; changed = true; }
-        if (changed) { next.chat.avatars = avatars; this.save(next); }
+        for (const [key, bg] of Object.entries(bgOf)) if (typeof bg === 'string' && bg.startsWith('photo:') && gone.has(bg.slice(6))) { delete bgOf[key]; changed = true; }
+        if (changed) { next.chat.avatars = avatars; next.chat.bgOf = bgOf; this.save(next); }
     }
     /** The shared cloud queue from the drawing settings, or null when it is off or incomplete. */
     cloudQueue() {

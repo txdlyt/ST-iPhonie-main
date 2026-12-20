@@ -14,7 +14,7 @@ import {layerSort} from './layer-sort.js';
 import {openImageViewer} from '../image-viewer.js';
 import {pickPicture, pictureData, readNovelAI, fitBase, fitGptReference, scaledPicture, enhanceSizes, composeFocused, composeGrid, canCopyPicture, copyPicture} from './draw-images.js';
 import {DIRECTOR_TOOLS, DIRECTOR_WORDS, EMOTIONS, upscaleBy, UPSCALE_MAX, naiFeatures, referenceTitle, samplersFor, schedulesFor, qualityPresets, ucPresets, finalWords, NAI_SAMPLER_NAMES, maxEnhanceSize, usageImages, usageRefillPerDay} from '../core/novelai.js';
-import {LOCKS, unlockedParams, POSITION_GRIDS, lookOf} from '../core/draw.js';
+import {LOCKS, unlockedParams, POSITION_GRIDS, lookOf, pickRandomStyle} from '../core/draw.js';
 import {embeddedVibeFile} from '../core/vibes.js';
 import {randomPicture} from '../core/nai-random.js';
 import {wordHelper, chunkSheet, markedBox} from './draw-words.js';
@@ -333,10 +333,10 @@ export function drawApp(ctx) {
       + `<div class="segmented draw-engines" role="group" aria-label="用哪个画">${api.drawCatalog.engines.map(k => `<button data-action="draw-engine" data-pick="${k}" aria-pressed="${k === e}">${esc(engineName(k))}</button>`).join('')}</div>`
       + (keyed ? '' : `<div class="banner">${icon('key')}<span>${esc(api.drawMissing())}。</span>${btn('go-key', '去填写', 'chip-button')}</div>`)
       + queueCard()
-      + `<div class="draw-meta draw-meta-single">${btn(e === 'pixai' ? 'pixai-records' : 'pick-style', (style().cover ? `<img class="chip-cover" src="${esc(style().cover.thumb)}" alt="" draggable="false">` : icon('layers')) + `<span class="style-chip-name">${esc(e === 'pixai' ? recordName() : style().name)}</span>` + icon('down'), 'chip-button')}${e === 'pixai' ? btn('pixai-checkin', checkingIn ? '签到中……' : '签到', 'chip-button', checkingIn ? 'disabled' : '') : ''}${e === 'nai' ? btn('artist-lab', icon('vial') + '炼丹', 'chip-button artist-lab-btn', 'title="画师炼丹"') : ''}${e === 'nai' ? `<label class="chip-button file-button read-png" title="从 NovelAI 画的 PNG 读回提示词、角色和参数">${icon('import')}读图<input type="file" data-read-png accept="image/png,image/jpeg,image/webp" aria-label="从 NovelAI 的图读参数" hidden></label>` : ''}</div>
+      + `<div class="draw-meta draw-meta-single">${e === 'pixai' ? btn('pixai-records', (style().cover ? `<img class="chip-cover" src="${esc(style().cover.thumb)}" alt="" draggable="false">` : icon('layers')) + `<span class="style-chip-name">${esc(e === 'pixai' ? recordName() : style().name)}</span>` + icon('down'), 'chip-button') : btn('pick-style', (d.randomStyle && d.styles.length >= 2 ? icon('dice') + '<span class="style-chip-name">随机画风</span>' : (style().cover ? `<img class="chip-cover" src="${esc(style().cover.thumb)}" alt="" draggable="false">` : icon('layers')) + `<span class="style-chip-name">${esc(style().name)}</span>`) + icon('down'), 'chip-button', d.randomStyle && d.styles.length >= 2 ? 'title="每次生图随机换画风（点击管理）"' : '')}${e === 'pixai' ? btn('pixai-checkin', checkingIn ? '签到中……' : '签到', 'chip-button', checkingIn ? 'disabled' : '') : ''}${e === 'nai' ? btn('artist-lab', icon('vial') + '炼丹', 'chip-button artist-lab-btn', 'title="画师炼丹"') : ''}${e === 'nai' ? `<label class="chip-button file-button read-png" title="从 NovelAI 画的 PNG 读回提示词、角色和参数">${icon('import')}读图<input type="file" data-read-png accept="image/png,image/jpeg,image/webp" aria-label="从 NovelAI 的图读参数" hidden></label>` : ''}</div>
         <div class="canvas-card"><div class="canvas-main${main ? '' : ' empty'}" style="aspect-ratio:${canvasWidth}/${canvasHeight}">${main ? `<button type="button" class="canvas-zoom" data-action="zoom" aria-label="放大查看"></button><button type="button" class="canvas-clear" data-action="canvas-clear" aria-label="清空画布" title="清空画布">${icon('close')}</button><button type="button" class="canvas-heart" data-action="heart" aria-pressed="${hearts.has(shown?.photoId)}" aria-label="${hearts.has(shown?.photoId) ? '取消收藏' : '收藏'}">${icon('heart', hearts.has(shown?.photoId))}</button>` : `<div class="canvas-empty-copy"><span>${comfy && !(comfy.controls.includes('width') && comfy.controls.includes('height')) ? '尺寸由工作流决定' : `${p.width} × ${p.height}`}<br>还没有图</span>${blankOnOpen() ? `<button type="button" class="canvas-blank-pill" data-action="canvas-clear">重开时保持空白 · 设置</button>` : ''}</div>`}${busy ? `<span class="canvas-busy">${esc(engineName(e))} 正在画……</span>` : ''}</div>
           ${results.length ? `<div class="canvas-side" data-keep-scroll="results">${thumbs.map((url, i) => `<button class="thumb" data-action="thumb" data-index="${i}" aria-pressed="${i === current}" aria-label="第 ${i + 1} 张${pinned.has(results[i].photoId) ? '，已固定' : ''}"${pinned.has(results[i].photoId) ? ' data-pinned' : ''}${hearts.has(results[i].photoId) ? ' data-fav' : ''}>${url ? `<img src="${esc(url)}" alt="">` : ''}</button>`).join('')}</div>` : ''}</div>
-        ${shown ? `<div class="draw-result-bar"><p class="hint canvas-meta">${[shown.tool ? (shown.prompt || '') : shown.params.model, `${shown.params.width}×${shown.params.height}`, shown.params.steps ? shown.params.steps + ' 步' : '', shown.seed >= 0 ? '种子 ' + shown.seed : ''].filter(Boolean).map(esc).join(' · ')}</p>${main ? `<div class="draw-result-actions">${btn('pin-result', icon('tack') + (pinned.has(shown.photoId) ? '已固定' : '固定这张'), 'chip-button', `aria-pressed="${pinned.has(shown.photoId)}"`)}${pinned.size >= 2 ? btn('compare-results', icon('layers') + `对比 ${pinned.size} 张`, 'chip-button') : ''}</div>` : ''}</div>` : ''}
+        ${shown ? `<div class="draw-result-bar"><p class="hint canvas-meta">${[shown.tool ? (shown.prompt || '') : shown.params.model, shown.styleName || '', `${shown.params.width}×${shown.params.height}`, shown.params.steps ? shown.params.steps + ' 步' : '', shown.seed >= 0 ? '种子 ' + shown.seed : ''].filter(Boolean).map(esc).join(' · ')}</p>${main ? `<div class="draw-result-actions">${btn('pin-result', icon('tack') + (pinned.has(shown.photoId) ? '已固定' : '固定这张'), 'chip-button', `aria-pressed="${pinned.has(shown.photoId)}"`)}${pinned.size >= 2 ? btn('compare-results', icon('layers') + `对比 ${pinned.size} 张`, 'chip-button') : ''}</div>` : ''}</div>` : ''}
         ${shown && e === 'nai' ? toolsHTML(keyed) : ''}
         <div class="segmented draw-tabs">${tabs.map(([k, l]) => `<button data-action="tab" data-tab="${k}" aria-pressed="${k === tab}">${l}</button>`).join('')}</div>
         ${body}
@@ -1304,20 +1304,24 @@ export function drawApp(ctx) {
    * NovelAI's own batch). A fixed seed goes seed, seed+1…; each picture joins the column as it is done. The request is
    * kept with the picture, for 变体 and 增强.
    */
-  async function drawMany(request, n = 1, allowPaid = false) {
+  async function drawMany(requestOrList, n = 1, allowPaid = false) {
     // PixAI 反代 (API mode) keeps its own queue and 同时画 limit: 生成 stays pressable, each click joins the queue.
     const multi = eng() === 'pixai' && state().pixai.mode === 'api';
     if (multi) inflight += n; else busy = true;
     render();
-    const fixed = Number.isInteger(request.params?.seed) && request.params.seed >= 0;
-    const {focus, source, comesBack, ...asked} = request;
+    const list = Array.isArray(requestOrList) ? requestOrList : Array.from({length: n}, () => requestOrList);
+    const total = list.length;
     // PixAI 反代 draws all n at once: each request says which of the n it is, and the bridge hands the pictures out one by one.
-    const run = crypto.randomUUID(), together = eng() === 'pixai' && n > 1;
-    const jobs = Array.from({length: n}, (_, i) => api.generateImage({...asked, preview: true, params: {...request.params, seed: fixed ? (request.params.seed + i) % 4294967295 : -1}, allowPaid, ...(together ? {batch: {run, index: i, size: n}} : {}),
-      label: request.label + (n > 1 ? ` · ${i + 1}/${n}` : '')}).then(async made => {
-      await keepPicture(comesBack ? {...made, params: {...made.params, ...comesBack}} : made, {focus, source, request});
-      if (n > 1 && i < n - 1) render();
-    }).finally(() => { if (multi) inflight = Math.max(0, inflight - 1); }));
+    const run = crypto.randomUUID(), together = eng() === 'pixai' && total > 1;
+    const jobs = list.map((req, i) => {
+      const fixed = Number.isInteger(req.params?.seed) && req.params.seed >= 0;
+      const {focus, source, comesBack, ...asked} = req;
+      return api.generateImage({...asked, preview: true, params: {...req.params, seed: fixed ? (req.params.seed + (Array.isArray(requestOrList) ? 0 : i)) % 4294967295 : -1}, allowPaid, ...(together ? {batch: {run, index: i, size: total}} : {}),
+        label: req.label + (total > 1 ? ` · ${i + 1}/${total}` : '')}).then(async made => {
+        await keepPicture(comesBack ? {...made, params: {...made.params, ...comesBack}} : made, {focus, source, request: req});
+        if (total > 1 && i < total - 1) render();
+      }).finally(() => { if (multi) inflight = Math.max(0, inflight - 1); });
+    });
     const failed = (await Promise.allSettled(jobs)).find(s => s.status === 'rejected' && !s.reason?.cancelled);
     if (failed) ctx.notify(failed.reason.message);
     if (allowPaid && eng() === 'nai') refreshSubscription(true);
@@ -1326,6 +1330,16 @@ export function drawApp(ctx) {
     if (eng() === 'pixai') refreshPixai();
   }
   const joinWords = list => list.map(x => (x || '').trim()).filter(Boolean).join(', ');
+  let lastRandomStyleId = '';
+  function pickStyleForShot(d) {
+    if (d.randomStyle === true && (d.styles?.length || 0) >= 2) {
+      const avoidId = lastRandomStyleId || style().id || '';
+      const picked = pickRandomStyle(d, {avoidId}) || style();
+      if (picked?.id) lastRandomStyleId = picked.id;
+      return {style: picked, random: true};
+    }
+    return {style: style(), random: false};
+  }
   async function generate() {
     if (busy || submitting) return;
     submitting = true;
@@ -1339,20 +1353,34 @@ export function drawApp(ctx) {
         const plan = pixaiPlan();
         if (plan && plan.left !== null && plan.left < 0 && !await ctx.confirm('积分可能不够', `这次要 ${pxNum(plan.total)} 积分（${plan.tasks} 次任务，每次 ${pxNum(plan.cost)}），账号只剩 ${pxNum(plan.balance)}。仍然要画吗？`)) return;
       }
-      const s = style(), q = quote(), extra = eng() !== 'comfy' && eng() !== 'pixai' ? await refs.payload() : {base: null, refs: []};
-      const paid = await askPaid(q, count);
-      if (paid === false) return;
+      const d = state(), e = eng(), extra = e !== 'comfy' && e !== 'pixai' ? await refs.payload() : {base: null, refs: []};
       // 随机提示词 only exists for NovelAI; it is drawn in place of what is written.
-      const words = eng() === 'nai' && randomText || prompt, people = eng() === 'nai' && randomChars || characters;
-      if (eng() === 'pixai' && state().pixai.mode === 'api') submitting = false; // 每次点击各自进反代的队列，不用等上一张
-      await drawMany({
-        prompt: joinWords([s.artist, s.positive, words]),
-        negative: joinWords([s.negative, negative]),
-        characters: people.filter(c => c.prompt.trim()).map(({name, ...c}) => ({...c})),
-        params: eng() === 'nai' ? {...state().params, seed} : {seed, ...pixaiSize()}, name: engineName().replace(/\s+/g, ''), label: '绘图 App · ' + (words.trim().slice(0, 24) || s.name),
-        source: {prompt: words, negative, characters: structuredClone(people), params: {...state().params}, styleId: styleId()},
-        ...(extra.base ? {base: extra.base} : {}), ...(extra.refs.length ? {refs: extra.refs} : {}), ...(extra.focus ? {focus: extra.focus} : {})
-      }, count, paid === true);
+      const words = e === 'nai' && randomText || prompt, people = e === 'nai' && randomChars || characters;
+      const fixedSeed = Number.isInteger(seed) && seed >= 0;
+      const shots = Array.from({length: count}, (_, i) => {
+        const picked = pickStyleForShot(d), s = picked.style;
+        const shotSeed = fixedSeed ? (seed + i) % 4294967295 : -1;
+        const baseParams = e === 'nai'
+          ? (picked.random && s.params ? {...d.params, ...s.params, seed: shotSeed} : {...d.params, seed: shotSeed})
+          : {seed: shotSeed, ...pixaiSize()};
+        return {
+          prompt: joinWords([s.artist, s.positive, words]),
+          negative: joinWords([s.negative, negative]),
+          characters: people.filter(c => c.prompt.trim()).map(({name, ...c}) => ({...c})),
+          params: baseParams,
+          styleName: s.name,
+          name: engineName().replace(/\s+/g, ''),
+          label: '绘图 App · ' + (words.trim().slice(0, 24) || s.name),
+          source: {prompt: words, negative, characters: structuredClone(people), params: {...baseParams}, styleId: s.id},
+          ...(extra.base ? {base: extra.base} : {}), ...(extra.refs.length ? {refs: extra.refs} : {}), ...(extra.focus ? {focus: extra.focus} : {}),
+        };
+      });
+      const quotes = shots.map(req => api.drawQuote(e === 'nai' ? req.params : {...(req.params.seed >= 0 ? {seed: req.params.seed} : {}), ...pixaiSize()}, e === 'nai' ? refs.extra() : {}));
+      const paidQuote = quotes.find(item => item.free === false) || quotes[0];
+      const paid = await askPaid(paidQuote, count);
+      if (paid === false) return;
+      if (e === 'pixai' && state().pixai.mode === 'api') submitting = false; // 每次点击各自进反代的队列，不用等上一张
+      await drawMany(shots, count, paid === true);
     } finally {
       submitting = false;
     }
@@ -1664,8 +1692,12 @@ export function drawApp(ctx) {
     const roleGroups = Array.isArray(st.roleGroups) ? st.roleGroups : [];
     const groupById = new Map(roleGroups.map(g => [g.id, g]));
     const routes = [...all.filter(here), ...all.filter(r => !here(r))];
+    const routeById = new Map(routes.map(r => [r.id, r]));
     const hereCount = routes.filter(here).length;
     const ungroupedCount = routes.filter(r => !r.group || !groupById.has(r.group)).length;
+    const most = eng() === 'nai' ? naiFeatures(state().params.model).characters : 0;
+    const remaining = most ? Math.max(0, most - characters.length) : Infinity;
+    const onCanvasNames = new Set(characters.map(c => c.name));
 
     const groupChips = [];
     if (roleGroups.length > 0 || (hereCount > 0 && hereCount < routes.length)) {
@@ -1685,6 +1717,11 @@ export function drawApp(ctx) {
 
     let activeGroup = groupChips.some(c => c.id === lastCharGroup) ? lastCharGroup : 'all';
     let word = '';
+    let multi = false;
+    const pickedIds = [];
+    const pickedSet = new Set();
+    const pickedLooks = new Map();
+    let pressTimer = 0, pressStart = null, suppressRoleId = '', suppressTimer = 0;
 
     const matchGroup = (r, gid) => {
       if (gid === 'all') return true;
@@ -1697,19 +1734,55 @@ export function drawApp(ctx) {
       const hay = [r.name, ...(r.aliases || []), r.appearance || '', groupById.get(r.group)?.name || ''].join(' ').toLowerCase();
       return hay.includes(q);
     };
+    const currentShown = () => {
+      const q = word.trim().toLowerCase();
+      return routes.filter(r => matchGroup(r, activeGroup) && matchWord(r, q));
+    };
+    const chosenLookOf = r => {
+      if (pickedLooks.has(r.id)) return pickedLooks.get(r.id);
+      if (Array.isArray(r.appearances) && r.appearances.length > 1) {
+        return r.appearances.find(p => p.id === r.activeAppearance) || r.appearances[0] || null;
+      }
+      return null;
+    };
+    const groupCandidates = shown => shown.filter(r => !onCanvasNames.has(r.name));
+    const multiBarHTML = shown => {
+      if (!multi) return '';
+      const cands = groupCandidates(shown);
+      const allSelected = cands.length > 0 && cands.every(r => pickedSet.has(r.id));
+      const hintText = Number.isFinite(remaining)
+        ? `点击勾选，最多再添 ${remaining} 位`
+        : '点击勾选，切分组也会保留已选';
+      return `<div class="draw-pick-multi-bar"><span class="draw-pick-multi-hint">${esc(hintText)}</span><div class="draw-pick-multi-acts">${shown.length ? `<button type="button" class="text-button draw-pick-group-all" data-pick-group-all>${allSelected ? '取消本组' : '全选本组'}</button>` : ''}${pickedSet.size ? '<button type="button" class="text-button draw-pick-clear" data-pick-clear>清空</button>' : ''}<button type="button" class="text-button draw-pick-exit" data-pick-exit>退出</button></div></div>`;
+    };
     const rowsHTML = () => {
       const q = word.trim().toLowerCase();
-      const shown = routes.filter(r => matchGroup(r, activeGroup) && matchWord(r, q));
+      const shown = currentShown();
       if (!shown.length) {
         const otherHits = activeGroup !== 'all' && q ? routes.filter(r => !matchGroup(r, activeGroup) && matchWord(r, q)).length : 0;
-        return `<p class="hint draw-pick-empty">${otherHits ? `当前分组没有匹配角色（其他分组有 ${otherHits} 位）` : '这个分组里还没有匹配的角色'}${otherHits ? ' <button type="button" class="text-button" data-pick-reset-group>看全部分组</button>' : ''}</p>`;
+        return `${multiBarHTML(shown)}<p class="hint draw-pick-empty">${otherHits ? `当前分组没有匹配角色（其他分组有 ${otherHits} 位）` : '这个分组里还没有匹配的角色'}${otherHits ? ' <button type="button" class="text-button" data-pick-reset-group>看全部分组</button>' : ''}</p>`;
       }
-      return `<div class="group draw-pick-group">${shown.map(r => {
+      return `${multiBarHTML(shown)}<div class="group draw-pick-group">${shown.map(r => {
         const gName = activeGroup === 'all' ? (groupById.get(r.group)?.name || '') : '';
         const showGroup = Boolean(gName && gName.trim().toLowerCase() !== String(r.name || '').trim().toLowerCase());
-        const lookText = r.appearance?.trim() || '';
-        return `<button type="button" class="list-row draw-pick-row" data-pick="${esc(r.id)}">${avatar(r.name, r.voice ? r.engine : 'none', 36, r.ownKey || r.name)}<span class="draw-pick-body"><span class="draw-pick-head"><strong>${esc(r.name)}</strong>${showGroup ? `<span class="draw-pick-tag">${esc(gName)}</span>` : ''}${r.appearances?.length > 1 ? `<span class="draw-pick-tag is-look">${r.appearances.length} 套外貌</span>` : ''}</span><span class="draw-pick-look${lookText ? '' : ' is-empty'}">${esc(lookText || '还没有填写外貌 tag')}</span></span>${icon('add')}</button>`;
-      }).join('')}</div>`;
+        const hasLooks = Array.isArray(r.appearances) && r.appearances.length > 1;
+        const activeLook = multi && hasLooks ? chosenLookOf(r) : null;
+        const lookText = (activeLook ? activeLook.appearance : r.appearance)?.trim() || '';
+        const onCanvas = onCanvasNames.has(r.name);
+        const checked = multi && pickedSet.has(r.id);
+        const stateBadge = onCanvas ? '<span class="draw-pick-state">已在画布</span>' : '';
+        const headTags = `${showGroup ? `<span class="draw-pick-tag">${esc(gName)}</span>` : ''}${!multi && hasLooks ? `<span class="draw-pick-tag is-look">${r.appearances.length} 套外貌</span>` : ''}${stateBadge}`;
+        const bodyHTML = `${avatar(r.name, r.voice ? r.engine : 'none', 36, r.ownKey || r.name)}<span class="draw-pick-body"><span class="draw-pick-head"><strong>${esc(r.name)}</strong>${headTags}</span><span class="draw-pick-look${lookText ? '' : ' is-empty'}">${esc(lookText || '还没有填写外貌 tag')}</span></span>`;
+        if (!multi) {
+          return `<button type="button" class="list-row draw-pick-row" data-pick="${esc(r.id)}">${bodyHTML}${icon('add')}</button>`;
+        }
+        const checkBox = `<span class="draw-pick-check${checked ? ' is-on' : ''}" aria-hidden="true">${checked ? icon('check') : ''}</span>`;
+        if (hasLooks) {
+          const lookLabel = activeLook?.name || `${r.appearances.length} 套外貌`;
+          return `<div class="list-row draw-pick-row is-multi has-looks${checked ? ' is-picked' : ''}"><button type="button" class="draw-pick-main" data-pick="${esc(r.id)}" aria-pressed="${checked}">${checkBox}${bodyHTML}</button><button type="button" class="draw-pick-look-btn" data-pick-role-look="${esc(r.id)}" aria-label="切换「${esc(r.name)}」的外貌"><span>${esc(lookLabel)}</span>${icon('down')}</button></div>`;
+        }
+        return `<button type="button" class="list-row draw-pick-row is-multi${checked ? ' is-picked' : ''}" data-pick="${esc(r.id)}" aria-pressed="${checked}">${checkBox}${bodyHTML}</button>`;
+      }).join('')}</div>${!multi && routes.length > 1 ? '<p class="hint draw-pick-tip">点一下直接添加，长按可多选</p>' : ''}`;
     };
 
     const groupBarHTML = groupChips.length > 1
@@ -1721,7 +1794,47 @@ export function drawApp(ctx) {
       ? `${routes.length > 6 ? '<div class="field draw-pick-search"><input class="search" type="search" data-pick-search placeholder="搜索名字、别名或外貌" aria-label="搜索角色"></div>' : ''}${groupBarHTML}<div data-pick-list>${rowsHTML()}</div>`
       : '<p class="hint">还没有角色。可以先在角色 App 里新增，并填写外貌 tag。</p>');
 
-    const paintList = () => {
+    const sheetEl = d.overlay.querySelector('.sheet');
+    const footerEl = ctx.doc.createElement('div');
+    footerEl.className = 'draw-pick-footer';
+    footerEl.hidden = true;
+    footerEl.innerHTML = `<span class="draw-pick-footer-meta" data-pick-meta></span><button type="button" class="primary draw-pick-confirm" data-pick-confirm disabled>添加已选</button>`;
+    if (sheetEl) sheetEl.append(footerEl);
+
+    const cancelPress = () => {
+      if (pressTimer) { ctx.win.clearTimeout(pressTimer); pressTimer = 0; }
+      pressStart = null;
+    };
+    const clearSuppressSoon = (ms = 280) => {
+      if (suppressTimer) ctx.win.clearTimeout(suppressTimer);
+      suppressTimer = ctx.win.setTimeout(() => { suppressRoleId = ''; suppressTimer = 0; }, ms);
+    };
+    d.onClose(() => {
+      cancelPress();
+      if (suppressTimer) { ctx.win.clearTimeout(suppressTimer); suppressTimer = 0; }
+      suppressRoleId = '';
+    });
+
+    const syncChrome = () => {
+      footerEl.hidden = !multi;
+      if (multi) {
+        const meta = footerEl.querySelector('[data-pick-meta]');
+        const confirmBtn = footerEl.querySelector('[data-pick-confirm]');
+        const n = pickedIds.length;
+        if (meta) {
+          meta.innerHTML = Number.isFinite(remaining)
+            ? `已选 <strong>${n}</strong> / ${remaining} 位`
+            : `已选 <strong>${n}</strong> 位`;
+        }
+        if (confirmBtn) {
+          confirmBtn.disabled = !n;
+          confirmBtn.textContent = n ? `添加已选 (${n})` : '添加已选';
+        }
+      }
+    };
+
+    const paintList = ({preserveScroll = false} = {}) => {
+      const prevTop = preserveScroll ? d.body.scrollTop : 0;
       const box = d.body.querySelector('[data-pick-list]');
       if (box) box.innerHTML = rowsHTML();
       for (const chip of d.body.querySelectorAll('[data-pick-group]')) {
@@ -1729,20 +1842,171 @@ export function drawApp(ctx) {
         chip.setAttribute('aria-pressed', String(on));
         chip.setAttribute('aria-selected', String(on));
       }
+      syncChrome();
+      if (preserveScroll) d.body.scrollTop = prevTop;
     };
-    const addPicked = (r, look = null) => {
+
+    const setPicked = (id, on) => {
+      if (on) {
+        if (pickedSet.has(id)) return 'already';
+        if (pickedIds.length >= remaining) return 'full';
+        pickedSet.add(id);
+        pickedIds.push(id);
+        return 'added';
+      }
+      if (!pickedSet.has(id)) return 'none';
+      pickedSet.delete(id);
+      const idx = pickedIds.indexOf(id);
+      if (idx >= 0) pickedIds.splice(idx, 1);
+      return 'removed';
+    };
+
+    const enterMultiWith = id => {
+      multi = true;
+      if (id) {
+        const res = setPicked(id, true);
+        if (res === 'full') ctx.notify(`这个模型还能再添加 ${remaining} 个角色`);
+      }
+      paintList({preserveScroll: true});
+    };
+
+    const pushRole = (r, look = null) => {
       const appearance = look ? (look.appearance || '') : lookOf(api.getState(), r);
       const neg = look ? (look.negative || '') : (r.negative || '');
       characters.push({name: r.name, prompt: appearance, ...(neg ? {negative: neg} : {}), position: -1});
+    };
+
+    const addPicked = (r, look = null) => {
+      pushRole(r, look);
       d.close();
       render();
     };
+
+    const openLookSub = (r, onChoose) => {
+      const activeId = (pickedLooks.get(r.id)?.id) || r.activeAppearance;
+      const sub = ctx.dialog(`选「${r.name}」的外貌`, `<div class="group draw-pick-group">${r.appearances.map(p => {
+        const lookText = p.appearance?.trim() || '';
+        return `<button type="button" class="list-row draw-pick-row" data-pick-look="${esc(p.id)}"><span class="draw-pick-body"><span class="draw-pick-head"><strong>${esc(p.name)}</strong>${activeId === p.id ? '<span class="draw-pick-tag">当前</span>' : ''}</span><span class="draw-pick-look mono${lookText ? '' : ' is-empty'}">${esc(lookText || '空白外貌')}</span></span>${icon('add')}</button>`;
+      }).join('')}</div>`, {over: true});
+      sub.body.addEventListener('click', ev => {
+        const item = ev.target.closest('[data-pick-look]');
+        if (!item) return;
+        const look = r.appearances.find(p => p.id === item.dataset.pickLook);
+        sub.close();
+        onChoose(look);
+      });
+    };
+
+    const exitMulti = () => {
+      multi = false;
+      pickedIds.length = 0;
+      pickedSet.clear();
+      pickedLooks.clear();
+      paintList({preserveScroll: true});
+    };
+
+    footerEl.addEventListener('click', e => {
+      const btnConfirm = e.target.closest('[data-pick-confirm]');
+      if (!btnConfirm || btnConfirm.disabled || !pickedIds.length) return;
+      let added = 0;
+      for (const id of pickedIds) {
+        const r = routeById.get(id);
+        if (!r) continue;
+        pushRole(r, pickedLooks.get(r.id) || null);
+        added++;
+      }
+      d.close();
+      render();
+      if (added) ctx.notify(`已添加 ${added} 位角色`);
+    });
+
+    d.body.addEventListener('pointerdown', e => {
+      if (multi || routes.length <= 1 || (e.button !== undefined && e.button !== 0)) return;
+      const b = e.target.closest('[data-pick]');
+      if (!b) return;
+      const id = b.dataset.pick;
+      cancelPress();
+      pressStart = {x: e.clientX || 0, y: e.clientY || 0, id};
+      pressTimer = ctx.win.setTimeout(() => {
+        pressTimer = 0;
+        if (!d.live || multi) return;
+        suppressRoleId = id;
+        clearSuppressSoon(800);
+        try { ctx.win.navigator?.vibrate?.(12); } catch { /* ignore */ }
+        enterMultiWith(id);
+      }, 420);
+    });
+    d.body.addEventListener('pointermove', e => {
+      if (!pressStart) return;
+      if (Math.hypot((e.clientX || 0) - pressStart.x, (e.clientY || 0) - pressStart.y) > 10) cancelPress();
+    });
+    d.body.addEventListener('pointerup', () => { cancelPress(); if (suppressRoleId) clearSuppressSoon(260); });
+    d.body.addEventListener('pointercancel', () => { cancelPress(); if (suppressRoleId) clearSuppressSoon(260); });
+    d.body.addEventListener('contextmenu', e => {
+      if ((pressTimer || suppressRoleId) && e.target.closest('[data-pick]')) e.preventDefault();
+    });
+
+    d.body.addEventListener('keydown', e => {
+      if (multi || routes.length <= 1 || !e.shiftKey || e.key !== 'Enter') return;
+      const b = e.target.closest?.('[data-pick]');
+      if (!b) return;
+      e.preventDefault();
+      enterMultiWith(b.dataset.pick);
+    });
+
     d.body.addEventListener('click', e => {
+      if (suppressRoleId) {
+        const clickedPick = e.target.closest('[data-pick]');
+        const sameRole = clickedPick && !e.target.closest('[data-pick-role-look]') && clickedPick.dataset.pick === suppressRoleId;
+        suppressRoleId = '';
+        if (suppressTimer) { ctx.win.clearTimeout(suppressTimer); suppressTimer = 0; }
+        if (sameRole) {
+          e.preventDefault();
+          return;
+        }
+      }
+      const exitBtn = e.target.closest('[data-pick-exit]');
+      if (exitBtn) {
+        exitMulti();
+        return;
+      }
       const resetBtn = e.target.closest('[data-pick-reset-group]');
       if (resetBtn) {
         activeGroup = 'all';
         lastCharGroup = 'all';
         paintList();
+        return;
+      }
+      const clearBtn = e.target.closest('[data-pick-clear]');
+      if (clearBtn) {
+        pickedIds.length = 0;
+        pickedSet.clear();
+        pickedLooks.clear();
+        paintList({preserveScroll: true});
+        return;
+      }
+      const groupAllBtn = e.target.closest('[data-pick-group-all]');
+      if (groupAllBtn) {
+        const shown = currentShown();
+        const cands = groupCandidates(shown);
+        if (!cands.length) {
+          ctx.notify('本组角色都已在画布中，可直接点击单独勾选');
+          return;
+        }
+        const allSelected = cands.every(r => pickedSet.has(r.id));
+        if (allSelected) {
+          for (const r of cands) setPicked(r.id, false);
+        } else {
+          let addedNow = 0, capped = false;
+          for (const r of cands) {
+            if (pickedSet.has(r.id)) continue;
+            const res = setPicked(r.id, true);
+            if (res === 'added') addedNow++;
+            else if (res === 'full') { capped = true; break; }
+          }
+          if (capped) ctx.notify(addedNow ? `已选中 ${addedNow} 位（当前模型最多再添 ${remaining} 位）` : `这个模型还能再添加 ${remaining} 个角色`);
+        }
+        paintList({preserveScroll: true});
         return;
       }
       const gBtn = e.target.closest('[data-pick-group]');
@@ -1752,22 +2016,37 @@ export function drawApp(ctx) {
         paintList();
         return;
       }
+      const lookBtn = e.target.closest('[data-pick-role-look]');
+      if (lookBtn) {
+        const r = routeById.get(lookBtn.dataset.pickRoleLook);
+        if (!r || !Array.isArray(r.appearances) || r.appearances.length <= 1) return;
+        openLookSub(r, look => {
+          pickedLooks.set(r.id, look);
+          if (!pickedSet.has(r.id)) {
+            const res = setPicked(r.id, true);
+            if (res === 'full') ctx.notify(`已记住外貌，但当前模型最多再添 ${remaining} 位角色`);
+          }
+          paintList({preserveScroll: true});
+        });
+        return;
+      }
       const b = e.target.closest('[data-pick]');
       if (!b) return;
-      const r = routes.find(x => x.id === b.dataset.pick);
+      const r = routeById.get(b.dataset.pick);
       if (!r) return;
+      if (!multi && routes.length > 1 && (e.ctrlKey || e.metaKey || e.shiftKey)) {
+        enterMultiWith(r.id);
+        return;
+      }
+      if (multi) {
+        const nextOn = !pickedSet.has(r.id);
+        const res = setPicked(r.id, nextOn);
+        if (res === 'full') { ctx.notify(`这个模型还能再添加 ${remaining} 个角色`); return; }
+        paintList({preserveScroll: true});
+        return;
+      }
       if (Array.isArray(r.appearances) && r.appearances.length > 1) {
-        const sub = ctx.dialog(`选「${r.name}」的外貌`, `<div class="group draw-pick-group">${r.appearances.map(p => {
-          const lookText = p.appearance?.trim() || '';
-          return `<button type="button" class="list-row draw-pick-row" data-pick-look="${esc(p.id)}"><span class="draw-pick-body"><span class="draw-pick-head"><strong>${esc(p.name)}</strong>${r.activeAppearance === p.id ? '<span class="draw-pick-tag">当前</span>' : ''}</span><span class="draw-pick-look mono${lookText ? '' : ' is-empty'}">${esc(lookText || '空白外貌')}</span></span>${icon('add')}</button>`;
-        }).join('')}</div>`, {over: true});
-        sub.body.addEventListener('click', ev => {
-          const item = ev.target.closest('[data-pick-look]');
-          if (!item) return;
-          const look = r.appearances.find(p => p.id === item.dataset.pickLook);
-          sub.close();
-          addPicked(r, look);
-        });
+        openLookSub(r, look => addPicked(r, look));
         return;
       }
       addPicked(r);
