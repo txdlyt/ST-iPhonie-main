@@ -526,6 +526,8 @@ export interface ChatSettings { /** 表情包 */ stickers?: Sticker[]; presets: 
     wallet: Wallet;
     /** 逐条显示回复: an open chat shows a reply's messages one by one, after a typing bubble as long as each message. */
     pace: boolean;
+    /** 跨 App 共同生活记忆联动（默认开启，严格按知情范围与分区隔离）。 */
+    withLifeMemory?: boolean;
     /** 角色联网搜索设置 */
     webSearch?: WebSearchSettings; }
 /** 零钱 and its 明细 (newest first), decorations bought ('bubble:aurora'), the user's own shop gifts, gifts taken from characters. */
@@ -794,7 +796,7 @@ export type BackendEvent =
     | { type: 'draw'; revision: number; phase?: 'generating' | 'done' | 'error' | 'cancelled'; message?: string; subscription?: NovelAISubscription; queue?: DrawJob[]; /** Why the cloud queue could not be used, when it could not. */ cloud?: string }
     /** A chat changed; typing is set while a reply is being generated. threadId is null when a chat was created. */
     | { type: 'chat'; revision: number; threadId: string | null; reason?: 'read'; typing?: boolean; searchStatus?: string; bring?: boolean; friend?: boolean; request?: boolean; held?: boolean; incoming?: {from: string; text: string; kind: string; count: number} }
-    | { type: 'albums' | 'looks' | 'logs' | 'paint' | 'ledger' | 'wardrobe' | 'theater' | 'partition' | 'references' | 'journal'; revision: number }
+    | { type: 'albums' | 'looks' | 'logs' | 'paint' | 'ledger' | 'wardrobe' | 'theater' | 'partition' | 'references' | 'journal' | 'life-memory'; revision: number }
     | { type: 'forum' | 'peek'; revision: number; busy?: boolean }
     | { type: 'sounds'; revision: number; busy?: boolean; missing?: boolean }
     | { type: 'moments'; revision: number; busy?: boolean; drawn?: boolean; kind?: string }
@@ -1502,6 +1504,10 @@ export interface BackendFacade {
     deleteChatMessages(id: string, ids: string[]): Promise<ChatThread>;
     /** {state, openedBy} for a red packet or transfer, or {recall: true} to withdraw a message. */
     updateChatMessage(id: string, messageId: string, patch: { text?: string; translation?: string; state?: string; openedBy?: string; recall?: boolean; photoId?: string; imageTags?: string; imageVersions?: string[] }): Promise<ChatThread>;
+    recordLifeEvent(event: { kind?: string; scope?: 'direct' | 'public' | 'private'; actors?: string[]; text: string; dedupKey?: string }): Record<string, any> | null;
+    listLifeEvents(limit?: number): Array<Record<string, any>>;
+    clearLifeEvents(): boolean;
+    journalDrawRequest(options?: { target?: 'hero' | 'character' | 'item'; name?: string; appearance?: string; wear?: string; desc?: string; extra?: string; seed?: number }): Record<string, any>;
     markThreadRead: { (id: string, options: { upTo?: string | null; receiptOnly: true }): Promise<Pick<ChatThread, 'id' | 'unread'>>; (id: string, options?: { upTo?: string | null; receiptOnly?: false }): Promise<ChatThread>; };
     /** Plays a voice message through the normal player. */
     /** Plays one voice line, or several in a row (a voicemail). */
@@ -1750,19 +1756,34 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     storyVectorIndex?(options?: { rebuild?: boolean }): Promise<Record<string, any>>;
     storyVectorSearch?(query?: string): Promise<{ query: string; hits: Array<Record<string, any>> }>;
     storyInspectPrompt?(): Record<string, any>;
+    /** Full-prompt Context X-Ray / Token Checkup (works even when Story memory is off). */
+    inspectContextXray?(): Record<string, any>;
     storyGetFloor?(floor: number): { floor: number; name: string; isUser: boolean; hidden: boolean; text: string } | null;
     storyScrollFloor?(floor: number): boolean;
     storyExportConfig?(): string;
     storyImportConfig?(json: string): Promise<Record<string, any>>;
-    /** 手账 App (host-journal.js): RPG HUD snapshot, queued one-shot story actions, manual entries, on-demand extract & floor jump. */
+    /** 手账 App (host-journal.js): RPG HUD snapshot, queued one-shot story actions, manual entries, world calendar, on-demand extract & floor jump. */
     journalSnapshot?(): Promise<Record<string, any>>;
-    journalSetAction?(options: { kind: 'item' | 'place' | 'quest'; label: string; note?: string; remove?: boolean }): Array<{ id: string; kind: 'item' | 'place' | 'quest'; label: string; note?: string; at?: number }>;
+    journalSetAction?(options: { kind: 'item' | 'place' | 'quest' | 'calendar' | 'plotline' | 'invite' | 'timeskip'; label: string; note?: string; remove?: boolean }): Array<{ id: string; kind: 'item' | 'place' | 'quest' | 'calendar' | 'plotline' | 'invite' | 'timeskip'; label: string; note?: string; at?: number }>;
     journalClearActions?(): Array<Record<string, any>>;
     journalSaveManual?(payload: Record<string, any>): Promise<Record<string, any>>;
     journalDeleteManual?(kind: string, id: string): Promise<Record<string, any>>;
     journalSetItemPhoto?(itemName: string, photoId?: string): Promise<Record<string, any>>;
     journalSetChatSync?(enabled?: boolean): boolean;
     journalExtractFromStory?(): Promise<Record<string, any>>;
+    journalCalendarSaveConfig?(patch: Record<string, any>): Promise<Record<string, any>>;
+    journalCalendarAdvance?(options?: { periods?: number; days?: number; queueToStory?: boolean }): Promise<Record<string, any>>;
+    journalCalendarSaveSchedule?(item: Record<string, any>): Promise<Record<string, any>>;
+    journalCalendarDeleteSchedule?(id: string): Promise<Record<string, any>>;
+    journalCalendarToggleSchedule?(id: string): Promise<Record<string, any>>;
+    journalCalendarSavePlotline?(item: Record<string, any>): Promise<Record<string, any>>;
+    journalCalendarDeletePlotline?(id: string): Promise<Record<string, any>>;
+    journalCalendarSaveInvite?(item: Record<string, any>): Promise<Record<string, any>>;
+    journalCalendarUpdateInvite?(id: string, patch?: Record<string, any>): Promise<Record<string, any>>;
+    journalCalendarDeleteInvite?(id: string): Promise<Record<string, any>>;
+    journalCalendarSaveDateNote?(dateKey: string, note?: string): Promise<Record<string, any>>;
+    journalCalendarRollEvents?(options?: { useAi?: boolean }): Promise<Array<Record<string, any>>>;
+    journalCalendarAiSetup?(): Promise<Record<string, any>>;
     journalJumpFloor?(floor: number): boolean;
     peekBusy(): boolean;
     /** Draws one album photo of a character's phone with NovelAI; allowPaid when it would cost Anlas. */
@@ -1850,6 +1871,23 @@ export interface DiagnosticFacts {
     tavern: { version: string; mode: 'hook' | 'legacy' };
     browser: { secure: boolean; audio: boolean; indexedDB: boolean; storage: { usage: number; quota: number } | null; agent: string };
     extensions: string[];
+    perf?: {
+        totalFloors: number;
+        renderedFloors: number;
+        domNodes: number;
+        iframes: number;
+        thRenders: number;
+        inlineBase64Images: number;
+        totalImages: number;
+        backdropBlurCount: number;
+        lazyPending: number;
+        longTaskCount: number;
+        worstLongTaskMs: number;
+        pressure: number;
+        grade: 'smooth' | 'moderate' | 'heavy';
+        gradeLabel: string;
+        bottlenecks: Array<{ level: string; label: string; detail: string }>;
+    };
     voice: { enabled: boolean; preset: string; format: string; injection: string; roles: { name: string; voice: boolean }[] };
     keys: Partial<Record<'fish' | 'mini' | 'eleven' | 'mimo' | 'doubao' | 'custom' | 'nai', { set: boolean; needed: string; check?: 'ok' | 'error'; detail?: string }>>;
     reply: { id: number; name: string; lines: number; tags: boolean; problems: { at: number; role: string; reason: string; snippet: string }[];
