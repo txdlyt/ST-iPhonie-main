@@ -1,11 +1,11 @@
 import {mergeVoiceModels, voiceModelId} from './model-catalog.js';
 import {TextTasks} from './text-tasks.js';
-import {withProxyHeaders, noTavernProxy} from './proxy-url.js';
+import {withProxyHeaders, noTavernProxy, proxyUpstream} from './proxy-url.js';
 import { ownBlob } from './compat.js';
 import { normalizeNarration, NARRATOR } from './narration.js';
 import {RequestLog} from './request-log.js';
 import {PROMPT_BLOCKS, normalizePromptRules} from './prompt-rules.js';
-import { actorActions, normalizeVn, spriteRequest, castFiles, moveCastFiles } from './vn.js';
+import { actorActions, normalizeVn, assertVnPrompts, spriteRequest, castFiles, moveCastFiles } from './vn.js';
 import { createLifeMemoryStore, formatLifeMemoryForPrompt } from './life-memory.js';
 import { BOARDS, BOARD_TYPES } from './board.js';
 import { buildJournalDrawRequest } from './journal/draw-bridge.js';
@@ -29,6 +29,7 @@ import { normalizeMemoryBooks, normalizeAssistantThreads } from './data-transfer
 import { normalizeSync, syncedParts, runSync, removeSync, joinGone, SYNC_PARTS, photoFile, partFile } from './sync.js';
 import { KEY_VAULT_FILE, deriveVaultMaterial, sealKeyVault, parseKeyVault, openKeyVault, inspectKeyVaultDoc, materialMatchesDoc, cleanVaultKeys, vaultCryptoAvailable, VAULT_ENGINES } from './key-vault.js';
 import { normalizePool } from './auto-voice.js';
+import { normalizePronunciation, arrangePronunciation as reorderPronunciation } from './pronunciation.js';
 import { normalizeSounds, soundRow, readPack, missingKey, soundName, packRows, parseLinkLines, PACK_FORMAT, SOUND_LIMITS, SOUND_KINDS, normalizeSfx, SFX_MODELS, SFX_FORMATS, SFX_LIMITS } from './sounds.js';
 import { normalizeHost, uploadImage, testHost, hostReady, hostLinks } from './image-host.js';
 import { normalizeTagger, reachableFromHttps } from './tagger.js';
@@ -48,9 +49,10 @@ import { gptModels, gptNeedsKey, DRAW_ENGINES, DRAW_ENGINE_NAMES, GPT_IMAGE_MODE
 import {activeLoraWorkflow} from './comfy-loras.js';
 import {keepOneOutput, switchNodesOff} from './comfy-graph.js';
 import { normalizeSettings, validateSettings, modelRules, freshState } from './state.js';
-import { normalizeRoute, switchRouteEngine, removeRoute, withRoles, findRoute, cleanAliases, rolesSeen, ownKeyFor, roleStore, storeName, isNonStoryRole } from './routes.js';
+import { normalizeRoute, assertRoutePrompts, switchRouteEngine, removeRoute, withRoles, findRoute, cleanAliases, rolesSeen, ownKeyFor, roleStore, storeName, isNonStoryRole } from './routes.js';
 import { cleanAddress, reachService, explainReach, detectService, scanTargets, findVoiceList, voiceIsName, API_PROBES } from './custom-detect.js';
-import { CUSTOM_DEFAULT, CUSTOM_SETS_MAX, officialSpeechService } from './custom-voice.js';
+import { CUSTOM_DEFAULT, CUSTOM_SETS_MAX, officialSpeechService, customSlots } from './custom-voice.js';
+import { applyPresetDefinition, checkCustomKeyAuthorization, customUpstreamOrigin, exportCustomPreset, parseCustomPresetImport } from './custom-preset.js';
 import { arrangeRows, tidyGroups } from './layers.js';
 import { DEFAULT_PROMPT, DEFAULT_FORMAT, builtinVoiceFormat, promptPlan, validatePreset, parseDialogue, isPlaceholderRole, knownFormats } from './protocol.js';
 import { normalizeMarks, withMarks } from './voice-fx.js';
@@ -184,7 +186,13 @@ export class TTSBackend {
         this.balances = new Map();
         // Several Fish keys: when one gives way to the next, the balance shown belongs to the old key.
         providers.onKeySwitch = engine => { this.balances.delete(engine); this.emit('balance', { engine, stale: true, switched: true }); };
-        providers.onSpend = engine => { const b = this.balances.get(engine); if (b) b.checkedAt = 0; this.emit('balance', { engine, stale: true }); };
+        providers.onSpend = (engine, setId = '') => {
+            const key = engine === 'custom' ? `custom:${setId || this.customActive()}` : engine;
+            const b = this.balances.get(key);
+            if (b) b.checkedAt = 0;
+            this.emit('balance', { engine, ...(engine === 'custom' ? { setId: setId || this.customActive() } : {}), stale: true });
+        };
+        this.#syncCustomKeyOrigins();
         // How much this browser lets the phone keep (a share of what it gives the site, core/storage-budget.js).
         this.budget = createStorageBudget();
         const voiceMirror = {
@@ -302,6 +310,7 @@ export class TTSBackend {
             voiced: (engine, text) => this.ledger.voice(engine, text),
         });
         this.providers.fishMcp = new FishMcp({scope: this.settings.scope, fetcher: this.providers.fetcher, notice: this.notify, proxy: fishTavernProxy({fetcher: imageFetch, headers: tavernHeaders}), audioProxy: fishAudioProxy({fetcher: this.requestLog.fetch(imageFetch, 'Fish 音频取回'), headers: tavernHeaders})});
+        this.#syncCustomKeyOrigins();
     }
     #hydrateKeysFromStore() {
         const loaded = this.keyStore.load();
@@ -317,6 +326,7 @@ export class TTSBackend {
             else this.providers.setKey(engine, key);
         }
         this.activateImageKeys();
+        this.#syncCustomKeyOrigins();
         return loaded.size;
     }
     keyStoreStatus() {
@@ -773,6 +783,7 @@ export class TTSBackend {
         // The host callback completes before the service acknowledges a new settings revision.
         this.persist(clone(copy));
         this.settings = copy; setChatMoments(copy.moments?.auto);
+        this.#syncCustomKeyOrigins();
         if (imageChanged) this.activateImageKeys();
         this.revision++;
         this.emit('settings', { state: this.getState() });
@@ -795,6 +806,7 @@ export class TTSBackend {
     /** 视觉小说: its settings (the 立绘 of each character are in cast). */
     saveVn(patch) {
         if (!patch || typeof patch !== 'object') throw Error('设置格式无效');
+        assertVnPrompts(patch);
         const next = this.getState();
         next.vn = normalizeVn({ ...next.vn, ...clone(patch) });
         return clone(this.save(next).vn);
@@ -837,6 +849,7 @@ export class TTSBackend {
     saveRoute(value, {mergeIds = []} = {}) {
         let next = this.getState();
         if (!value || typeof value.name !== 'string' || !value.name.trim() || isPlaceholderRole(value.name)) throw Error('请填写实际角色名');
+        assertRoutePrompts(value);
         const id = value.id || crypto.randomUUID(), index = next.routes.findIndex(route => route.id === id);
         const route = normalizeRoute({ ...(index >= 0 ? next.routes[index] : { engine: 'fish', voice: '', model: '', language: '' }), ...clone(value), id, name: value.name.trim() });
         // 全局: the user's own and anyone who is no card's. No card claims it (a story naming it does not make it that card's), it has no
@@ -855,7 +868,7 @@ export class TTSBackend {
         // 角色资料: who they are, for the phone's apps when the tavern has no card for them.
         if (typeof route.persona === 'string') { route.persona = route.persona.slice(0, 4000); if (!route.persona.trim()) delete route.persona; } else delete route.persona;
         // 固定负面: the tags kept away from this person in every picture.
-        if (typeof route.negative === 'string') { route.negative = route.negative.slice(0, 1000); if (!route.negative.trim()) delete route.negative; } else delete route.negative;
+        if (typeof route.negative === 'string') { if (!route.negative.trim()) delete route.negative; } else delete route.negative;
         // 固定着装: what this person wears when nothing says otherwise (the 外貌 tags are then only looks).
         if (typeof route.outfitFixed === 'string') { route.outfitFixed = route.outfitFixed.slice(0, 600); if (!route.outfitFixed.trim()) delete route.outfitFixed; } else delete route.outfitFixed;
         // 不分组, picked: it stays out of the group of its card too.
@@ -924,6 +937,18 @@ export class TTSBackend {
         [next.routes, next.roleGroups] = arrangeRows(next.routes, tree);
         for (const r of next.routes) { if (r.group) delete r.loose; else if (had.has(r.id)) r.loose = true; }
         return clone(this.save(next).routes);
+    }
+    /** Saves the unified cross-engine pronunciation dictionary. */
+    savePronunciation(value) {
+        const next = this.getState();
+        next.pronunciation = normalizePronunciation(value);
+        return clone(this.save(next).pronunciation);
+    }
+    /** Reorders/groups the unified pronunciation dictionary while preserving group master switches and scopes. */
+    arrangePronunciation(tree) {
+        const next = this.getState();
+        next.pronunciation = reorderPronunciation(next.pronunciation, tree);
+        return clone(this.save(next).pronunciation);
     }
     /**
      * Once: the roles met before there were groups go in a group of the card they were first met in, the groups first,
@@ -1020,7 +1045,27 @@ export class TTSBackend {
         else if (engine !== 'fish') delete patch.channel;
         delete patch.configs;
         const next = this.getState();
-        next.connections[engine] = { ...next.connections[engine], ...patch, params: { ...next.connections[engine].params, ...clone(patch.params || {}) } };
+        if (engine === 'custom') {
+            const prevParams = next.connections.custom.params || {};
+            const active = next.connections.custom.configs?.active || CUSTOM_DEFAULT;
+            const hasKey = this.providers.customKeys.has(active);
+            const merged = { ...prevParams, ...clone(patch.params || {}) };
+            const prevOrigin = String(prevParams.keyOrigin || '').trim().toLowerCase() || customUpstreamOrigin(prevParams.url);
+            const nextOrigin = customUpstreamOrigin(merged.url);
+            const explicitOrigin = String(patch.params?.keyOrigin || '').trim().toLowerCase();
+            if (hasKey) {
+                if (!prevOrigin && nextOrigin) merged.keyOrigin = nextOrigin;
+                else if (prevOrigin && nextOrigin && prevOrigin !== nextOrigin && explicitOrigin !== nextOrigin) merged.keyOrigin = prevOrigin;
+            } else {
+                merged.keyOrigin = '';
+            }
+            if (prevParams.url !== merged.url || prevParams.balanceUrl !== merged.balanceUrl || prevParams.balanceCatalog !== merged.balanceCatalog || prevParams.headers !== merged.headers) {
+                this.balances.delete(`custom:${active}`);
+            }
+            next.connections.custom = { ...next.connections.custom, ...patch, params: merged };
+        } else {
+            next.connections[engine] = { ...next.connections[engine], ...patch, params: { ...next.connections[engine].params, ...clone(patch.params || {}) } };
+        }
         this.save(next);
         return clone(this.settings.connections[engine]);
     }
@@ -1058,11 +1103,150 @@ export class TTSBackend {
         for (const format of formats) { const lines = parseDialogue(text, format); if (lines.length) return { format, lines: withRoles(this.seen.routes, withMarks(text, lines, marks)) }; }
         return { format: formats[0], lines: [] };
     }
+    #syncCustomKeyOrigins() {
+        if (!this.providers?.customKeyOrigins) return;
+        this.providers.customKeyOrigins.clear();
+        const sets = this.settings?.connections?.custom?.configs?.presets || [];
+        for (const p of sets) {
+            const origin = String(p?.params?.keyOrigin || '').trim().toLowerCase();
+            if (origin) this.providers.customKeyOrigins.set(p.id, origin);
+        }
+    }
+    /** Binds the active custom set's keyOrigin to its current upstream origin (e.g. after saving a key or confirming domain change). */
+    authorizeCustomKeyOrigin(setId = '') {
+        this.assertOpen();
+        const next = this.getState(), c = next.connections.custom, sets = c.configs;
+        const id = setId || sets.active || CUSTOM_DEFAULT;
+        const target = sets.presets.find(p => p.id === id);
+        if (!target) throw Error('这套接口已经不在了');
+        const origin = customUpstreamOrigin(target.params?.url);
+        if (!origin) throw Error('请先填写有效的接口地址，再授权密钥域名');
+        target.params.keyOrigin = origin;
+        if (sets.active === id) c.params.keyOrigin = origin;
+        this.save(next);
+        this.balances.delete(`custom:${id}`);
+        this.#syncCustomKeyOrigins();
+        return { id, keyOrigin: origin };
+    }
+    /** Whitelist-rebuilt, credential-scrubbed export of a custom TTS preset definition. */
+    exportCustomPreset(setId = '') {
+        this.assertOpen();
+        const c = this.settings.connections.custom, sets = c.configs;
+        const id = setId || sets.active || CUSTOM_DEFAULT;
+        const target = sets.presets.find(p => p.id === id);
+        if (!target) throw Error('这套接口已经不在了');
+        const knownSecrets = [...(this.providers.customKeys?.values() || []), ...(this.providers.keys?.values() || [])].flatMap(x => String(x || '').split('\n').filter(Boolean));
+        return exportCustomPreset(target.params, { name: target.name, knownSecrets });
+    }
+    /** Pure validation preview of a community custom preset JSON (zero writes, zero network requests). */
+    inspectCustomPresetImport(source) {
+        this.assertOpen();
+        const parsed = parseCustomPresetImport(source);
+        const sets = this.settings.connections.custom.configs.presets;
+        const matched = parsed.templateId ? sets.find(p => p.params?.templateId && p.params.templateId === parsed.templateId) : null;
+        const activeSet = sets.find(p => p.id === this.customActive()) || sets[0];
+        const previewSet = matched || activeSet;
+        const hasKey = !!(previewSet && this.providers.customKeys.has(previewSet.id));
+        const prevOrigin = previewSet ? (String(previewSet.params?.keyOrigin || '').trim().toLowerCase() || customUpstreamOrigin(previewSet.params?.url)) : '';
+        const originChanged = !!(hasKey && prevOrigin && parsed.origin && prevOrigin !== parsed.origin);
+        return {
+            ...parsed,
+            matchingSet: matched ? { id: matched.id, name: matched.name, version: String(matched.params?.templateVersion || '') } : null,
+            activeSet: activeSet ? { id: activeSet.id, name: activeSet.name, hasKey, origin: prevOrigin } : null,
+            originChanged,
+            prevOrigin
+        };
+    }
+    /**
+     * Imports a declarative community preset JSON without issuing any network requests.
+     * - mode 'update': replaces ONLY Preset Definition on targetSetId (or matching templateId), preserving User Override Layer & keyOrigin guard.
+     * - mode 'new': creates a new isolated custom set.
+     */
+    importCustomPreset(source, { mode = 'auto', targetSetId = '' } = {}) {
+        this.assertOpen();
+        const parsed = parseCustomPresetImport(source);
+        const next = this.getState(), c = next.connections.custom, sets = c.configs;
+        let target = targetSetId ? sets.presets.find(p => p.id === targetSetId) : null;
+        if (!target && mode !== 'new' && parsed.templateId) {
+            target = sets.presets.find(p => p.params?.templateId && p.params.templateId === parsed.templateId) || null;
+        }
+        if (target && mode !== 'new') {
+            const hasSavedKey = this.providers.customKeys.has(target.id);
+            const applied = applyPresetDefinition(target.params, parsed.params, { hasSavedKey, preserveUserOverrides: true });
+            target.params = { ...TTSParameters.defaults('custom'), ...applied.params };
+            sets.active = target.id;
+            c.params = clone(target.params);
+            this.save(next);
+            this.balances.delete(`custom:${target.id}`);
+            this.#syncCustomKeyOrigins();
+            return {
+                mode: 'updated',
+                set: this.customSetList().find(p => p.id === target.id),
+                originChanged: applied.originChanged,
+                prevOrigin: applied.prevOrigin,
+                nextOrigin: applied.nextOrigin,
+                warnings: parsed.warnings
+            };
+        }
+        if (sets.presets.length >= CUSTOM_SETS_MAX) throw Error(`最多存 ${CUSTOM_SETS_MAX} 套接口`);
+        const fresh = {
+            id: crypto.randomUUID(),
+            name: parsed.name || `接口 ${sets.presets.length + 1}`,
+            params: { ...TTSParameters.defaults('custom'), ...parsed.params, voices: [], controlValues: '', keyOrigin: '' }
+        };
+        sets.presets.push(fresh);
+        sets.active = fresh.id;
+        c.params = clone(fresh.params);
+        this.save(next);
+        this.#syncCustomKeyOrigins();
+        this.emit('keys', { engine: 'custom', configured: false });
+        return {
+            mode: 'created',
+            set: this.customSetList().find(p => p.id === fresh.id),
+            originChanged: false,
+            prevOrigin: '',
+            nextOrigin: parsed.origin,
+            warnings: parsed.warnings
+        };
+    }
+    /** Custom set balance/quota/usage query (cached 60s; never interferes with synthesis). */
+    async customBalance(refresh = false, setId = '') {
+        this.assertOpen();
+        const id = setId || this.customActive();
+        const c = this.settings.connections.custom;
+        const params = c.configs.presets.find(p => p.id === id)?.params || c.params;
+        if (!String(params?.balanceUrl || '').trim()) return { engine: 'custom', setId: id, kind: 'unsupported', note: '当前接口不支持余额查询' };
+        if (!this.providers.customKeys.has(id) && /\{\{\s*(?:key|api_key)\s*\}\}/i.test([params.headers, params.balanceUrl].join('\n'))) return null;
+        const cacheKey = `custom:${id}`;
+        const cached = this.balances.get(cacheKey);
+        if (!refresh && cached && Date.now() - cached.checkedAt < 60 * 1000) return clone(cached.value);
+        const value = await this.providers.customBalance({ ...c, model: id });
+        this.balances.set(cacheKey, { value, checkedAt: Date.now() });
+        this.emit('balance', { engine: 'custom', setId: id, balance: clone(value) });
+        return clone(value);
+    }
     setKey(engine, key) {
         keyCheck(engine); if (!String(key).trim()) throw Error('请填写密钥，或使用清除密钥');
         // The text model: a stored list (from a backup) replaces every preset's key; a plain key is the active preset's.
         // 自己的接口: a stored list (from a backup) replaces every set's key; a plain key is the key of the set in use.
-        if (engine === 'custom') { this.storeCustomKeys(String(key).includes('\t') ? parseTextKeys(key) : new Map(this.providers.customKeys).set(this.customActive(), validateKey('custom', key))); return; }
+        if (engine === 'custom') {
+            const bulk = String(key).includes('\t');
+            const active = this.customActive();
+            this.storeCustomKeys(bulk ? parseTextKeys(key) : new Map(this.providers.customKeys).set(active, validateKey('custom', key)));
+            this.balances.delete(`custom:${active}`);
+            if (!bulk) {
+                const origin = customUpstreamOrigin(this.settings.connections.custom?.params?.url);
+                if (origin && this.settings.connections.custom?.params?.keyOrigin !== origin) {
+                    const next = this.getState(), c = next.connections.custom;
+                    c.params.keyOrigin = origin;
+                    const set = c.configs.presets.find(p => p.id === active);
+                    if (set) set.params.keyOrigin = origin;
+                    this.save(next);
+                }
+            }
+            this.#syncCustomKeyOrigins();
+            return;
+        }
         if (engine === 'llm') { if (String(key).includes('\t')) this.storeTextKeys(parseTextKeys(key)); else this.setTextKey(this.settings.text.active, key); return; }
         if (engine === 'embed') { if (String(key).includes('\t')) this.storeEmbedKeys(parseTextKeys(key)); else this.setEmbedKey(this.settings.embed.active, key); return; }
         if (engine === 'github') { const value = validateKey('github', key); this.keyStore.save('github', value); this.githubKey = value; this.emit('keys', { engine, configured: true }); return; }
@@ -1234,6 +1418,7 @@ export class TTSBackend {
         if (sets.active === id) { sets.active = sets.presets[0].id; c.params = clone(sets.presets[0].params); }
         for (const r of next.routes) { if (r.engine === 'custom' && r.model === id) r.model = ''; if (r.bindings?.custom?.model === id) r.bindings.custom.model = ''; }
         this.save(next);
+        this.balances.delete(`custom:${id}`);
         if (this.providers.customKeys.has(id)) { const map = new Map(this.providers.customKeys); map.delete(id); this.storeCustomKeys(map); }
         else this.emit('keys', { engine: 'custom', configured: this.providers.customKeys.has(this.customActive()) });
     }
@@ -1275,7 +1460,22 @@ export class TTSBackend {
     clearKey(engine) {
         keyCheck(engine);
         if (engine === 'llm') { this.dropKeyNote('llm', this.textKeys.get(this.settings.text.active)); this.clearTextKey(this.settings.text.active); return; }
-        if (engine === 'custom') { const active = this.customActive(); this.dropKeyNote('custom', this.providers.customKeys.get(active)); const map = new Map(this.providers.customKeys); map.delete(active); this.storeCustomKeys(map); return; }
+        if (engine === 'custom') {
+            const active = this.customActive();
+            this.dropKeyNote('custom', this.providers.customKeys.get(active));
+            const map = new Map(this.providers.customKeys); map.delete(active);
+            this.balances.delete(`custom:${active}`);
+            if (this.settings.connections.custom?.params?.keyOrigin) {
+                const next = this.getState(), c = next.connections.custom;
+                c.params.keyOrigin = '';
+                const set = c.configs.presets.find(p => p.id === active);
+                if (set) set.params.keyOrigin = '';
+                this.save(next);
+            }
+            this.storeCustomKeys(map);
+            this.#syncCustomKeyOrigins();
+            return;
+        }
         if (engine === 'embed') { const active = this.settings.embed.active; this.dropKeyNote('embed', this.embedKeys.get(active)); this.clearEmbedKey(active); return; }
         if (engine === 'github') { this.keyStore.save('github', ''); this.githubKey = ''; this.emit('keys', { engine, configured: false }); return; }
         if (engine === 'pixai') { this.keyStore.save('pixai', ''); this.pixaiKey = ''; this.emit('keys', { engine, configured: false }); return; }
@@ -1288,9 +1488,10 @@ export class TTSBackend {
         this.noteKeyChanged(engine);
         this.emit('keys', { engine, configured: false });
     }
-    /** What is left on a voice account (ElevenLabs credits, Fish API balance); null without a key. Cached for a minute. */
+    /** What is left on a voice account (ElevenLabs credits, Fish API balance, or custom declarative balance); null without a key. Cached for a minute. */
     async voiceBalance(engine, refresh = false) {
         keyCheck(engine);
+        if (engine === 'custom') return this.customBalance(refresh);
         if (!['eleven', 'fish'].includes(engine)) throw Error('这家引擎没有提供余额查询');
         if (!this.keyStatus(engine)) return null;
         const cached = this.balances.get(engine);
@@ -5361,17 +5562,24 @@ export class TTSBackend {
         this.player.stop('试一试自己的接口');
         const unlock = Promise.resolve(this.player.sink.unlock?.());
         const c = clone(connection || this.settings.connections.custom);
+        const activeSet = c.model || this.customActive();
+        const originGuard = checkCustomKeyAuthorization(c.params, c.params?.url, this.providers.customKeys.has(activeSet));
+        if (!originGuard.ok) throw Object.assign(Error(originGuard.message), { code: originGuard.code });
         let voice = (c.params?.voices || []).find(v => String(v.name || '').trim());
         // None added: the first the service lists.
-        if (!voice && c.params?.listUrl) { const listed = await this.providers.voices('custom', c).catch(() => null); if (listed?.voices?.[0]) voice = { name: listed.voices[0].id }; }
+        if (!voice && c.params?.listUrl) {
+            const listed = await this.providers.voices('custom', c).catch(() => null);
+            if (listed?.error && /已暂停携带密钥请求|域名已从/.test(listed.error)) throw Error(listed.error);
+            if (listed?.voices?.[0]) voice = { name: listed.voices[0].id };
+        }
         // Still none where one is needed: what to do, not 「请先选择角色音色」 (there is no role here).
-        if (!voice && /\{\{\s*voice\s*\}\}/.test([c.params?.url, c.params?.body].join('\n'))) {
+        if (!voice && customSlots(c.params || {}).has('voice')) {
             const { voiceIsName } = await loadCustomDetect();
             throw Error(voiceIsName(c.params) ? '先在下面的「音色」里添加一个音色再试：名字随便起，音色 ID 填服务里的（粘贴音色页的网址也行）' : '先在下面的「音色」里添加一个音色再试：参考音频和它说的话');
         }
         const lang = languageCode(this.settings.general.defaultLanguage || 'zh').split('-')[0] || 'zh';
         const text = ({ zh: '你好，这是一句试音。', ja: 'こんにちは、テストです。', en: 'Hello, this is a test.', ko: '안녕하세요, 테스트입니다.' })[lang] || '你好，这是一句试音。';
-        const request = buildRequest('custom', c, { voice: voice ? String(voice.name).trim() : '', language: lang }, { text, emotion: '' });
+        const request = buildRequest('custom', c, { voice: voice ? String(voice.name).trim() : '', language: lang }, { text, emotion: '' }, this.providers.references, { pronunciation: this.settings.pronunciation });
         // A first line may load the voice's model: as long as a line in the story may take (two minutes).
         const [blob] = await Promise.all([this.providers.synthesize(request, new AbortController().signal), unlock]);
         this.assertOpen();
@@ -5379,19 +5587,20 @@ export class TTSBackend {
         return { voice: voice ? String(voice.name).trim() : '', bytes: blob.size, type: blob.type };
     }
     /** Whether a service can be reached, and if not why, in plain words. */
-    async customReach(address) {
+    async customReach(address, headerTemplate = '') {
         this.assertOpen();
         const { cleanAddress, reachService, explainReach, API_PROBES } = await loadCustomDetect();
         const { base, notes, error } = cleanAddress(address);
         if (error || !base) return { ok: false, message: error || '先填服务的地址', notes };
-        const reach = await reachService(base, { ...this.providers.customTools(this.customActive()), alsoTry: API_PROBES });
+        const reach = await reachService(base, { ...this.providers.customTools(this.customActive(), headerTemplate), alsoTry: API_PROBES });
         return reach.via ? { ok: true, base, notes, via: reach.via } : { ok: false, base, notes, ...explainReach(reach, base) };
     }
     /** 自动识别: which service answers there, and the settings for it (nothing is saved here). */
     async customDetect(address) {
         const { cleanAddress, detectService } = await loadCustomDetect();
-        const service = officialSpeechService(cleanAddress(address).base);
-        if (service) return {ok:true, base:service.origin, notes:[], found:{id:service.id,name:service.name,needsKey:true,params:service.fill(service.origin)}};
+        const cleaned = cleanAddress(address);
+        const service = officialSpeechService(cleaned.base);
+        if (service) return {ok:true, base:service.origin, notes:cleaned.notes, found:{id:service.id,name:service.name,needsKey:true,params:service.fill(service.origin)}};
         const reach = await this.customReach(address);
         if (!reach.ok) return reach;
         const found = await detectService(reach.base, this.customAsk(reach));
@@ -5401,11 +5610,13 @@ export class TTSBackend {
         return { ...reach, found };
     }
     /** How a service that can be reached is asked while it is set up (through the tavern when only it reaches it). */
-    customAsk(reach) {
-        const tools = this.providers.customTools(this.customActive());
+    customAsk(reach, headerTemplate = '') {
         return async (path, init) => {
+            const { headerTemplate: overrideTemplate, ...restInit } = init || {};
+            const tools = this.providers.customTools(this.customActive(), overrideTemplate ?? headerTemplate);
             const target = /^https?:/i.test(path) ? path : reach.base + path;
-            try { const r = await (reach.via === 'proxy' ? tools.proxy(target, init) : tools.direct(target, init)); return { status: r.status, statusText: r.statusText, ok: r.ok, type: r.headers.get('content-type') || '', text: await r.text() }; } catch { return null; }
+            const sentInit = Object.keys(restInit).length ? restInit : undefined;
+            try { const r = await (reach.via === 'proxy' ? tools.proxy(target, sentInit) : tools.direct(target, sentInit)); return { status: r.status, statusText: r.statusText, ok: r.ok, type: r.headers.get('content-type') || '', text: await r.text() }; } catch { return null; }
         };
     }
     /** The voices a service lists, for settings that name no list (picked by hand, read from a curl command): {listUrl, count} or null. */
@@ -5414,9 +5625,10 @@ export class TTSBackend {
         const { voiceIsName, findVoiceList } = await loadCustomDetect();
         if (String(params?.listUrl || '').trim() || !voiceIsName(params)) return null;
         let origin = '';
-        try { origin = new URL(String(params.url || '').replace(/^\/proxy\//, '')).origin; } catch { return null; }
-        const reach = await this.customReach(origin);
-        return reach.ok ? findVoiceList(reach.base, this.customAsk(reach)) : null;
+        try { origin = new URL(proxyUpstream(params.url) || String(params.url || '').replace(/^\/proxy\//, '')).origin; } catch { return null; }
+        const headerTemplate = String(params.headers || '');
+        const reach = await this.customReach(origin, headerTemplate);
+        return reach.ok ? findVoiceList(reach.base, this.customAsk(reach, headerTemplate)) : null;
     }
     /** No address typed: the addresses where something answers, among those such services usually take. */
     async customScan() {
@@ -5538,7 +5750,7 @@ export class TTSBackend {
             voiceBalance: (engine, refresh) => this.voiceBalance(engine, refresh), keyStatus: engine => this.keyStatus(engine), keyHint: engine => this.keyHint(engine), keyPool: engine => this.keyPool(engine), keyList: engine => this.keyList(engine), keyNote: (engine, selector) => this.keyNote(engine, selector), setKeyNote: (engine, note, selector) => this.setKeyNote(engine, note, selector), addKeys: (engine, value) => this.addKeys(engine, value), removeKey: (engine, index) => this.removeKey(engine, index), useKey: (engine, index) => this.useKey(engine, index), setKey: (engine, key) => this.setKey(engine, key), clearKey: engine => this.clearKey(engine), keyStoreStatus: () => this.keyStoreStatus(), flushKeys: engines => this.flushKeys(engines), recoverKeyStore: () => this.recoverKeyStore(),
             setStyleCover: (id, blob) => this.setStyleCover(String(id), blob), clearStyleCover: id => this.clearStyleCover(String(id)), setRecordCover: (id, blob) => this.setRecordCover(String(id), blob), clearRecordCover: id => this.clearRecordCover(String(id)),
             setRoleRef: (id, blob) => this.setRoleRef(String(id), blob), clearRoleRef: id => this.clearRoleRef(String(id)),
-            arrangeRoles: tree => this.arrangeRoles(clone(tree)), sortRolesByCard: cards => this.sortRolesByCard(clone(cards || [])), untagRoleCard: id => this.untagRoleCard(id), deleteRoutes: ids => this.deleteRoutes(clone(ids || [])), mergeRoutes: ids => this.mergeRoutes(clone(ids || [])), saveDraw: patch => this.saveDraw(patch), importStylePack: data => this.importStylePack(data), saveStyle: style => this.saveStyle(style), deleteStyle: id => this.deleteStyle(id), deleteStyles: ids => this.deleteStyles(clone(ids || [])), arrangeStyles: tree => this.arrangeStyles(clone(tree)), arrangeChunks: tree => this.arrangeChunks(clone(tree)),
+            arrangeRoles: tree => this.arrangeRoles(clone(tree)), savePronunciation: value => this.savePronunciation(clone(value)), arrangePronunciation: tree => this.arrangePronunciation(clone(tree)), sortRolesByCard: cards => this.sortRolesByCard(clone(cards || [])), untagRoleCard: id => this.untagRoleCard(id), deleteRoutes: ids => this.deleteRoutes(clone(ids || [])), mergeRoutes: ids => this.mergeRoutes(clone(ids || [])), saveDraw: patch => this.saveDraw(patch), importStylePack: data => this.importStylePack(data), saveStyle: style => this.saveStyle(style), deleteStyle: id => this.deleteStyle(id), deleteStyles: ids => this.deleteStyles(clone(ids || [])), arrangeStyles: tree => this.arrangeStyles(clone(tree)), arrangeChunks: tree => this.arrangeChunks(clone(tree)),
             imageConnectionList: engine => this.imageConnectionList(engine), saveImageConnection: (engine, patch) => this.saveImageConnection(engine, patch), selectImageConnection: (engine, id) => this.selectImageConnection(engine, id), deleteImageConnection: (engine, id) => this.deleteImageConnection(engine, id),
             drawReady: () => this.drawReady(), drawMissing: () => this.drawMissing(), paidPrompt: () => this.paidPrompt(), setPixaiRef: ref => this.setPixaiRef(clone(ref)), getPixaiRef: () => this.getPixaiRef(), addPixaiRef: ref => this.addPixaiRef(clone(ref)), removePixaiRef: index => this.removePixaiRef(index), getPixaiRefs: () => this.getPixaiRefs(), comfyCatalog: url => this.comfyCatalog(url), comfyClips: options => this.comfyClips(options), comfyWorkflows: () => this.comfyWorkflows(), comfyWorkflow: name => this.comfyWorkflow(name),
             saveComfyWorkflow: patch => this.saveComfyWorkflow(patch), selectComfyWorkflow: id => this.selectComfyWorkflow(id), deleteComfyWorkflow: id => this.deleteComfyWorkflow(id),
@@ -5563,7 +5775,12 @@ export class TTSBackend {
             status: () => this.player.snapshot(), subscribe: listener => this.subscribe(listener), levels: () => this.player.sink.levels(),
             pendingRole: () => this.player.pending, stop: () => this.player.stop(), toggle: () => this.player.toggle(), resume: () => this.player.continuePending(),
             customSetList: () => this.customSetList(), saveCustomSet: patch => this.saveCustomSet(clone(patch || {})), selectCustomSet: id => this.selectCustomSet(String(id)), deleteCustomSet: id => this.deleteCustomSet(String(id)),
-            audition: (route, options) => this.audition(route, clone(options || {})), customTest: connection => this.customTest(clone(connection || null)), customReach: address => this.customReach(String(address ?? '')), customDetect: address => this.customDetect(String(address ?? '')), customScan: () => this.customScan(), customFindVoices: params => this.customFindVoices(clone(params || {})), lineState: line => this.player.lineState(line),
+            customBalance: (refresh, setId) => this.customBalance(!!refresh, setId ? String(setId) : ''),
+            authorizeCustomKeyOrigin: setId => this.authorizeCustomKeyOrigin(setId ? String(setId) : ''),
+            exportCustomPreset: setId => this.exportCustomPreset(setId ? String(setId) : ''),
+            inspectCustomPresetImport: source => this.inspectCustomPresetImport(source),
+            importCustomPreset: (source, options) => this.importCustomPreset(source, clone(options || {})),
+            audition: (route, options) => this.audition(route, clone(options || {})), customTest: connection => this.customTest(clone(connection || null)), customReach: (address, headers) => this.customReach(String(address ?? ''), String(headers ?? '')), customDetect: address => this.customDetect(String(address ?? '')), customScan: () => this.customScan(), customFindVoices: params => this.customFindVoices(clone(params || {})), lineState: line => this.player.lineState(line),
             setVolume: value => this.savePhone({ volume: value }), getVolume: () => this.player.getVolume(),
             cacheStats: () => this.cache.stats(), clearCache: () => this.clearCache(), listAudio: () => this.cache.list(),
             deleteAudio: async key => { if (this.player.requestKey === key) this.player.stop('音频已删除'); if (this.prepared?.key === key) this.prepared = null; await this.cache.remove(key); this.emit('library', { collection: 'cache' }); },

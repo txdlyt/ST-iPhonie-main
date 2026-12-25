@@ -217,6 +217,28 @@ export interface BiliHostPlayerState {
     queueIndex?: number;
     video: { bvid?: string; aid?: number; cid?: number; title?: string; author?: string; cover?: string; desc?: string; pages?: Array<{ page: number; cid: number; part: string; duration: number }>; related?: Array<Record<string, unknown>> } | null;
 }
+export interface PronunciationEntry {
+    id: string;
+    find: string;
+    replace: string;
+    enabled: boolean;
+    caseSensitive: boolean;
+    wholeWord: boolean;
+    group?: string;
+    note?: string;
+}
+export interface PronunciationGroup {
+    id: string;
+    name: string;
+    open: boolean;
+    enabled: boolean;
+    roles: string[];
+    languages: string[];
+}
+export interface PronunciationState {
+    groups: PronunciationGroup[];
+    entries: PronunciationEntry[];
+}
 export interface Settings {
     /** 系统提示词 the user changed: per block, parts by key; legacy = sentence-level changes from before 0.8.23 (not used). */
     promptRules: Record<string, {enabled?: boolean; parts?: Record<string, string>}> & {legacy?: {id: string; text: string; enabled: boolean}[]};
@@ -228,6 +250,8 @@ export interface Settings {
     /** 候选音色池 for 自动挑音色. */
     voicePool?: VoicePoolEntry[];
     voicePoolGroups?: DrawStyleGroup[];
+    /** Cross-engine unified pronunciation dictionary (Procreate-style groups with master switch and optional role/language scope). */
+    pronunciation?: PronunciationState;
     selected: string;
     roleGroups: RoleGroup[];
     /** The roles from before there were groups have been sorted by card. */
@@ -694,10 +718,17 @@ export interface EngineSchema {
     /** Fish S1 tone and sound tags (empty for other models). */
     sounds: string[];
 }
-/** What is left on a voice account. ElevenLabs: credits of the current period. Fish: API balance in US dollars. */
+/** What is left on a custom TTS account when the preset declares a balance endpoint. */
+export type CustomBalance =
+    | { engine: 'custom'; setId?: string; kind: 'balance'; value: number; prefix: string; unit: string; decimals: number; pending: boolean | null; free: boolean | null; tier: string; status: string }
+    | { engine: 'custom'; setId?: string; kind: 'quota'; used: number; limit: number; left: number; prefix: string; unit: string; decimals: number; resetAt: number | null; tier: string; status: string }
+    | { engine: 'custom'; setId?: string; kind: 'usage'; used: number; prefix: string; unit: string; decimals: number; period: string; tier: string; status: string }
+    | { engine: 'custom'; setId?: string; kind: 'unsupported'; note: string };
+/** What is left on a voice account. ElevenLabs: credits of the current period. Fish: API balance in US dollars. Custom: declarative balance. */
 export type VoiceBalance =
     | { engine: 'eleven'; kind: 'characters'; used: number; limit: number; left: number; resetAt: number | null; tier: string; status: string }
-    | { engine: 'fish'; kind: 'credit'; credit: number; free: boolean };
+    | { engine: 'fish'; kind: 'credit'; credit: number; free: boolean }
+    | CustomBalance;
 export interface VoiceQuery { kind?: 'voice' | 'model'; search?: string; page?: number; token?: string; }
 export interface VoiceList {
     error?: string;
@@ -889,6 +920,10 @@ export interface BackendFacade {
     mergeRoutes(ids: string[]): Route;
     /** The role list in a new order with its groups (a role's id under `style`). */
     arrangeRoles(tree: Array<{style: string} | {group: Partial<RoleGroup>; styles: string[]}>): Route[];
+    /** Saves the unified cross-engine pronunciation dictionary. */
+    savePronunciation(value: PronunciationState): PronunciationState;
+    /** Reorders and groups the unified pronunciation dictionary while preserving group master switches and scopes. */
+    arrangePronunciation(tree: Array<{style: string} | {group: Partial<PronunciationGroup>; styles: string[]}>): PronunciationState;
     /** Once: roles met before there were groups go in a group of the card they were first met in. Whether anything was done. */
     sortRolesByCard(cards?: Array<{key: string; name: string}>): boolean;
     /** The tavern's cards and group chats, by the key roles remember them by (in the tavern). */
@@ -907,8 +942,8 @@ export interface BackendFacade {
     previewPrompt(preset?: Preset): string;
     promptPlan(): PromptPlanEntry[];
     parse(text: string): ParsedDialogue;
-    /** ElevenLabs or Fish balance; null without a key. Cached for a minute unless `refresh`. */
-    voiceBalance(engine: 'eleven' | 'fish', refresh?: boolean): Promise<VoiceBalance | null>;
+    /** ElevenLabs, Fish, or declarative Custom balance; null without a key. Cached for a minute unless `refresh`. */
+    voiceBalance(engine: 'eleven' | 'fish' | 'custom', refresh?: boolean): Promise<VoiceBalance | null>;
     keyStatus(engine: KeyEngine): boolean;
     fishSubscriptionStatus(): {connected: boolean; transport?: 'tt-mcp'};
     fishSubscriptionConnect(): Promise<{connected: boolean}>;
@@ -1111,6 +1146,16 @@ export interface BackendFacade {
     selectCustomSet(id: string): void;
     /** Its key goes too; roles that used it follow the set in use. At least one set stays. */
     deleteCustomSet(id: string): void;
+    /** Binds the active (or specified) custom set's saved API key to its current upstream origin. */
+    authorizeCustomKeyOrigin(setId?: string): { id: string; keyOrigin: string };
+    /** Whitelist-rebuilt, credential-scrubbed declarative preset JSON export (never includes keys or personal overrides). */
+    exportCustomPreset(setId?: string): { envelope: { kind: string; schemaVersion: number; preset: Record<string, unknown> }; json: string; warnings: string[] };
+    /** Pure validation preview of a community custom preset JSON (zero writes, zero network calls). */
+    inspectCustomPresetImport(source: string | Record<string, unknown>): { name: string; note: string; origin: string; templateId: string; templateVersion: string; params: Record<string, unknown>; controlsCount: number; hasBalance: boolean; warnings: string[]; matchingSet: { id: string; name: string; version: string } | null; activeSet: { id: string; name: string; hasKey: boolean; origin: string } | null; originChanged: boolean; prevOrigin: string };
+    /** Imports a declarative custom preset JSON without issuing any network requests, preserving User Overrides on update. */
+    importCustomPreset(source: string | Record<string, unknown>, options?: { mode?: 'auto' | 'update' | 'new'; targetSetId?: string }): { mode: 'updated' | 'created'; set: { id: string; name: string; current: boolean; url: string; service: string; voices: number; configured: boolean; tail: string } | undefined; originChanged: boolean; prevOrigin: string; nextOrigin: string; warnings: string[] };
+    /** Declarative custom balance/quota/usage query for the active or specified set. */
+    customBalance(refresh?: boolean, setId?: string): Promise<CustomBalance | null>;
     lineState(line: DialogueLine): Promise<LineState>;
     /** Persists the volume; valid values are 0 through 1. */
     setVolume(value: number): Promise<PhonePreferences>;

@@ -6,14 +6,14 @@ import {lookTest, lookOf} from '../core/draw.js';
 import {roleSpeechSpeed} from '../core/parameters.js';
 import {openCustomCatalog, modelPicker} from './custom-catalog.js';
 import {voiceModelControl, chooseVoiceModel, readVoiceModelChoices} from './voice-model-picker.js';
-import {voiceFromLink, customSetOf, customParams, customSlots} from '../core/custom-voice.js';
+import {voiceFromLink, customSetOf, customParams, customSlots, allowsAutoModel, AUTO_MODEL} from '../core/custom-voice.js';
 import {pickPicture} from './draw-images.js';
 import {VOICE_GENDERS, VOICE_AGES, voiceGenderLabel, voiceAgeLabel, poolLine, poolKey, readPoolFile, poolFile, guessVoice} from '../core/auto-voice.js';
 import {saveFile} from '../download.js';
 import {openTagSheet} from './tagger.js';
 import {icon, halo} from './icons.js';
 import {lockSliders} from './slider-lock.js';
-import {activeAppearancePreset, syncActiveAppearancePreset, selectAppearancePreset, addAppearancePreset, renameAppearancePreset, deleteAppearancePreset, roleVolume} from '../core/routes.js';
+import {activeAppearancePreset, syncActiveAppearancePreset, selectAppearancePreset, addAppearancePreset, renameAppearancePreset, deleteAppearancePreset, roleVolume, ROLE_PROMPT_LIMITS} from '../core/routes.js';
 
 function barcode(seed) {
   let h = 0, bars = '';
@@ -337,12 +337,11 @@ export function rolesApp(ctx) {
           ${languageField('language', r.language || '', true, typedLanguages(api.getState()))}
         </div></details>
         <details data-group="role-persona"><summary>角色资料<small class="fold-note">${r.persona?.trim() ? r.persona.trim().length + ' 字' : '没写（读角色卡）'}</small></summary><div class="fold-body">${field('角色资料', textArea('persona', r.persona || '', 'rows="4" maxlength="4000" placeholder="例如：Hina，17 岁，学生会会长，嘴硬心软，和小春是青梅竹马"'), '聊天、论坛、朋友圈、查手机和电话写这个人时用的资料：身份、性格、说话方式、和谁是什么关系。\n\n酒馆里有这个人的角色卡时，不写也会读角色卡；写了就用这里的。没出场过、也没有角色卡的人（比如只在别的卡里出现的），在这里写几句，模型就不用凭空猜了。世界书照常按名字去找，最近的剧情也一直会带上。')}</div></details>
-        <details data-group="role-look"><summary>外貌 tag<small class="fold-note">${esc((() => { const ap = activeAppearancePreset(r); const count = r.appearances?.length || 0; const head = ap ? `${ap.name}${count > 1 ? `（共 ${count} 套）` : ''}` : (r.appearance?.trim() ? r.appearance.trim().slice(0, 24) : '没写'); return head; })())}${r.negative?.trim() ? ' · 有固定负面' : ''}${r.ref ? ' · 有参考图' : ''}${outfitFor(r.name) ? ' · 穿着：' + esc(outfitFor(r.name).slice(0, 18)) : ''}</small></summary><div class="fold-body">${appearancePresetsHTML(r)}<div class="field"><div class="row-heading"><span>外貌 tag${help('这个角色入画时会自动补上这些 tag，让长相保持一致。写英文 danbooru tag，逗号分隔，只写不会变的特征：1girl 或 1boy、发型发色、瞳色、体型、显眼的特征；衣服、表情、动作让模型按剧情写。已有作品里的角色，把识别 tag 放最前，比如 hatsune miku (vocaloid)。\n\n新角色第一次入画时，模型写的外貌会自动填到这里，可以随时改。')}</span>${!(Array.isArray(r.appearances) && r.appearances.length) ? btn('look-add', icon('add') + '存多套', 'text-button', 'style="font-size:12.5px;padding:4px 6px"') : ''}</div>${textArea('appearance', r.appearance || '', 'class="code" rows="3" placeholder="例如 1girl, long silver hair, blue eyes, slender"')}</div>
+        <details data-group="role-look"><summary>外貌 tag<small class="fold-note">${esc((() => { const ap = activeAppearancePreset(r); const count = r.appearances?.length || 0; const head = ap ? `${ap.name}${count > 1 ? `（共 ${count} 套）` : ''}` : (r.appearance?.trim() ? r.appearance.trim().slice(0, 24) : '没写'); return head; })())}${r.negative?.trim() ? ' · 有固定负面' : ''}${r.ref ? ' · 有参考图' : ''}${outfitFor(r.name) ? ' · 穿着：' + esc(outfitFor(r.name).slice(0, 18)) : ''}</small></summary><div class="fold-body">${appearancePresetsHTML(r)}${(() => { const appText = String(r.appearance || ''), appOver = appText.length > ROLE_PROMPT_LIMITS.appearance, negText = String(r.negative || ''), negOver = negText.length > ROLE_PROMPT_LIMITS.negative, countOf = (len, max) => len > max ? `${len.toLocaleString()} / ${max.toLocaleString()} 字符 · 超出上限` : `${len.toLocaleString()} 字符`; return `<div class="field"><div class="prompt-field-head"><span>外貌 tag${help('这个角色入画时会自动补上这些 tag，让长相保持一致。写英文 danbooru tag，逗号分隔，只写不会变的特征：1girl 或 1boy、发型发色、瞳色、体型、显眼的特征；衣服、表情、动作让模型按剧情写。已有作品里的角色，把识别 tag 放最前，比如 hatsune miku (vocaloid)。\n\n新角色第一次入画时，模型写的外貌会自动填到这里，可以随时改。')}</span><span class="prompt-field-tools"><output class="field-char-count" data-char-count="appearance"${appOver ? ' data-over="true"' : ''}>${countOf(appText.length, ROLE_PROMPT_LIMITS.appearance)}</output>${!(Array.isArray(r.appearances) && r.appearances.length) ? btn('look-add', icon('add') + '存多套', 'text-button', 'style="font-size:12.5px;padding:4px 6px"') : ''}</span></div>${textArea('appearance', appText, `class="code" rows="3" placeholder="例如 1girl, long silver hair, blue eyes, slender"${appOver ? ' aria-invalid="true"' : ''}`).replace(/aria-label="[^"]*"/, 'aria-label="外貌 tag"')}</div>
           ${toggle('storyAppearance', '外貌随剧情变化', r.storyAppearance === true, '默认关闭。开启后，正文配图会跟随剧情明确写出的发色、发长、发型、瞳色、体态和孕态变化。变化沿用在当前聊天的后续配图，角色页里保存的固定 tag 会保留。衣服和配饰仍在衣柜管理。漏掉变化时，可以重新规划对应的正文配图。固定参考图仍可能影响画出来的样子。')}
-
           ${field('固定着装 tag', textArea('outfitFixed', r.outfitFixed || '', 'class="code" rows="2" maxlength="600" placeholder="例如 black suit, white shirt, red tie"'), '这个角色平时穿的衣服，英文 tag。只在没有别的信息说他这一刻穿什么时才带：这个聊天里记着的当前服装、这张图的「服装」行、衣柜里穿着的，任何一个有了，这一栏就不带。\n\n建议把衣服从上面的「外貌 tag」挪到这里，外貌 tag 只留长相身材。')}
           ${field('外貌 自然语言', textArea('appearanceNl', r.appearanceNl || '', 'rows="3" maxlength="1500" placeholder="例如 四十二岁女性，黑色长发松散地挽在脑后，皮肤白皙，身材丰腴"'), '出图预设打开「出图块用自然语言」时，入画用这一栏；没打开就用上面的外貌 tag。两栏都写最省事，换预设不用改角色。\n\n用自然语言写，只写不会变的特征：年龄和性别、发型发色、瞳色、体型、肤色；衣服、表情、动作让模型按剧情写。哪一栏留空，就退回用另一栏。\n\n新角色第一次入画时，模型写的外貌会按当前预设的写法，自动填到对应的一栏。')}
-          ${field('固定负面', textArea('negative', r.negative || '', 'class="code" rows="2" maxlength="1000" placeholder="例如 glasses, short hair, freckles"'), '这个角色每次入画都不要出现的 tag，写总被画错的地方。\n\nNovelAI V4 以后这是这个人自己的负面；V3 和 ComfyUI 没有分人的负面，会合进整张图的。多人同框时，性别和人数类的词会自动去掉，不然会把别人也压掉。通用生图不读负面。')}
+          <div class="field"><div class="prompt-field-head"><span>固定负面${help('这个角色每次入画都不要出现的 tag，写总被画错的地方。\n\nNovelAI V4 以后这是这个人自己的负面；V3 和 ComfyUI 没有分人的负面，会合进整张图的。多人同框时，性别和人数类的词会自动去掉，不然会把别人也压掉。通用生图不读负面。')}</span><output class="field-char-count" data-char-count="negative"${negOver ? ' data-over="true"' : ''}>${countOf(negText.length, ROLE_PROMPT_LIMITS.negative)}</output></div>${textArea('negative', negText, `class="code" rows="2" placeholder="例如 glasses, short hair, freckles"${negOver ? ' aria-invalid="true"' : ''}`).replace(/aria-label="[^"]*"/, 'aria-label="固定负面"')}</div>`; })()}
           ${api.outfitsList ? field('这个聊天里现在穿的', textArea('outfitNow', outfitDraft ?? outfitFor(r.name), 'class="code" rows="2" maxlength="400" placeholder="' + (outfitNatural() ? '例如 白色衬衫，藏青色百褶裙，红色蝴蝶结' : '例如 white blouse, navy pleated skirt, red ribbon') + '"'), '出图预设打开「记住角色当前的服装」后，出图时模型会按这里接着画，换了衣服模型会更新它。这里可以手改，留空再保存就是清掉。只写衣服和配饰（出图块用自然语言的预设写中文，用 tag 的预设写 tag，两种分开记）；按聊天分开记：新聊天从头开始，回到旧聊天旧的还在。世界书里写的固定服装是起点，聊天里的换装优先。') : ''}
           <div class="actions role-try">${api.readLook ? btn('role-from-chat', icon('chat') + '从世界书/正文读取', 'secondary') : ''}${api.completeLook ? btn('role-complete', icon('paint') + '补全另一栏', 'secondary') : ''}${api.tagImage ? btn('role-from-image', icon('image') + '从图片提取', 'secondary') + '<input type="file" accept="image/*" data-role-image hidden>' : ''}${btn('role-try', icon('paint') + '试画一张', 'secondary')}${help('用现在写的外貌和负面、在用的画风画一张半身像，看看对不对，不用先保存。图也会存进相册。要扣 Anlas 或花钱时会先问。')}</div>
           ${tried && tried.id === (r.id || 'new') ? `<div class="role-tried"><img src="${esc(tried.url)}" alt="试画的图"></div>` : ''}
@@ -440,6 +439,8 @@ export function rolesApp(ctx) {
     const fresh = index < 0, manual = fresh && !entry.voice, CUSTOM = '__custom__';
     const genderCustom = Boolean(entry.gender && !Object.hasOwn(VOICE_GENDERS, entry.gender));
     const ageCustom = Boolean(entry.age && !Object.hasOwn(VOICE_AGES, entry.age));
+    const poolGroups = api.getState().voicePoolGroups || [];
+    const initialGroup = poolGroups.some(g => g.id === entry.group) ? entry.group : '';
     const d = ctx.dialog(manual ? '添加音色' : fresh ? '收藏音色' : '收藏的音色', `<div class="group pad">
       ${manual ? field('引擎', select('fav-engine', entry.engine || 'fish', Object.entries(engines))) + field('音色 ID', input('fav-voice', '', 'text', 'autocomplete="off" placeholder="粘贴音色 ID"')) : `<div class="field"><span>音色 ID</span><small class="mono fav-id">${esc(engines[entry.engine])} · ${esc(entry.voice)}</small></div>`}
       ${field('名字', input('fav-name', entry.name || '', 'text', 'maxlength="60" placeholder="自己认得出的名字"'))}
@@ -447,7 +448,8 @@ export function rolesApp(ctx) {
       ${field('性别', select('fav-gender', genderCustom ? CUSTOM : (entry.gender || ''), [['', '不限'], ...Object.entries(VOICE_GENDERS), [CUSTOM, '自定义…']]))}
       <div class="field" data-fav-gender-custom-wrap${genderCustom ? '' : ' hidden'}><span>自定义性别</span>${input('fav-gender-custom', genderCustom ? entry.gender : '', 'text', 'maxlength="16" placeholder="例如：无性别、中性、非人"')}</div>
       ${field('年龄', select('fav-age', ageCustom ? CUSTOM : (entry.age || ''), [['', '不限'], ...Object.entries(VOICE_AGES), [CUSTOM, '自定义…']]), '自动挑音色时，性别和年龄对得上才会选这个音色；也可选择自定义。')}
-      <div class="field" data-fav-age-custom-wrap${ageCustom ? '' : ' hidden'}><span>自定义年龄</span>${input('fav-age-custom', ageCustom ? entry.age : '', 'text', 'maxlength="16" placeholder="例如：非人、机械、幼兽、中老年"')}</div></div>
+      <div class="field" data-fav-age-custom-wrap${ageCustom ? '' : ' hidden'}><span>自定义年龄</span>${input('fav-age-custom', ageCustom ? entry.age : '', 'text', 'maxlength="16" placeholder="例如：非人、机械、幼兽、中老年"')}</div>
+      ${poolGroups.length ? field('分组', select('fav-group', initialGroup, [['', '不分组'], ...poolGroups.map(g => [g.id, g.name])])) : ''}</div>
       <div class="actions">${fresh ? '' : btn('fav-remove', icon('trash') + '取消收藏', 'danger')}${btn('fav-save', fresh ? '收藏' : '保存', 'primary')}</div>`);
     d.body.addEventListener('change', e => {
       const f = e.target.dataset?.field;
@@ -474,8 +476,16 @@ export function rolesApp(ctx) {
       const genderSel = value('fav-gender'), ageSel = value('fav-age');
       const gender = genderSel === CUSTOM ? value('fav-gender-custom') : genderSel;
       const age = ageSel === CUSTOM ? value('fav-age-custom') : ageSel;
+      const group = poolGroups.length ? value('fav-group') : (entry.group || '');
       const next = {...entry, engine, voice, model: favoriteModel(engine, entry.model), name: value('fav-name'), style: value('fav-style'), gender, age};
-      if (fresh) list.unshift(next); else list[index] = next;
+      if (group) next.group = group; else delete next.group;
+      if (fresh) {
+        const firstInGroup = group ? list.findIndex(v => v.group === group) : -1;
+        if (firstInGroup >= 0) list.splice(firstInGroup, 0, next);
+        else list.unshift(next);
+      } else {
+        list[index] = next;
+      }
       const saved = api.saveVoicePool(list);
       if (!saved.some(f => poolKey(f) === poolKey(next))) { ctx.notify('收藏夹已满，未能保存这个音色', {error: true}); return; }
       d.close(); ctx.notify(fresh ? '已收藏' : '已保存'); done();
@@ -1099,7 +1109,17 @@ export function rolesApp(ctx) {
     if (!current) return;
     if (el.dataset.field === 'outfitNow') { outfitDraft = el.value; changed(); return; }
     current[el.dataset.field] = el.value;
-    if (el.dataset.field === 'appearance' || el.dataset.field === 'negative') syncActiveAppearancePreset(current);
+    if (el.dataset.field === 'appearance' || el.dataset.field === 'negative') {
+      syncActiveAppearancePreset(current);
+      const max = el.dataset.field === 'appearance' ? ROLE_PROMPT_LIMITS.appearance : ROLE_PROMPT_LIMITS.negative;
+      const counter = v.root.querySelector(`[data-char-count="${el.dataset.field}"]`);
+      if (counter) {
+        const len = el.value.length, over = len > max;
+        counter.textContent = over ? `${len.toLocaleString()} / ${max.toLocaleString()} 字符 · 超出上限` : `${len.toLocaleString()} 字符`;
+        if (over) { counter.dataset.over = 'true'; el.setAttribute('aria-invalid', 'true'); }
+        else { delete counter.dataset.over; el.removeAttribute('aria-invalid'); }
+      }
+    }
     if (el.dataset.field === 'customModel') current.customModelSet=customSetOf(api.readState().connections.custom,current.model);
     if (el.dataset.field === 'voice') current.autoVoice = false;
     if (el.dataset.field === 'model') v.root.querySelector('[data-role-speed-label]').textContent = speedLabel(speedFor(current));
@@ -1322,9 +1342,9 @@ export function rolesApp(ctx) {
         }
         break;
       case 'pick-custom-model': {
-        const target=current, c=api.readState().connections.custom,set=customSetOf(c,target.model);
+        const target=current, c=api.readState().connections.custom,set=customSetOf(c,target.model),params=customParams(c,set) || {},autoModel=allowsAutoModel(params);
         openCustomCatalog(ctx,{...c,model:set},'model',()=>!v.disposed && current===target && target.engine==='custom' && customSetOf(api.readState().connections.custom,target.model)===set,
-          id=>{target.customModel=id;target.customModelSet=set;render();changed();},target.customModel,true);
+          id=>{target.customModel=id;target.customModelSet=set;render();changed();},target.customModel,true,{allowAuto:autoModel,autoValue:params.cloudModel?AUTO_MODEL:''});
         break;
       }
       case 'pick-voice': pickVoice(); break;
@@ -1354,8 +1374,11 @@ export function rolesApp(ctx) {
   }
   function modelNote(r) {
     if (r.engine !== 'custom') return r.model || '跟随引擎';
-    const sets = customSets(r);
-    return sets.length > 1 ? sets.find(s => s.id === r.model)?.name || '跟随引擎' : '';
+    const sets = customSets(r), c = api.readState().connections.custom, set = customSetOf(c, r.model);
+    const setLabel = sets.length > 1 ? sets.find(s => s.id === r.model)?.name || '跟随引擎' : '';
+    const override = (!r.customModelSet || r.customModelSet === set) ? r.customModel || '' : '';
+    const modelLabel = override === AUTO_MODEL ? '自动选择' : override;
+    return [setLabel, modelLabel].filter(Boolean).join(' · ');
   }
   /** The model; for 自己的接口 with several sets, which one this role uses ('' follows the one in use). */
   function modelField(r, c, schema) {
@@ -1363,7 +1386,10 @@ export function rolesApp(ctx) {
     const sets = customSets(r);
     const set=customSetOf(c,r.model),params=customParams(c,set) || {};
     const override=(!r.customModelSet || r.customModelSet===set) ? r.customModel || '' : '';
-    const model=customSlots(params).has('model') ? modelPicker('pick-custom-model','角色模型',override || '跟随接口 · '+(params.cloudModel || '未设置')) : '';
+    const autoModel=allowsAutoModel(params);
+    const defaultLabel=params.cloudModel || (autoModel ? '自动选择（按语言）' : '未设置');
+    const pickedLabel=override===AUTO_MODEL ? '自动选择（按语言）' : (override || '跟随接口 · '+defaultLabel);
+    const model=customSlots(params).has('model') ? modelPicker('pick-custom-model','角色模型',pickedLabel) : '';
     if (sets.length < 2) return model;
     return field('用哪一套接口', select('model', sets.some(s => s.id === r.model) ? r.model : '', [['', '跟随引擎 · ' + (sets.find(s => s.current)?.name || '')], ...sets.map(s => [s.id, s.name])]),
       '引擎里「自己的接口」存了好几套时，选这个角色用哪一套：音色从那一套里选，台词也发给那一套。「跟随引擎」就是那边正在用的那套。') + model;
