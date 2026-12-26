@@ -251,7 +251,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   const sameStoryMsg = (a, b) => !!a && !!b && (a === b || (!!b.send_date && a.send_date === b.send_date && a.name === b.name));
 
   /** Queues one picture. Redrawing adds a version; the earlier versions stay. */
-  async function generate(id, tag, {interactive = false, permission = null, valid = null, prepared = null} = {}) {
+  async function generate(id, tag, {interactive = false, permission = null, valid = null, prepared = null, batch = null} = {}) {
     const ctx = context(), message = ctx.chat[id], key = jobKey(id, tag), swipe = message?.swipe_id;
     if (!message || preparingImages.has(key) || selectionJobs.has(message)) return;
     if (jobs.get(key)?.state === 'generating') { if (interactive) notice('这张图已经在画了（或卡在队列里）。点「取消」后再重画'); return; }
@@ -290,7 +290,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     jobs.set(key, {state: 'generating', engine: settings().draw.engine});
     scheduleRender([id]);
     try {
-      const result = await backend.generateImage({...inputs, refs: plan.refs, ...(pickedStyle?.name ? {styleName: pickedStyle.name} : {}), allowPaid: permission === 'paid', valid: current, name: 'chat', key, label: '正文图片 · ' + tag.prompt.slice(0, 24)});
+      const result = await backend.generateImage({...inputs, refs: plan.refs, ...(pickedStyle?.name ? {styleName: pickedStyle.name} : {}), allowPaid: permission === 'paid', valid: current, name: 'chat', key, ...(batch ? {batch} : {}), label: '正文图片 · ' + tag.prompt.slice(0, 24)});
       const stamp = 'st-iphonie-' + Date.now(), url = await storedUrl(result.blob, result.photoId, stamp);
       // Only store the picture when the same message is still there with this tag (tolerating setChatMessages object clones).
       const now = context().chat[id];
@@ -308,6 +308,14 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     }
     scheduleRender([id]);
   }
+
+  /** PixAI 反代 (API mode): all pictures of one reply are sent together as one group (the bridge draws them side by side) instead of one after another. */
+  const drawTogether = () => settings().draw.engine === 'pixai' && settings().draw.pixai?.mode === 'api';
+  /** Starts every collected picture at once; each says which of the group it is. One picture alone goes out as before. */
+  const launchTogether = launches => {
+    const run = crypto.randomUUID(), size = launches.length;
+    return Promise.all(launches.map((go, index) => go(size > 1 ? {run, index, size} : null)));
+  };
 
   const planning = new Set(), selectionJobs = new WeakSet();
   /** Who the rules may name: the open card's people and who speaks now (core/draw.js drawCast). */
@@ -729,6 +737,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     await wardrobeReady?.().catch(() => null);
     if (!valid()) return;
     let unreadTold = false;
+    const together = drawTogether(), launches = [];
     for (const tag of tags) {
       const curMsg = liveMsg();
       if (!valid() || !curMsg) break;
@@ -767,8 +776,10 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         const currentQuote = backend.drawQuote(params, {refs:plan.refs});
         return currentQuote.free === true && !currentQuote.paid;
       };
-      await generate(id, tag, {permission:isFree?'free':'paid', valid:stillWanted, prepared:{inputs, plan, style: chosen.style}});
+      const go = batch => generate(id, tag, {permission:isFree?'free':'paid', valid:stillWanted, prepared:{inputs, plan, style: chosen.style}, batch});
+      if (together) launches.push(go); else await go();
     }
+    if (launches.length) await launchTogether(launches);
   }
 
   /** The engine drawing, by its own name (PixAI 反代 speaks NovelAI's interface; it is still not NovelAI). */
@@ -1850,10 +1861,13 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const paid = quotes.filter(q => q.free !== true || q.paid).length;
     const refCost = quotes.reduce((total, q) => total + (q.referenceAnlas || 0), 0);
     if (paid && !globalThis.confirm(`共生成 ${shots.length} 张，其中 ${paid} 张可能扣费。${refCost ? '参考图合计额外 +' + refCost + ' Anlas。' : ''}确定生成吗？`)) return false;
+    const together = drawTogether(), launches = [];
     for (const [i, {tag}] of shots.entries()) {
       if (!valid()) break;
-      await generate(id, tag, {permission:quotes[i].free === true && !quotes[i].paid ? 'free' : 'paid', valid, prepared:shots[i]});
+      const go = batch => generate(id, tag, {permission:quotes[i].free === true && !quotes[i].paid ? 'free' : 'paid', valid, prepared:shots[i], batch});
+      if (together) launches.push(go); else await go();
     }
+    if (launches.length) await launchTogether(launches);
     return true;
   }
   /** 重新配图: every picture of the reply drawn once more from the blocks it has (people's looks are read again now); each lands as a new version. */
@@ -1864,7 +1878,13 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const tags = parsePictures(message.mes);
     if (!tags.length) return drawMessage(id);
     const permission = await allowed(true); if (!permission) return;
-    for (const tag of tags) { if (context().chat[id] !== message) break; await generate(id, tag, {permission, interactive: true}); }
+    const together = drawTogether(), launches = [];
+    for (const tag of tags) {
+      if (context().chat[id] !== message) break;
+      const go = batch => generate(id, tag, {permission, interactive: true, batch});
+      if (together) launches.push(go); else await go();
+    }
+    if (launches.length) await launchTogether(launches);
   }
   /** 重新生成提示词: the model picks the moments and writes the blocks again (old blocks dropped), then the pictures are drawn (only when 新回复自动出图 is on). */
   async function replanAndDraw(id) {
