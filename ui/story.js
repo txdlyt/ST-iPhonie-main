@@ -74,6 +74,9 @@ export function storyApp(ctx) {
   let summaryFilter = 'all';
   let summaryOrder = 'desc';
   let summaryQuery = '';
+  let summaryBatchMode = false;
+  let summarySelected = new Set();
+  let lastSummaryChatKey = '';
   let factKind = 'all';
   let factQuery = '';
   let placeViewMode = 'tree';
@@ -654,8 +657,16 @@ export function storyApp(ctx) {
         const lvl = Math.max(0, Number(row.level ?? 0));
         const lvlTier = Math.min(4, lvl);
         const lvlMeta = getSummaryLevelMeta(lvl);
-        return `<button type="button" class="story-card story-tl-item${lvl >= 1 ? ' is-milestone' : ''}" data-level="${lvlTier}" data-action="open-summary" data-hash="${esc(row.hash)}">
+        const selectable = !row.fromFloor && Boolean(row.hash);
+        const picked = selectable && summarySelected.has(row.hash);
+        const checkHtml = summaryBatchMode
+          ? (selectable
+            ? `<span class="story-sum-check${picked ? ' is-checked' : ''}" aria-hidden="true">${picked ? icon('check') : ''}</span>`
+            : `<span class="story-pill story-sum-tag-chip">正文标签</span>`)
+          : '';
+        return `<button type="button" class="story-card story-tl-item${lvl >= 1 ? ' is-milestone' : ''}${picked ? ' is-selected' : ''}${summaryBatchMode && !selectable ? ' is-unselectable' : ''}" data-level="${lvlTier}" data-action="open-summary" data-hash="${esc(row.hash)}"${summaryBatchMode ? ` aria-pressed="${picked}" data-selectable="${selectable ? '1' : '0'}"` : ''}>
           <span class="story-card-head">
+            ${checkHtml}
             <span class="story-lvl-badge" data-level="${lvlTier}">${esc(row.kindLabel || lvlMeta.label)}</span>
             ${row.range ? `<span class="story-frame-code">${esc(row.range)}</span>` : ''}
             ${meta.time ? `<span class="story-meta-chip">${esc(meta.time)}</span>` : ''}
@@ -694,12 +705,20 @@ export function storyApp(ctx) {
       const childCount = node.children.length;
       const hasChildren = childCount > 0;
       // Default collapsed so long archives stay compact and scannable; auto-expand only when searching.
-      const openByDefault = Boolean(needle);
+      const openByDefault = Boolean(needle || summaryBatchMode);
+      const selectable = !row.fromFloor && Boolean(row.hash);
+      const picked = selectable && summarySelected.has(row.hash);
+      const checkHtml = summaryBatchMode
+        ? (selectable
+          ? `<span class="story-sum-check${picked ? ' is-checked' : ''}" aria-hidden="true">${picked ? icon('check') : ''}</span>`
+          : `<span class="story-pill story-sum-tag-chip">正文标签</span>`)
+        : '';
       const countBadge = hasChildren
         ? `<span class="story-pill">${childCount} 段下级${node.descendantCount > childCount ? ` · 共${node.descendantCount}` : ''}</span>`
         : (row.valid === false ? '<span class="story-pill warn">已失效</span>' : (row.externalImport ? '<span class="story-pill accent">外部导入</span>' : ''));
-      const cardBtn = `<button type="button" class="story-sum-btn" data-action="open-summary" data-hash="${esc(row.hash)}">
+      const cardBtn = `<button type="button" class="story-sum-btn${picked ? ' is-selected' : ''}${summaryBatchMode && !selectable ? ' is-unselectable' : ''}" data-action="open-summary" data-hash="${esc(row.hash)}"${summaryBatchMode ? ` aria-pressed="${picked}" data-selectable="${selectable ? '1' : '0'}"` : ''}>
         <span class="story-sum-head">
+          ${checkHtml}
           <span class="story-lvl-badge" data-level="${lvlTier}">${esc(lvlMeta.badge)} · ${esc(row.kindLabel || lvlMeta.label)}</span>
           <strong class="story-sum-title">${esc(meta.cleanTitle)}</strong>
           ${countBadge}
@@ -755,7 +774,21 @@ export function storyApp(ctx) {
       </div>
     </div>` : '';
 
-    const { counts } = summaryRows(s);
+    const curChatKey = String(s.chatToken || s.chatName || '');
+    if (curChatKey !== lastSummaryChatKey) {
+      lastSummaryChatKey = curChatKey;
+      summaryBatchMode = false;
+      summarySelected = new Set();
+    }
+    const { counts, sorted } = summaryRows(s);
+    const allSavedHashes = [...new Set([
+      ...(s.summaries?.epic || []),
+      ...(s.summaries?.stage || []),
+      ...(s.summaries?.story || []),
+    ].filter(r => !r.fromFloor && r.hash).map(r => r.hash))];
+    const allSavedSet = new Set(allSavedHashes);
+    summarySelected = new Set([...summarySelected].filter(h => allSavedSet.has(h)));
+    const visibleSelectableCount = sorted.filter(r => !r.fromFloor && r.hash).length;
     const list = summaryListHTML(s);
     lastResults.summary = list;
 
@@ -763,6 +796,16 @@ export function storyApp(ctx) {
     const levelFilterHtml = `<div class="story-filters" role="group" aria-label="摘要层级筛选">
       ${SUMMARY_LEVELS.map(([id, label]) => `<button type="button" class="story-filter" data-action="summary-filter" data-value="${id}" aria-pressed="${summaryFilter === id}">${esc(label)} ${counts[id] || 0}</button>`).join('')}
     </div>`;
+    const batchBarHtml = summaryBatchMode ? `<div class="story-batch-bar" role="toolbar" aria-label="批量删除摘要">
+      <div class="story-batch-meta"><strong>已选 ${summarySelected.size} / ${visibleSelectableCount || allSavedHashes.length} 条</strong><span>点条目勾选；正文内嵌标签需在原楼层清理</span></div>
+      <div class="story-batch-acts">
+        <button type="button" class="secondary story-batch-btn" data-action="summary-batch-all">全选</button>
+        <button type="button" class="secondary story-batch-btn" data-action="summary-batch-invert">反选</button>
+        <button type="button" class="secondary story-batch-btn" data-action="summary-batch-after">选某楼之后</button>
+        <button type="button" class="secondary story-batch-btn" data-action="summary-batch-done">完成</button>
+        <button type="button" class="primary story-batch-btn is-danger" data-action="summary-batch-delete"${summarySelected.size ? '' : ' disabled'}>删除所选（${summarySelected.size}）</button>
+      </div>
+    </div>` : '';
 
     return `<div class="story-stage">
       ${banner}
@@ -773,6 +816,7 @@ export function storyApp(ctx) {
       </div>
 
       ${levelFilterHtml}
+      ${batchBarHtml}
 
       <div class="story-results" data-story-results="summary">${list}</div>
     </div>`;
@@ -1328,7 +1372,7 @@ export function storyApp(ctx) {
             <button type="button" class="secondary" data-action="vector-export-diag">${icon('download')}<span>导出诊断</span></button>
           </div>
           ${v.hierarchyRecallEnabled || v.hierarchyStats?.ready ? `<div class="story-scene-box">
-            <div><strong>目录索引</strong>：${v.hierarchyStats?.ready ? `长篇 ${v.hierarchyStats.epicCount || 0} · 阶段 ${v.hierarchyStats.stageCount || 0} · 场景 ${v.hierarchyStats.sceneCount || 0}${v.hierarchyStats.independentCount ? ` · 独立来源 ${v.hierarchyStats.independentCount}` : ''}（${HIERARCHY_MODE_LABELS[v.hierarchyStats.lastBuildMode] || '就绪'} · ${Number(v.hierarchyStats.lastBuildMs || 0)} ms）` : '已启用实验开关 · 首次召回或点击上方按钮即可增量构建（0 模型请求）'}</div>
+            <div><strong>目录索引</strong>：${v.hierarchyStats?.ready ? `长篇 ${v.hierarchyStats.epicCount || 0} · 阶段 ${v.hierarchyStats.stageCount || 0} · 场景 ${v.hierarchyStats.sceneCount || 0}${v.hierarchyStats.independentCount ? ` · 独立来源 ${v.hierarchyStats.independentCount}` : ''}（${HIERARCHY_MODE_LABELS[v.hierarchyStats.lastBuildMode] || '就绪'} · ${Number(v.hierarchyStats.lastBuildMs || 0)} ms）` : '已启用智能增强 · 首次召回或点击上方按钮即可增量构建（0 模型请求）'}</div>
           </div>` : ''}
           ${hasDiagTelemetry ? `<div class="story-scene-box">
             ${!showingSearch && v.lastRecallReused ? `<div><strong>本次复用</strong>：输入与前情未变化，已直接复用上次召回（未重复请求模型）</div>` : ''}
@@ -3166,8 +3210,9 @@ export function storyApp(ctx) {
         ${currentKind !== 'note' ? field('整体置信度（可选）', select('cardConfidence', existingCard?.confidence || '', [['', '默认（按字段判断）'], ['fact', '实锤（明确事实）'], ['claim', '自述（人物说法/传闻）'], ['guess', '推测（尚待核实）']])) : ''}
         ${(meta.fields || []).map(k => {
           const hint = meta.hints?.[k] || '';
-          const lockTag = locked.has(k) ? '<span class="story-field-lock">手动锁定</span>' : '';
-          return `<div class="field"><span>${esc(k)}${lockTag}</span><textarea data-fact-field="${esc(k)}" aria-label="${esc(k)}" rows="2" placeholder="${esc(hint)}">${esc(fieldValue(k))}</textarea></div>`;
+          const isLocked = locked.has(k);
+          const lockBtn = `<button type="button" class="story-field-lock-btn${isLocked ? ' is-locked' : ''}" data-editor-field-lock="${esc(k)}" data-locked="${isLocked ? '1' : '0'}" aria-pressed="${isLocked ? 'true' : 'false'}" title="${isLocked ? '已锁定，AI 整理不会覆盖（点击解锁）' : '未锁定，AI 可继续更新（点击锁定）'}" aria-label="${esc(k)}${isLocked ? '已锁定，点击解锁' : '未锁定，点击锁定'}">${icon(isLocked ? 'lock' : 'unlock')}</button>`;
+          return `<div class="field"><span class="story-editor-field-head"><span>${esc(k)}</span>${lockBtn}</span><textarea data-fact-field="${esc(k)}" aria-label="${esc(k)}" rows="2" placeholder="${esc(hint)}">${esc(fieldValue(k))}</textarea></div>`;
         }).join('')}
         <div class="group">
           ${toggle('cardPinned', '置顶常驻（每轮必注入）', !!existingCard?.pinned)}
@@ -3189,6 +3234,10 @@ export function storyApp(ctx) {
         for (const el of sheet.body.querySelectorAll('[data-fact-field]')) {
           fields[el.dataset.factField] = el.value;
         }
+        const fieldLocks = {};
+        for (const el of sheet.body.querySelectorAll('[data-editor-field-lock]')) {
+          fieldLocks[el.dataset.editorFieldLock] = el.dataset.locked === '1';
+        }
         const relInput = sheet.body.querySelector('[data-field="cardRelations"]');
         const relations = relInput ? split(relInput.value) : undefined;
         const confInput = sheet.body.querySelector('[data-field="cardConfidence"]');
@@ -3202,6 +3251,8 @@ export function storyApp(ctx) {
           ...(relations !== undefined ? { relations } : {}),
           ...(confidence !== undefined ? { confidence } : {}),
           fields,
+          fieldLocks,
+          lockChangedFields: false,
           pinned: !!sheet.body.querySelector('[data-field="cardPinned"]')?.checked,
           status: sheet.body.querySelector('[data-field="cardEnded"]')?.checked ? 'retired' : 'active',
         });
@@ -3221,6 +3272,19 @@ export function storyApp(ctx) {
       }
     });
     d.body.addEventListener('click', async e => {
+      const lockBtn = e.target.closest('[data-editor-field-lock]');
+      if (lockBtn) {
+        e.preventDefault();
+        const nextLocked = lockBtn.dataset.locked !== '1';
+        const fieldKey = lockBtn.dataset.editorFieldLock || '';
+        lockBtn.dataset.locked = nextLocked ? '1' : '0';
+        lockBtn.setAttribute('aria-pressed', nextLocked ? 'true' : 'false');
+        lockBtn.classList.toggle('is-locked', nextLocked);
+        lockBtn.title = nextLocked ? '已锁定，AI 整理不会覆盖（点击解锁）' : '未锁定，AI 可继续更新（点击锁定）';
+        lockBtn.setAttribute('aria-label', `${fieldKey}${nextLocked ? '已锁定，点击解锁' : '未锁定，点击锁定'}`);
+        lockBtn.innerHTML = icon(nextLocked ? 'lock' : 'unlock');
+        return;
+      }
       if (e.target.closest('[data-action="merge-card"]')) {
         const targetId = d.body.querySelector('[data-field="mergeTarget"]')?.value;
         if (!targetId) { ctx.notify('请先选择要合并进去的目标卡片', { error: true }); return; }
@@ -3387,6 +3451,7 @@ export function storyApp(ctx) {
         ${toggle('coFacts', '带入全部剧情事实与主线脉络', true, '保留人物、关系、地点树、物品、线索、设定与便签。')}
         ${toggle('coJournal', '同步带入手账记录', true, '一并迁移当前聊天的手账物品、委托与地点；跨时间段换卡时如不沿用可取消。')}
       </div>
+      ${field('只带到第几楼为止（留空＝全部）', input('coMaxFloor', '', 'number', `min="0" max="${Math.max(0, totalFloors - 1)}" step="1" placeholder="留空带到最新（共 ${totalFloors} 楼）"`), '适合从长对话中间楼层分叉续写：比如 700 楼填 340，只带入第 340 楼及之前的总结、事实与对话，自动忽略后面的记忆，也不改动原聊天。')}
       ${uncoveredCount > 0 ? field(`未归入阶段总结的 ${uncoveredCount} 条近期摘要（含自定义摘要块）`, select('coUncovered', 'carry', [
         ['carry', '一起原样带入（推荐，秒开）'],
         ['stage', '先归并成阶段总结再继续'],
@@ -3414,6 +3479,16 @@ export function storyApp(ctx) {
         const includeFacts = !!dlg.body.querySelector('[data-field="coFacts"]')?.checked;
         const includeJournal = !!dlg.body.querySelector('[data-field="coJournal"]')?.checked;
         const uncoveredMode = dlg.body.querySelector('[data-field="coUncovered"]')?.value || 'carry';
+        const rawMaxFloor = String(dlg.body.querySelector('[data-field="coMaxFloor"]')?.value ?? '').trim();
+        let maxFloor = null;
+        if (rawMaxFloor !== '') {
+          const parsed = Number(rawMaxFloor);
+          if (!Number.isFinite(parsed) || parsed < 0 || !Number.isInteger(parsed)) {
+            ctx.notify('截止楼层请填写非负整数（留空表示全部）', { error: true });
+            return;
+          }
+          maxFloor = parsed;
+        }
         if (dest === 'capsule') {
           const crossStage = !!dlg.body.querySelector('[data-field="coCrossStage"]')?.checked;
           if (!includeSummaries && !includeFacts && !includeJournal) {
@@ -3423,11 +3498,12 @@ export function storyApp(ctx) {
           const origLabel = btnEl?.textContent || '打包记忆胶囊';
           if (btnEl) {
             btnEl.disabled = true;
-            btnEl.textContent = includeSummaries && uncoveredCount > 0 && uncoveredMode === 'stage' ? '正在归并阶段总结…' : '正在打包胶囊…';
+            btnEl.textContent = maxFloor === null && includeSummaries && uncoveredCount > 0 && uncoveredMode === 'stage' ? '正在归并阶段总结…' : '正在打包胶囊…';
           }
           try {
-            const res = await ctx.api.storyPackCarryOver({ includeSummaries, includeFacts, includeJournal, uncoveredMode, crossStage });
+            const res = await ctx.api.storyPackCarryOver({ includeSummaries, includeFacts, includeJournal, uncoveredMode, crossStage, maxFloor });
             const parts = [];
+            if (maxFloor !== null) parts.push(`截止第 ${maxFloor} 楼`);
             if (res?.stagedBeforeCarry) parts.push(`先归并 ${res.stagedBeforeCarry} 段阶段总结`);
             if (res?.summaryCount) parts.push(`${res.summaryCount} 段总结`);
             if (res?.factCount) parts.push(`${res.factCount} 张事实卡`);
@@ -3449,11 +3525,12 @@ export function storyApp(ctx) {
         const origLabel = btnEl?.textContent || '开启新窗口';
         if (btnEl) {
           btnEl.disabled = true;
-          btnEl.textContent = includeSummaries && uncoveredCount > 0 && uncoveredMode === 'stage' ? '正在归并阶段总结…' : '正在开启新窗口…';
+          btnEl.textContent = maxFloor === null && includeSummaries && uncoveredCount > 0 && uncoveredMode === 'stage' ? '正在归并阶段总结…' : '正在开启新窗口…';
         }
         try {
-          const res = await ctx.api.storyCarryOverNewChat({ includeSummaries, includeFacts, includeJournal, keepRecentMessages, uncoveredMode });
+          const res = await ctx.api.storyCarryOverNewChat({ includeSummaries, includeFacts, includeJournal, keepRecentMessages, uncoveredMode, maxFloor });
           const parts = [];
+          if (maxFloor !== null) parts.push(`截止第 ${maxFloor} 楼`);
           if (res?.stagedBeforeCarry) parts.push(`先归并 ${res.stagedBeforeCarry} 段阶段总结`);
           parts.push(`带入 ${res?.summaryCount || 0} 段总结`);
           parts.push(`${res?.factCount || 0} 张事实卡`);
@@ -3470,8 +3547,15 @@ export function storyApp(ctx) {
 
     const sumToggle = sheet?.body?.querySelector('[data-field="coSummaries"]');
     const uncSelect = sheet?.body?.querySelector('[data-field="coUncovered"]');
+    const maxFloorInput = sheet?.body?.querySelector('[data-field="coMaxFloor"]');
+    const syncUncovered = () => {
+      if (!uncSelect) return;
+      const hasCutoff = String(maxFloorInput?.value ?? '').trim() !== '';
+      uncSelect.disabled = !sumToggle?.checked || hasCutoff;
+    };
     if (sumToggle && uncSelect) {
-      sumToggle.addEventListener('change', () => { uncSelect.disabled = !sumToggle.checked; });
+      sumToggle.addEventListener('change', syncUncovered);
+      maxFloorInput?.addEventListener('input', syncUncovered);
     }
     const primaryBtn = sheet?.body?.querySelector('[data-sheet-act="0"]');
     const secSame = sheet?.body?.querySelector('[data-co-section="same"]');
@@ -3726,12 +3810,18 @@ export function storyApp(ctx) {
     const s = snap || loadSnapshot();
     const missing = Number(s?.overview?.missingFloors || 0);
     const draftsCount = (s?.drafts || []).length;
+    const savedCount = [
+      ...(s?.summaries?.epic || []),
+      ...(s?.summaries?.stage || []),
+      ...(s?.summaries?.story || []),
+    ].filter(r => !r.fromFloor && r.hash).length;
     const choice = await menu(ctx, '总结 · 整理', [
       { key: 'gen-stage', icon: 'layers', label: '生成阶段总结', note: '把散幕摘要整理成章节卷' },
       { key: 'gen-epic', icon: 'book', label: '生成多次 / 再总结', note: '把多卷阶段总结继续向上合并' },
       { key: 'open-backfill', icon: 'wand', label: missing > 0 ? `补写旧聊天（缺 ${missing} 楼）` : '补写旧聊天', note: '批量补齐缺失楼层的摘要' },
       { key: 'open-drafts', icon: 'edit', label: draftsCount > 0 ? `草稿与任务队列（${draftsCount}）` : '草稿与任务队列', note: '查看待审核草稿与后台队列状态' },
       { key: 'import-external', icon: 'import', label: '导入外部记忆', note: '粘贴别处记忆或世界书，0 API 入库' },
+      ...(savedCount > 0 ? [{ key: 'batch-delete', icon: 'trash', label: '批量多选删除', note: '勾选多条已保存摘要，或一键选中某楼之后的全部' }] : []),
       ...(s?.canUndoSummary ? [{ key: 'undo-summary', icon: 'undo', label: '撤回上一次总结保存', note: '恢复到上一次保存前的总结状态' }] : []),
     ]);
     if (!choice) return;
@@ -3740,6 +3830,11 @@ export function storyApp(ctx) {
     else if (choice === 'open-backfill') openBackfillDialog();
     else if (choice === 'open-drafts') openDraftsDialog();
     else if (choice === 'import-external') openImportExternalDialog();
+    else if (choice === 'batch-delete') {
+      summaryBatchMode = true;
+      summarySelected = new Set();
+      render();
+    }
     else if (choice === 'undo-summary') {
       await ctx.api.storyUndoSummary();
       ctx.notify('已撤回上一次总结保存');
@@ -3911,9 +4006,130 @@ export function storyApp(ctx) {
       if (refreshWaiting && !view.disposed && !ctx.doc.activeElement?.matches(searchFields)) render();
     });
   });
+  function collectBranchSelectableHashes(s, targetHash) {
+    if (summaryFilter !== 'all') return [targetHash];
+    const tree = buildSummaryTree(s?.summaries || {}, { order: summaryOrder });
+    const out = [];
+    const collect = node => {
+      if (!node?.row?.fromFloor && node?.row?.hash) out.push(node.row.hash);
+      for (const ch of node?.children || []) collect(ch);
+    };
+    const find = nodes => {
+      for (const n of nodes || []) {
+        if (n.row?.hash === targetHash) { collect(n); return true; }
+        if (find(n.children)) return true;
+      }
+      return false;
+    };
+    find(tree.roots);
+    return out.length ? out : [targetHash];
+  }
+
+  function selectSummariesAfterFloor(s, floorNum) {
+    const picked = new Set(summarySelected);
+    const tree = buildSummaryTree(s?.summaries || {}, { order: summaryOrder });
+    const rowAfter = row => {
+      if (!row || row.fromFloor || !row.hash) return false;
+      const end = Math.max(Number(row.sourceEnd ?? -1), Number(row.sourceStart ?? -1));
+      return Number.isFinite(end) && end > floorNum;
+    };
+    const walk = node => {
+      const children = node.children || [];
+      let allKidsAfter = true;
+      for (const ch of children) {
+        if (!walk(ch)) allKidsAfter = false;
+      }
+      const selfAfter = rowAfter(node.row) && (children.length === 0 || allKidsAfter);
+      if (selfAfter && !node.row.fromFloor && node.row.hash) picked.add(node.row.hash);
+      return children.length > 0 ? (allKidsAfter && rowAfter(node.row)) : rowAfter(node.row);
+    };
+    for (const root of tree.roots || []) walk(root);
+    return picked;
+  }
+
   view.on('click', '[data-action="open-summary"]', (el, e) => {
     if (el.closest('summary')) { e?.preventDefault?.(); e?.stopPropagation?.(); }
+    if (summaryBatchMode) {
+      if (el.dataset.selectable !== '1') {
+        ctx.notify('正文内嵌标签摘要不能在此删除，请回原楼层清理');
+        return;
+      }
+      const hash = el.dataset.hash;
+      const s = loadSnapshot();
+      const groupHashes = collectBranchSelectableHashes(s, hash);
+      const shouldAdd = !summarySelected.has(hash);
+      for (const h of groupHashes) {
+        if (shouldAdd) summarySelected.add(h);
+        else summarySelected.delete(h);
+      }
+      render();
+      return;
+    }
     openSummaryDetail(el.dataset.hash);
+  });
+  view.on('click', '[data-action="summary-batch-all"]', () => {
+    const s = loadSnapshot();
+    const { sorted } = summaryRows(s);
+    for (const r of sorted) if (!r.fromFloor && r.hash) summarySelected.add(r.hash);
+    render();
+  });
+  view.on('click', '[data-action="summary-batch-invert"]', () => {
+    const s = loadSnapshot();
+    const { sorted } = summaryRows(s);
+    for (const r of sorted) {
+      if (r.fromFloor || !r.hash) continue;
+      if (summarySelected.has(r.hash)) summarySelected.delete(r.hash);
+      else summarySelected.add(r.hash);
+    }
+    render();
+  });
+  view.on('click', '[data-action="summary-batch-after"]', () => {
+    const s = loadSnapshot();
+    const total = Number(s?.overview?.totalFloors || 0);
+    openSheet('选中某楼之后的摘要', `<div class="story-sheet-stack">
+      <p class="hint">输入楼层号 N，自动勾选结束楼层大于 N 的已保存摘要（父级总结只有在整个子树都在 N 楼之后时才会被勾选）。</p>
+      ${field('保留到第几楼（不含该楼之后）', input('batchAfterFloor', '', 'number', `min="0" max="${Math.max(0, total)}" step="1" placeholder="例如：340"`))}
+    </div>`, [
+      { label: '勾选', style: 'primary', onClick: dlg => {
+        const raw = String(dlg.body.querySelector('[data-field="batchAfterFloor"]')?.value ?? '').trim();
+        const n = Number(raw);
+        if (raw === '' || !Number.isFinite(n) || n < 0 || !Number.isInteger(n)) {
+          ctx.notify('请填写有效的非负整数楼层号', { error: true });
+          return;
+        }
+        const before = summarySelected.size;
+        summarySelected = selectSummariesAfterFloor(loadSnapshot(), n);
+        dlg.close();
+        render();
+        ctx.notify(`已选中 ${summarySelected.size} 条（新增 ${Math.max(0, summarySelected.size - before)} 条）`);
+      } },
+      { label: '取消', style: 'secondary', onClick: dlg => dlg.close() },
+    ]);
+  });
+  view.on('click', '[data-action="summary-batch-done"]', () => {
+    summaryBatchMode = false;
+    summarySelected = new Set();
+    render();
+  });
+  view.on('click', '[data-action="summary-batch-delete"]', async el => {
+    const hashes = [...summarySelected];
+    if (!hashes.length) return;
+    if (!await ctx.confirm(`删除选中的 ${hashes.length} 条已保存摘要？`, '删除后会更新摘要树和注入内容（不会删除聊天正文），删除后也可通过「撤回上一次总结保存」或提示撤回。', { over: true })) return;
+    await view.busy(el, async () => {
+      const res = await ctx.api.storyDeleteSummary({ hashes });
+      const br = res?.batchResult || {};
+      const deletedCount = Number(br.deleted ?? hashes.length);
+      const skippedCount = Array.isArray(br.skippedDependents) ? br.skippedDependents.length : 0;
+      if (skippedCount > 0) {
+        summarySelected = new Set(br.skippedDependents.map(x => x.hash));
+        ctx.notify(`已删除 ${deletedCount} 条摘要；${skippedCount} 条仍被未选中的上层总结引用，已保留勾选`);
+      } else {
+        summaryBatchMode = false;
+        summarySelected = new Set();
+        ctx.notify(`已批量删除 ${deletedCount} 条摘要`);
+      }
+      refresh();
+    });
   });
   view.on('click', '[data-action="undo-summary"]', async el => {
     await view.busy(el, async () => {
@@ -4098,17 +4314,49 @@ export function storyApp(ctx) {
       openFactPreview(target, { backStack: [savedState] });
     }
   });
-  const syncInlineEditDirty = (inputEl, actsSelector) => {
-    const acts = view.root.querySelector(actsSelector);
-    if (!acts || !inputEl) return false;
-    const dirty = String(inputEl.value ?? '').trim() !== String(inputEl.dataset.origVal ?? '').trim();
-    acts.hidden = !dirty;
-    return dirty;
+  const getInlineEditInfo = mode => {
+    const inputEl = view.root.querySelector(`[data-${mode}-edit-input]`);
+    const lockBtn = view.root.querySelector(`[data-${mode}-lock-toggle]`);
+    const acts = view.root.querySelector(`[data-${mode}-edit-acts]`);
+    const textChanged = Boolean(inputEl) && String(inputEl.value ?? '').trim() !== String(inputEl.dataset.origVal ?? '').trim();
+    const origLocked = lockBtn ? lockBtn.dataset.origLocked === '1' : false;
+    const curLocked = lockBtn ? lockBtn.dataset.locked === '1' : false;
+    const lockChanged = Boolean(lockBtn) && curLocked !== origLocked;
+    return {
+      inputEl,
+      lockBtn,
+      acts,
+      textChanged,
+      lockChanged,
+      origLocked,
+      curLocked,
+      dirty: textChanged || lockChanged,
+    };
+  };
+  const syncInlineEditDirty = mode => {
+    const info = getInlineEditInfo(mode);
+    if (info.acts) info.acts.hidden = !info.dirty;
+    return info.dirty;
+  };
+  const toggleInlineLockBtn = (el, mode) => {
+    const nextLocked = el.dataset.locked !== '1';
+    el.dataset.locked = nextLocked ? '1' : '0';
+    el.setAttribute('aria-pressed', nextLocked ? 'true' : 'false');
+    el.classList.toggle('is-locked', nextLocked);
+    el.title = nextLocked ? '已锁定，AI 整理不会覆盖（点击解锁）' : '未锁定，AI 可继续更新（点击锁定）';
+    el.setAttribute('aria-label', nextLocked ? '已锁定，点击解锁' : '未锁定，点击锁定');
+    el.innerHTML = icon(nextLocked ? 'lock' : 'unlock');
+    syncInlineEditDirty(mode);
+  };
+  const inlineSaveToast = (fieldKey, { textChanged, lockChanged, actualLocked }) => {
+    if (textChanged && lockChanged) return actualLocked ? `已保存并锁定「${fieldKey}」` : `已保存并解锁「${fieldKey}」`;
+    if (textChanged) return `已保存「${fieldKey}」`;
+    if (lockChanged) return actualLocked ? `已锁定「${fieldKey}」` : `已解锁「${fieldKey}」`;
+    return `「${fieldKey}」未改动`;
   };
   const closeInlineEditIfClean = () => {
     if (personArchive?.editingField) {
-      const inputEl = view.root.querySelector('[data-v3-edit-input]');
-      if (!inputEl || String(inputEl.value ?? '').trim() === String(inputEl.dataset.origVal ?? '').trim()) {
+      if (!getInlineEditInfo('v3').dirty) {
         personArchive.editingField = null;
         personArchivePendingRestore = { scrollTop: view.root.scrollTop };
         render();
@@ -4116,8 +4364,7 @@ export function storyApp(ctx) {
       }
     }
     if (entityArchive?.editingField) {
-      const inputEl = view.root.querySelector('[data-ent-edit-input]');
-      if (!inputEl || String(inputEl.value ?? '').trim() === String(inputEl.dataset.origVal ?? '').trim()) {
+      if (!getInlineEditInfo('ent').dirty) {
         entityArchive.editingField = null;
         entityArchivePendingRestore = { scrollTop: view.root.scrollTop };
         render();
@@ -4143,15 +4390,23 @@ export function storyApp(ctx) {
       el.click();
     }
   });
-  view.on('input', '[data-v3-edit-input]', el => {
-    syncInlineEditDirty(el, '[data-v3-edit-acts]');
+  view.on('input', '[data-v3-edit-input]', () => {
+    syncInlineEditDirty('v3');
   });
-  view.on('focusout', '[data-v3-edit-input]', el => {
-    if (String(el.value ?? '').trim() !== String(el.dataset.origVal ?? '').trim()) return;
+  view.on('mousedown', '[data-v3-lock-toggle]', (el, e) => {
+    e?.preventDefault?.();
+  });
+  view.on('click', '[data-v3-lock-toggle]', (el, e) => {
+    e?.stopPropagation?.();
+    if (!personArchive) return;
+    toggleInlineLockBtn(el, 'v3');
+  });
+  view.on('focusout', '[data-v3-edit-input],[data-v3-lock-toggle]', () => {
+    if (getInlineEditInfo('v3').dirty) return;
     ctx.win.setTimeout(() => {
       if (!personArchive?.editingField) return;
-      const box = view.root.querySelector('[data-inline-edit-box]');
-      if (box && box.contains(ctx.doc.activeElement)) return;
+      const scope = view.root.querySelector('[data-inline-edit-scope]');
+      if (scope && scope.contains(ctx.doc.activeElement)) return;
       closeInlineEditIfClean();
     }, 0);
   });
@@ -4165,7 +4420,7 @@ export function storyApp(ctx) {
     };
     render();
   });
-  view.on('keydown', '[data-v3-edit-input]', (el, e) => {
+  view.on('keydown', '[data-v3-edit-input],[data-v3-lock-toggle]', (el, e) => {
     if (e.key === 'Escape' && personArchive?.editingField) {
       e.preventDefault();
       e.stopPropagation();
@@ -4183,11 +4438,10 @@ export function storyApp(ctx) {
     const fieldKey = el.dataset.v3EditSave;
     const card = (snap?.facts?.cards || []).find(c => c.id === personArchive.cardId);
     if (!card || !fieldKey) return;
-    const inputEl = view.root.querySelector('[data-v3-edit-input]');
-    const nextVal = String(inputEl?.value ?? '');
-    const prevVal = String(card.fields?.[fieldKey] || '');
+    const info = getInlineEditInfo('v3');
+    const nextVal = String(info.inputEl?.value ?? '');
     const curScroll = view.root.scrollTop;
-    if (nextVal.trim() === prevVal.trim()) {
+    if (!info.dirty) {
       personArchive.editingField = null;
       ctx.notify(`「${fieldKey}」未改动`);
       personArchivePendingRestore = {
@@ -4199,14 +4453,17 @@ export function storyApp(ctx) {
     }
     el.disabled = true;
     try {
-      // Single-field patch: NEVER locks untouched fields!
+      const actualLocked = Boolean(nextVal.trim()) && info.curLocked;
+      // Single-field patch: NEVER auto-locks edited text unless the lock toggle is on.
       await ctx.api.storySaveFactCard({
         id: card.id,
-        fields: { [fieldKey]: nextVal },
+        ...(info.textChanged ? { fields: { [fieldKey]: nextVal } } : {}),
+        fieldLocks: { [fieldKey]: info.curLocked },
+        lockChangedFields: false,
       });
       loadSnapshot();
       personArchive.editingField = null;
-      ctx.notify(`已保存「${fieldKey}」并锁定`);
+      ctx.notify(inlineSaveToast(fieldKey, { textChanged: info.textChanged, lockChanged: info.lockChanged, actualLocked }));
       personArchivePendingRestore = {
         scrollTop: curScroll,
         focusSelector: `[data-v3-quick-edit="${fieldKey}"]`,
@@ -4315,21 +4572,29 @@ export function storyApp(ctx) {
       el.click();
     }
   });
-  view.on('input', '[data-ent-edit-input]', el => {
-    syncInlineEditDirty(el, '[data-ent-edit-acts]');
+  view.on('input', '[data-ent-edit-input]', () => {
+    syncInlineEditDirty('ent');
   });
-  view.on('focusout', '[data-ent-edit-input]', el => {
-    if (String(el.value ?? '').trim() !== String(el.dataset.origVal ?? '').trim()) return;
+  view.on('mousedown', '[data-ent-lock-toggle]', (el, e) => {
+    e?.preventDefault?.();
+  });
+  view.on('click', '[data-ent-lock-toggle]', (el, e) => {
+    e?.stopPropagation?.();
+    if (!entityArchive) return;
+    toggleInlineLockBtn(el, 'ent');
+  });
+  view.on('focusout', '[data-ent-edit-input],[data-ent-lock-toggle]', () => {
+    if (getInlineEditInfo('ent').dirty) return;
     ctx.win.setTimeout(() => {
       if (!entityArchive?.editingField) return;
-      const box = view.root.querySelector('[data-inline-edit-box]');
-      if (box && box.contains(ctx.doc.activeElement)) return;
+      const scope = view.root.querySelector('[data-inline-edit-scope]');
+      if (scope && scope.contains(ctx.doc.activeElement)) return;
       closeInlineEditIfClean();
     }, 0);
   });
   view.root.addEventListener('click', e => {
     if (!personArchive?.editingField && !entityArchive?.editingField) return;
-    if (e.target.closest?.('[data-inline-edit-box],[data-v3-quick-edit],[data-ent-quick-edit]')) return;
+    if (e.target.closest?.('[data-inline-edit-scope],[data-inline-edit-box],[data-v3-quick-edit],[data-ent-quick-edit]')) return;
     closeInlineEditIfClean();
   });
   view.on('click', '[data-ent-edit-cancel]', el => {
@@ -4342,7 +4607,7 @@ export function storyApp(ctx) {
     };
     render();
   });
-  view.on('keydown', '[data-ent-edit-input]', (el, e) => {
+  view.on('keydown', '[data-ent-edit-input],[data-ent-lock-toggle]', (el, e) => {
     if (e.key === 'Escape' && entityArchive?.editingField) {
       e.preventDefault();
       e.stopPropagation();
@@ -4360,11 +4625,10 @@ export function storyApp(ctx) {
     const fieldKey = el.dataset.entEditSave;
     const card = (snap?.facts?.cards || []).find(c => c.id === entityArchive.cardId);
     if (!card || !fieldKey) return;
-    const inputEl = view.root.querySelector('[data-ent-edit-input]');
-    const nextVal = String(inputEl?.value ?? '');
-    const prevVal = String(card.fields?.[fieldKey] || '');
+    const info = getInlineEditInfo('ent');
+    const nextVal = String(info.inputEl?.value ?? '');
     const curScroll = view.root.scrollTop;
-    if (nextVal.trim() === prevVal.trim()) {
+    if (!info.dirty) {
       entityArchive.editingField = null;
       ctx.notify(`「${fieldKey}」未改动`);
       entityArchivePendingRestore = {
@@ -4376,13 +4640,16 @@ export function storyApp(ctx) {
     }
     el.disabled = true;
     try {
+      const actualLocked = Boolean(nextVal.trim()) && info.curLocked;
       await ctx.api.storySaveFactCard({
         id: card.id,
-        fields: { [fieldKey]: nextVal },
+        ...(info.textChanged ? { fields: { [fieldKey]: nextVal } } : {}),
+        fieldLocks: { [fieldKey]: info.curLocked },
+        lockChangedFields: false,
       });
       loadSnapshot();
       entityArchive.editingField = null;
-      ctx.notify(`已保存「${fieldKey}」并锁定`);
+      ctx.notify(inlineSaveToast(fieldKey, { textChanged: info.textChanged, lockChanged: info.lockChanged, actualLocked }));
       entityArchivePendingRestore = {
         scrollTop: curScroll,
         focusSelector: `[data-ent-quick-edit="${fieldKey}"]`,

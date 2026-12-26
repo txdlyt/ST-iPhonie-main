@@ -71,7 +71,7 @@ import { DialoguePlayer } from './player.js';
 import { LocalLibrary, PHONE_APPS, PHONE_WALLPAPERS, PHONE_GLYPHS, PHONE_SKINS } from './library.js';
 import { makeThumb, makePreview, packPicture } from './thumbnail.js';
 import { PixaiClient, pixaiRequest, normalizeBatch, exactSize, orientedSize } from './pixai.js';
-import { NovelAIClient, normalizeDrawParams, relayUrl, FISH_PATHS, NAI_MODELS, NAI_MODEL_NAMES, NAI_SAMPLERS, NAI_SCHEDULES, buildImageRequest, ucPresets, qualityPresets, upscaleBody, isV5, referenceTitle, activeReferences, augmentBody, upscaleBy, UPSCALE_MAX, DIRECTOR_TOOLS } from './novelai.js';
+import { NovelAIClient, normalizeDrawParams, relayUrl, FISH_PATHS, NAI_MODELS, NAI_MODEL_NAMES, NAI_SAMPLERS, NAI_SCHEDULES, buildImageRequest, naiFeatures, ucPresets, qualityPresets, upscaleBody, isV5, referenceTitle, activeReferences, augmentBody, upscaleBy, UPSCALE_MAX, DIRECTOR_TOOLS } from './novelai.js';
 import { activeStyle, PIC_TAG_FORMAT, DEFAULT_DRAW_RULE, DRAW_COUNT_MAX, drawCast, defaultDraw, baibaiDrawPreset, normalizeVibeSettings, applyImageConnection, tavernPicture } from './draw.js';
 import { normalizeBubbleSet, normalizeBubbleSets, normalizeBubbleOf, BUBBLE_LIMITS } from './bubble-css.js';
 import { setChatMoments } from './chat.js';
@@ -2160,9 +2160,11 @@ export class TTSBackend {
         const preset = normalizeText(this.settings.text).presets.find(p => p.id === id);
         return preset ? { source: 'custom', ...preset } : base;
     }
-    async generateText(context, { use = 'other', signal, storyTrace, connection = '', ...request }) {
+    async generateText(context, { use = 'other', signal, storyTrace, connection = '', textPresetId = '', ...request }) {
         // 各功能可以单独指定接口（引擎 → 文字模型 → 各功能用哪个模型）：每个接口各用各的密钥和请求，不再全挤在一个接口上。调用时写明 connection 的优先。
         const picked = normalizeText(this.settings.text);
+        // textPresetId: 上游调用方用来指定接口的写法，和 connection 同义。
+        connection = connection || textPresetId;
         let current = this.textFor(connection || picked.byUse?.[use] || '');
         // 同一个接口里，这个功能指定了另一个模型：只换模型名（酒馆主模型、酒馆连接配置的模型由酒馆决定，不改）。调用里写明 connection 的不受影响。
         const model = !connection && picked.modelByUse?.[use];
@@ -2190,7 +2192,7 @@ export class TTSBackend {
         log.annotate(trace.id, {error:error.message}, true);
         throw error;
       }
-    } else result = await this.requestLog.run('文字模型', {source: current.source, model: current.model, ...(current.proxy ? {proxy: true} : {}), ...(current.profile ? {profile: current.profile} : {}), ...request}, () => this.generateTextRaw(context, {...request, background: ['moments','forum'].includes(use)}, signal, use === 'chat', current));
+    } else result = await this.requestLog.run('文字模型', {source: current.source, model: current.model, ...(current.proxy ? {proxy: true} : {}), ...(current.profile ? {profile: current.profile} : {}), ...(connection && current.name ? {preset: current.name} : {}), ...request}, () => this.generateTextRaw(context, {...request, background: ['moments','forum'].includes(use)}, signal, use === 'chat', current));
     return result;
         };
         const job = run();
@@ -3293,8 +3295,8 @@ export class TTSBackend {
         let request;
         try { request = buildImageRequest({ prompt, negative, characters, params: quote.params, base: extra.base ? clone(base) : null, refs: extra.refs ? clone(refs) : [], chunks: this.settings.draw.chunks || [] }); }
         catch (error) { return Promise.reject(error); }
-        // 边画边看: the drawing app asks for it, when it is switched on; a picture from the story just comes when it is done.
-        const stream = preview && this.settings.draw.stream;
+        // 边画边看: the drawing app asks for it, when it is switched on and supported by the model; V3 / Furry V3 reject the stream endpoint.
+        const stream = preview && this.settings.draw.stream && naiFeatures(request.params.model).stream;
         const job = this.drawQueue.add({ key, label: label || String(prompt).slice(0, 40), task: async signal => {
             this.assertOpen();
             if (valid && !valid()) throw Object.assign(Error('正文配图已取消'), {cancelled:true});
