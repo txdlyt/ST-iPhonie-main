@@ -55,7 +55,12 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
   const requireChat = valid => { if (!valid()) throw stopped(); };
   const peekTimers = new Map();
   const clearPeekTimers = () => { for (const timer of peekTimers.values()) clearTimeout(timer); peekTimers.clear(); };
-  backend.subscribe?.(event => {
+  const unsubs = [];
+  const watchBackend = fn => {
+    const off = backend.subscribe?.(fn);
+    if (typeof off === 'function') unsubs.push(off);
+  };
+  watchBackend(event => {
     if (event?.type === 'partition' || (event?.type === 'space' && ['card', 'chat'].includes(settings().chat?.partition))) {
       for (const stop of stops.values()) stop.abort();
       clearPeekTimers();
@@ -462,7 +467,8 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
         if (wsEligible && wsCfg.judgeMode === 'preset') {
           searchOutcome = await runPresetWebSearchJudge(ctx, thread, people, user, signal);
         }
-        const request = pics => buildChatRequest({exact: scopedExactMessages, exactActive, prompts: settings().promptRules, preset, thread, members: people, story: exactActive ? [] : scopedRecent, recentAfterChat: scopedRecentAfterChat, user, userPersona: userPersona(), voiceFormat, lore, forum, privateChats, groups: shared, memory: combinedMemory, earlier: exactActive ? '' : (memory?.storyMemory(chatAudience) || ''), images: !!backend.drawReady?.(), stickers: stickersFor(people.map(p => p.name)), nudge, cue, time: time || Date.now(), timeMode: timeSyncMode(settings()), storyTime: currentStoryTime(), statuses: statusesOf(people), peeked: peekedNow ? peekedNow.what || true : '', posts, outfit, pats: Object.fromEntries(people.map(p => [p.name, suffixOf(p.name)]).filter(([, s]) => s)), music: {share: s.music?.share !== false, listening: s.music?.share !== false ? backend.listening : null}, pictures: pics});
+        const earlierStory = exactActive ? '' : (memory?.storyMemory(chatAudience) || '');
+        const request = pics => buildChatRequest({exact: scopedExactMessages, exactActive, prompts: settings().promptRules, preset, thread, members: people, story: exactActive ? [] : scopedRecent, recentAfterChat: scopedRecentAfterChat, user, userPersona: userPersona(), voiceFormat, lore, forum, privateChats, groups: shared, memory: combinedMemory, earlier: earlierStory, images: !!backend.drawReady?.(), stickers: stickersFor(people.map(p => p.name)), nudge, cue, time: time || Date.now(), timeMode: timeSyncMode(settings()), storyTime: currentStoryTime(), statuses: statusesOf(people), peeked: peekedNow ? peekedNow.what || true : '', posts, outfit, pats: Object.fromEntries(people.map(p => [p.name, suffixOf(p.name)]).filter(([, s]) => s)), music: {share: s.music?.share !== false, listening: s.music?.share !== false ? backend.listening : null}, pictures: pics});
         let sharedReading = '';
         if (settings().chat.withCoReading === true && thread.type === 'dm' && !nudge && !reading && preset.history > 0) {
           const contact = backend.contacts().find(c => c.name === thread.members[0]);
@@ -906,7 +912,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     pending = null; keepBring();
     backend.emit('chat', {threadId: p.threadId, bring: false});
   }
-  backend.subscribe?.(event => { if (event?.type === 'chat' && !event.typing && event.bring === undefined && pending && event.threadId === pending.threadId) checkPending().catch(() => {}); });
+  watchBackend(event => { if (event?.type === 'chat' && !event.typing && event.bring === undefined && pending && event.threadId === pending.threadId) checkPending().catch(() => {}); });
 
   const pendingInSpace = () => {
     if (!pending) return false;
@@ -1049,7 +1055,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     return job;
   }
   refreshCuts();
-  backend.subscribe?.(event => {
+  watchBackend(event => {
     if (event?.type === 'space' || event?.type === 'partition' || (event?.type === 'chat' && (event.friend || !Object.hasOwn(event, 'typing')))) {
       refreshCuts();
     }
@@ -1815,7 +1821,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     peekTimers.set(timerKey, timer);
     return true;
   }
-  backend.subscribe?.(event => { if (event?.type === 'peeked' && event.name) peekLater(event.name); });
+  watchBackend(event => { if (event?.type === 'peeked' && event.name) peekLater(event.name); });
   const OUTFIT_KEY = 'sttts.outfitAsked';
   /** changes: [{name, text}] — whose clothes the story changed. One of them a day each, after what the story itself sent. */
   async function outfitChanged(changes, {wait = 4000} = {}) {
@@ -1941,6 +1947,15 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
       texts: [forum, ...scopedStory.map(r => `${r.name}: ${r.text}`), ...scanTurns(lines)], always: [people.map(p => p.name).join('、')]});
   }
 
+  function dispose() {
+    for (const stop of stops.values()) stop.abort();
+    stops.clear();
+    clearPeekTimers();
+    for (const off of unsubs.splice(0)) {
+      try { off(); } catch {}
+    }
+  }
+
   return {
     bubbleRewrite, drawRoleSticker, clockTick, startClock, remindTick, groupTalk, outfitChanged, peekLater, makeGroup, letterTick, loreTest,
     readingReply, readingNote, reply, bring, bringPlan, tidyNotes, drawPhoto, storyPlan, storyReplied, deliver, phoneTextTarget, restoreLatestPhoneText, resolveContactName, phoneAfter, phoneAfterPlan, askFriend,
@@ -1949,6 +1964,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     reroll: threadId => reply(threadId, {reroll: true}),
     /** 停止回复: the reply being written for this chat is let go. */
     cancel: threadId => { stops.get(threadId)?.abort(); },
+    dispose,
     seesPictures: () => sees(),
     typing: threadId => busy.has(threadId),
     pendingBring: () => pendingInSpace() ? {threadId: pending.threadId, name: pending.name, count: pending.count} : null,

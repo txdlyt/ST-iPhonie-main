@@ -13,9 +13,8 @@ import { currentModel } from './model-files.js';
 import { MomentStore } from './moments-store.js';
 import { isGoMusic, GO_MUSIC, goUrl, goData, goErrorDetail, goItem, goSearchList, goSongs, goGroups, goCategories, goQrSession, goQrState, goLogins, goSongParams, readGoId, GO_PLATFORMS, GO_LOGINS, GO_LIMITS } from './go-music.js';
 import { normalizeCompanion, companionBase, companionEndpoint, companionMusicBase, isSameOriginCompanion, COMPANION_MUSIC_SOURCE_ID, COMPANION_MUSIC_PLATFORMS } from './companion.js';
-import { MUSIC_LIMITS, normalizeMusic, normalizeSource, validateSource, readSearch, readGroups, paged, PAGE_WAYS, withPages, songKey, readLink, missingLink, trialOnly, asChina, playable, onTavern, isAudio, fill as fillSource, songRow, sameFile, lyricOwner, bestMatch, matchScore, pick as pickPath, GROUP_KINDS } from './music.js';
+import { MUSIC_LIMITS, normalizeMusic, normalizeSource, validateSource, readSearch, readGroups, paged, PAGE_WAYS, withPages, readLink, missingLink, trialOnly, asChina, playable, onTavern, isAudio, fill as fillSource, pick as pickPath, GROUP_KINDS } from './music.js';
 import { AppStore } from './app-store.js';
-import { ASSISTANT_LIMITS, ASSISTANT_IMAGE_SLOT, normalizeAssistant, validateAssistantPatch, assistantId, assistantMessage, assistantMeta, assistantThoughts, assistantClip, assistantFirstTitle, assertAssistantThread, assistantSummary } from './assistant.js';
 import { FORUM_LIMITS, normalizeForum, buildForumRequest, cleanPost as cleanForumPost, cleanReply as cleanForumReply, startingHeat } from './forum.js';
 import { buildPeekRequest, cleanPeek, peekId } from './peek.js';
 import { languageCode } from './languages.js';
@@ -30,7 +29,6 @@ import { normalizeSync, syncedParts, runSync, removeSync, joinGone, SYNC_PARTS, 
 import { KEY_VAULT_FILE, deriveVaultMaterial, sealKeyVault, parseKeyVault, openKeyVault, inspectKeyVaultDoc, materialMatchesDoc, cleanVaultKeys, vaultCryptoAvailable, VAULT_ENGINES } from './key-vault.js';
 import { normalizePool } from './auto-voice.js';
 import { normalizePronunciation, arrangePronunciation as reorderPronunciation } from './pronunciation.js';
-import { normalizeSounds, soundRow, readPack, missingKey, soundName, packRows, parseLinkLines, PACK_FORMAT, SOUND_LIMITS, SOUND_KINDS, normalizeSfx, SFX_MODELS, SFX_FORMATS, SFX_LIMITS } from './sounds.js';
 import { normalizeHost, uploadImage, testHost, hostReady, hostLinks } from './image-host.js';
 import { normalizeTagger, reachableFromHttps } from './tagger.js';
 import { normalizeComic } from './comic-settings.js';
@@ -47,7 +45,7 @@ import { cleanTheater, GENERATOR_LIMITS } from './generator.js';
 import { WALLET_LIMITS, PREMIUM, DECOR_KINDS, LEDGER_KINDS, premiumOf, decorKey, cents, yuan, shopGifts, normalizeGift, validateGift } from './wallet.js';
 import { gptModels, gptNeedsKey, DRAW_ENGINES, DRAW_ENGINE_NAMES, GPT_IMAGE_MODELS, GPT_PROTOCOLS, GPT_PROTOCOL_NAMES, GPT_TEMPLATES, GPT_QUALITIES, GPT_MAX_REFS, resolveGptProtocol, gptBase, gptSize, gptPrompt, gptGenerate, comfyUrl, comfySize, comfyPrompt, comfyValues, fillWorkflow, comfyGenerate, comfyCatalog, comfyLoras, comfyClips, comfyProgress, defaultWorkflow, tavernWorkflows, tavernWorkflow, orientationOf, DEFAULT_COMFY_WORKFLOW, COMFY_PARAM_KEYS } from './image-engines.js';
 import {activeLoraWorkflow} from './comfy-loras.js';
-import {keepOneOutput, switchNodesOff} from './comfy-graph.js';
+import {keepOneOutput, switchNodesOff, randomizeWorkflowSeeds} from './comfy-graph.js';
 import { normalizeSettings, validateSettings, modelRules, freshState } from './state.js';
 import { normalizeRoute, assertRoutePrompts, switchRouteEngine, removeRoute, withRoles, findRoute, cleanAliases, rolesSeen, ownKeyFor, roleStore, storeName, isNonStoryRole } from './routes.js';
 import { cleanAddress, reachService, explainReach, detectService, scanTargets, findVoiceList, voiceIsName, API_PROBES } from './custom-detect.js';
@@ -64,6 +62,9 @@ import { AudioCache } from './cache.js';
 import { installDrawSettings, sweepRoleRefs } from './backend-draw.js';
 import { installSongs, songFacade } from './backend-song.js';
 import { installWardrobe } from './backend-wardrobe.js';
+import { installSounds } from './backend-sounds.js';
+import { installMusicLibrary } from './backend-music-library.js';
+import { installAssistant } from './backend-assistant.js';
 import {BookshelfStore} from './bookshelf.js';
 import { SONG_KEYS } from './song-engines.js';
 import { createStorageBudget } from './storage-budget.js';
@@ -145,7 +146,6 @@ const GAME_SAVES = Object.freeze(['antarctic']);
 // The tavern takes 500 MB a request, and a file goes as base64.
 const tooBigToSync = work => (work?.bytes || 0) > 300 * 1024 * 1024;
 const BOOKSHELF_SYNC_FILE_MAX = 50 * 1024 * 1024;
-const listGone = error => { throw error?.code === 'MISSING' ? Error('这个歌单已经删掉了') : error; };
 const assistantTransferRows = docs => normalizeAssistantThreads(docs.filter(row => row.kind === 'assistant').map(thread => ({...thread,
     memory: docs.find(row => row.id === bookId(thread.id) && row.memoryRevision === (thread.memoryRevision || 0)) || null,
 })));
@@ -153,7 +153,7 @@ const engineCheck = engine => { if (!ENGINES.includes(engine)) throw Error('引�
 // Keys cover the voice engines, NovelAI for drawing, and llm (the phone's own text model).
 /** What the PixAI relay said went wrong (its message), so "check the log" has a lead. */
 const pixaiWhy = error => { try { const m = JSON.parse(error?.detail || '{}').message; return m ? '：' + String(m).slice(0, 240) : ''; } catch { return ''; } };
-const keyCheck = engine => { if (engine !== 'nai' && engine !== 'llm' && engine !== 'gpt' && engine !== 'embed' && engine !== 'pixai' && engine !== 'github' && engine !== 'brave' && !SONG_KEYS.includes(engine)) engineCheck(engine); };
+const keyCheck = engine => { if (engine !== 'nai' && engine !== 'llm' && engine !== 'gpt' && engine !== 'embed' && engine !== 'pixai' && engine !== 'github' && engine !== 'brave' && engine !== 'companion' && !SONG_KEYS.includes(engine)) engineCheck(engine); };
 // 自己的接口: a role's model names one of its sets; one that is gone (deleted on another device) is not refused,
 // its lines go to the set in use.
 const modelCheck = (engine, model) => { engineCheck(engine); if (engine === 'custom' ? model && !/^[\w-]{1,64}$/.test(model) : model && !voiceModelId(engine, model)) throw Error('请选择列表中的模型'); };
@@ -203,6 +203,7 @@ export class TTSBackend {
                 const cfg = this.settings.companion;
                 const res = await this.webFetch(companionEndpoint(cfg, `/storage/voice/${encodeURIComponent(safe)}`), {
                     credentials: isSameOriginCompanion(cfg) ? 'same-origin' : 'omit',
+                    headers: this.companionHeaders(cfg),
                 }).catch(() => null);
                 if (!res || !res.ok) return null;
                 const blob = await res.blob().catch(() => null);
@@ -217,7 +218,7 @@ export class TTSBackend {
                 await this.webFetch(companionEndpoint(cfg, `/storage/voice/${encodeURIComponent(safe)}`), {
                     method: 'PUT',
                     credentials: same ? 'same-origin' : 'omit',
-                    headers: { ...(same ? this.tavernHeaders() : {}), 'Content-Type': blob.type || 'audio/mpeg' },
+                    headers: { ...this.companionHeaders(cfg), 'Content-Type': blob.type || 'audio/mpeg' },
                     body: blob,
                 }).catch(() => {});
             },
@@ -238,7 +239,7 @@ export class TTSBackend {
         this.pixaiWeb = null;
         this.lifeMemory = createLifeMemoryStore({ storage: (() => { try { return typeof syncStorage === 'function' ? syncStorage() : null; } catch { return null; } })() });
         this.requestLog = new RequestLog({traffic, change: () => this.emit('logs', {}), secrets: () => [
-            ...this.keyStore.load().values(), ...(this.textKeys?.values() || []), ...(this.embedKeys?.values() || []), this.gptKey, this.pixaiKey, this.githubKey, this.braveKey, this.novelai.key,
+            ...this.keyStore.load().values(), ...(this.textKeys?.values() || []), ...(this.embedKeys?.values() || []), this.gptKey, this.pixaiKey, this.githubKey, this.braveKey, this.companionToken, this.novelai.key,
             ...(this.imageKeys?.nai?.values() || []), ...(this.imageKeys?.gpt?.values() || []),
             ...(this.providers.keys?.values() || []), ...(this.providers.customKeys?.values() || []),
             this.providers.fishMcp?.credentials()?.access_token, this.providers.fishMcp?.credentials()?.refresh_token].flatMap(x => typeof x === 'string' ? x.split('\n').filter(Boolean) : [])});
@@ -265,9 +266,10 @@ export class TTSBackend {
         // 自带音效包: the folder of the plugin's sounds (sounds/pack.json lists them); '' when there is none (tests).
         this.soundPack = soundPack;
         this.packLoad = null;
-        // 向量模型's keys (one per preset, core/embed.js), and optional Brave Search key (core/web-client.js).
+        // 向量模型's keys (one per preset, core/embed.js), optional Brave Search key, and standalone Companion token.
         this.embedKeys = new Map();
         this.braveKey = '';
+        this.companionToken = '';
         // 分区: the tavern's open character card (or group), told by the tavern page (index.js).
         this.space = { key: '', name: '', members: [] };
         this.subscription = null;
@@ -321,6 +323,7 @@ export class TTSBackend {
             else if (engine === 'brave') this.braveKey = String(key).trim();
             else if (engine === 'pixai') this.pixaiKey = String(key).trim();
             else if (engine === 'github') this.githubKey = String(key).trim();
+            else if (engine === 'companion') this.companionToken = String(key).trim();
             else if (SONG_KEYS.includes(engine)) this.songKeys[engine] = key;
             else if (engine === 'custom') this.providers.customKeys = parseTextKeys(key);
             else this.providers.setKey(engine, key);
@@ -1252,6 +1255,7 @@ export class TTSBackend {
         if (engine === 'github') { const value = validateKey('github', key); this.keyStore.save('github', value); this.githubKey = value; this.emit('keys', { engine, configured: true }); return; }
         if (engine === 'pixai') { const value = validateKey('pixai', key); this.keyStore.save('pixai', value); this.pixaiKey = value; this.emit('keys', { engine, configured: true }); return; }
         if (engine === 'brave') { this.braveKey = this.keyStore.save('brave', key); this.noteKeyChanged('brave'); this.emit('keys', { engine, configured: true }); return; }
+        if (engine === 'companion') { this.companionToken = this.keyStore.save('companion', key); this.companionState = null; this.noteKeyChanged('companion'); this.emit('keys', { engine, configured: true }); return; }
         if (engine === 'nai' || engine === 'gpt') {
             this.assertImageIdle();
             const map = String(key).includes('\t') ? parseTextKeys(key) : new Map(this.imageKeys[engine]).set(this.settings.draw.connections[engine].active, validateKey(engine, key));
@@ -1317,6 +1321,7 @@ export class TTSBackend {
             return this.embedKeys.get(presetId) || '';
         }
         if (engine === 'brave') return this.braveKey || '';
+        if (engine === 'companion') return this.companionToken || '';
         if (engine === 'nai' || engine === 'gpt') return this.imageKeys[engine]?.get(this.settings.draw.connections[engine].active) || '';
         if (SONG_KEYS.includes(engine)) return this.songKeys[engine] || '';
         const saved = this.savedKeys(engine);
@@ -1480,6 +1485,7 @@ export class TTSBackend {
         if (engine === 'github') { this.keyStore.save('github', ''); this.githubKey = ''; this.emit('keys', { engine, configured: false }); return; }
         if (engine === 'pixai') { this.keyStore.save('pixai', ''); this.pixaiKey = ''; this.emit('keys', { engine, configured: false }); return; }
         if (engine === 'brave') { this.dropKeyNote('brave', this.braveKey); this.keyStore.save('brave', ''); this.braveKey = ''; this.noteKeyChanged('brave'); this.emit('keys', { engine, configured: false }); return; }
+        if (engine === 'companion') { this.dropKeyNote('companion', this.companionToken); this.keyStore.save('companion', ''); this.companionToken = ''; this.companionState = null; this.noteKeyChanged('companion'); this.emit('keys', { engine, configured: false }); return; }
         if (engine === 'nai' || engine === 'gpt') { this.assertImageIdle(); const active = this.settings.draw.connections[engine].active; this.dropKeyNote(engine, this.imageKeys[engine]?.get(active)); const map = new Map(this.imageKeys[engine]); map.delete(active); this.storeImageKeys(engine, map); return; }
         if (SONG_KEYS.includes(engine)) { this.dropKeyNote(engine, this.songKeys[engine]); this.keyStore.save(engine, ''); delete this.songKeys[engine]; this.noteKeyChanged(engine); this.emit('keys', { engine, configured: false }); return; }
         for (const k of this.savedKeys(engine)) this.dropKeyNote(engine, k);
@@ -1502,10 +1508,10 @@ export class TTSBackend {
         return clone(value);
     }
     /** The last 4 characters of the saved key ('' without one), so the user can tell which key is in use. */
-    keyHint(engine) { keyCheck(engine); if (engine === 'github') return keyTail(this.githubKey) || (this.githubKey ? '••••' : ''); if (engine === 'pixai') return keyTail(this.pixaiKey) || (this.pixaiKey ? '••••' : ''); if (engine === 'custom') { const key = this.providers.customKeys.get(this.customActive()); return hintTail(key); } if (SONG_KEYS.includes(engine)) return hintTail(this.songKeys[engine]); if (engine === 'nai' || engine === 'gpt') return hintTail(this.imageKeys[engine].get(this.settings.draw.connections[engine].active)); if (engine === 'llm') return this.textKeyHint(this.settings.text.active); if (engine === 'embed') return this.embedKeyHint(this.settings.embed.active); if (engine === 'brave') return hintTail(this.braveKey); return hintTail(this.providers.currentKey(engine)); }
+    keyHint(engine) { keyCheck(engine); if (engine === 'github') return keyTail(this.githubKey) || (this.githubKey ? '••••' : ''); if (engine === 'pixai') return keyTail(this.pixaiKey) || (this.pixaiKey ? '••••' : ''); if (engine === 'custom') { const key = this.providers.customKeys.get(this.customActive()); return hintTail(key); } if (SONG_KEYS.includes(engine)) return hintTail(this.songKeys[engine]); if (engine === 'nai' || engine === 'gpt') return hintTail(this.imageKeys[engine].get(this.settings.draw.connections[engine].active)); if (engine === 'llm') return this.textKeyHint(this.settings.text.active); if (engine === 'embed') return this.embedKeyHint(this.settings.embed.active); if (engine === 'brave') return hintTail(this.braveKey); if (engine === 'companion') return hintTail(this.companionToken); return hintTail(this.providers.currentKey(engine)); }
     /** For a voice engine with keys: how many, which one is in use (1-based) and how many were refused while this page is open. */
     keyPool(engine) { engineCheck(engine); return this.providers.keyPool(engine); }
-    keyStatus(engine) { keyCheck(engine); if (engine === 'github') return !!this.githubKey; if (engine === 'pixai') return !!this.pixaiKey; return SONG_KEYS.includes(engine) ? !!this.songKeys[engine] : engine === 'nai' ? this.novelai.configured : engine === 'gpt' ? !!this.gptKey : engine === 'llm' ? this.textKeys.has(this.settings.text.active) : engine === 'embed' ? this.embedKeys.has(this.settings.embed.active) : engine === 'brave' ? !!this.braveKey : engine === 'custom' ? this.providers.customKeys.has(this.customActive()) : this.providers.keys.has(engine); }
+    keyStatus(engine) { keyCheck(engine); if (engine === 'github') return !!this.githubKey; if (engine === 'pixai') return !!this.pixaiKey; return SONG_KEYS.includes(engine) ? !!this.songKeys[engine] : engine === 'nai' ? this.novelai.configured : engine === 'gpt' ? !!this.gptKey : engine === 'llm' ? this.textKeys.has(this.settings.text.active) : engine === 'embed' ? this.embedKeys.has(this.settings.embed.active) : engine === 'brave' ? !!this.braveKey : engine === 'companion' ? !!this.companionToken : engine === 'custom' ? this.providers.customKeys.has(this.customActive()) : this.providers.keys.has(engine); }
 
     // ---------- GitHub 图床 ----------
     /** Where pictures go in the repository, and whether every new drawn picture goes there by itself. The token is a key ('github'). */
@@ -2406,6 +2412,13 @@ export class TTSBackend {
         this.emit('companion', { settings: true });
         return clone(next.companion);
     }
+    companionHeaders(cfg = this.settings.companion) {
+        const same = isSameOriginCompanion(cfg);
+        return {
+            ...(same ? this.tavernHeaders() : {}),
+            ...(!same && this.companionToken ? { 'X-Companion-Token': this.companionToken } : {}),
+        };
+    }
     async companionHealth({ force = false, timeoutMs = 4500 } = {}) {
         this.assertOpen();
         if (!force && this.companionState && Date.now() - this.companionState.checkedAt < 15000) {
@@ -2419,7 +2432,7 @@ export class TTSBackend {
         try {
             const res = await this.webFetch(companionEndpoint(cfg, '/health'), {
                 credentials: same ? 'same-origin' : 'omit',
-                headers: same ? this.tavernHeaders() : {},
+                headers: this.companionHeaders(cfg),
                 signal: controller.signal,
             });
             const text = await res.text();
@@ -2436,9 +2449,11 @@ export class TTSBackend {
                     capabilities: Array.isArray(json.capabilities) ? json.capabilities : [],
                     modules: Array.isArray(json.modules) ? json.modules : [],
                     update: json.update || null,
+                    authRequired: false,
                     error: '',
                 };
             } else {
+                const authRequired = res.status === 401 || json?.authRequired === true;
                 this.companionState = {
                     connected: false,
                     base,
@@ -2449,9 +2464,12 @@ export class TTSBackend {
                     capabilities: [],
                     modules: [],
                     update: null,
-                    error: res.status === 404
-                        ? '未检测到伴侣后端（请确认已放入 plugins/st-iphonie-companion 并开启 enableServerPlugins: true 后重启酒馆）'
-                        : `伴侣后端响应异常（HTTP ${res.status}）`,
+                    authRequired,
+                    error: authRequired
+                        ? (json?.error || '独立伴侣后端需要访问令牌，请在下方「高级：独立后端地址 → 独立访问令牌」填写后重新检测')
+                        : res.status === 404
+                            ? '未检测到伴侣后端（请确认已放入 plugins/st-iphonie-companion 并开启 enableServerPlugins: true 后重启酒馆）'
+                            : (json?.error || `伴侣后端响应异常（HTTP ${res.status}）`),
                 };
             }
         } catch (err) {
@@ -2465,6 +2483,7 @@ export class TTSBackend {
                 capabilities: [],
                 modules: [],
                 update: null,
+                authRequired: false,
                 error: err?.message || '无法连接伴侣后端',
             };
         } finally {
@@ -2478,7 +2497,7 @@ export class TTSBackend {
         const cfg = this.settings.companion;
         const same = isSameOriginCompanion(cfg);
         const url = companionEndpoint(cfg, routePath, params);
-        const headers = { ...(same ? this.tavernHeaders() : {}) };
+        const headers = this.companionHeaders(cfg);
         const init = {
             method: String(method || 'GET').toUpperCase(),
             credentials: same ? 'same-origin' : 'omit',
@@ -3185,7 +3204,8 @@ export class TTSBackend {
         }
         const c = comfy || draw.comfy, seed = p.seed >= 0 ? p.seed : Math.floor(Math.random() * 4294967295);
         const text = comfyPrompt({ prompt, negative, characters, chunks: draw.chunks || [], random: Math.random });
-        const graph = keepOneOutput(switchNodesOff(activeLoraWorkflow(c.workflow || defaultWorkflow(c), c.disabledLoras), c.disabledNodes || []), c.output || '');
+        const baseGraph = keepOneOutput(switchNodesOff(activeLoraWorkflow(c.workflow || defaultWorkflow(c), c.disabledLoras), c.disabledNodes || []), c.output || '');
+        const graph = p.seed < 0 ? randomizeWorkflowSeeds(baseGraph, seed) : baseGraph;
         const workflow = fillWorkflow(graph, { ...comfyValues(c, { prompt: text.prompt, negative: text.negative, width: p.width, height: p.height, seed }), ...await this.comfyTavernValues(graph) });
         const stopSteps = comfyProgress({ url: c.url, onStep: (value, max) => this.emit('draw', { steps: `${value}/${max} 步` }) });
         let blob;
@@ -3703,45 +3723,6 @@ export class TTSBackend {
         }
         return { songs: [], more: false, unpaged: !known };
     }
-    /** 正文点的歌: the songs the story picked, newest first, each once (the oldest go past MUSIC_LIMITS.heard). */
-    async listHeard() { this.assertOpen(); return this.music.list('heard'); }
-    /** Keeps a song the story picked (again: it moves to the top; once found on a source, where it was found). */
-    async heard(song) {
-        this.assertOpen();
-        const title = String(song?.title || '').trim().slice(0, 200);
-        if (!title) return null;
-        // (later than the last one even within the same millisecond, so the newest is always on top)
-        this.heardAt = Math.max(Date.now(), (this.heardAt || 0) + 1);
-        const row = { id: 'heard:' + songKey(song), kind: 'heard', at: this.heardAt, title, artist: String(song.artist || '').trim().slice(0, 200) };
-        const old = await this.music.get(row.id).catch(() => null);
-        if (song.source && song.songId) Object.assign(row, { source: String(song.source).slice(0, 60), songId: String(song.songId).slice(0, 2000) });
-        else if (old?.source && old.songId) Object.assign(row, { source: old.source, songId: old.songId });
-        // its lyrics, once they were fetched (keepLyric), stay with it
-        const lyric = song.lyric || old?.lyric;
-        if (lyric) row.lyric = String(lyric).slice(0, 60000);
-        await this.music.put([row], { keep: MUSIC_LIMITS.heard });
-        this.emit('music', { heard: true });
-        return row;
-    }
-    /** Lyrics fetched while a song played, kept with it: in 正文点的歌, and in the 歌单 where it is there without any. The
-     *  next time it plays they show at once, even when its source cannot be reached. song: the track ({rowId or id,
-     *  title, artist}); true when kept anywhere. */
-    async keepLyric(song, text) {
-        this.assertOpen();
-        const lyric = String(text || '').slice(0, 60000);
-        if (!lyric.trim() || !song?.title) return false;
-        const ids = [...new Set([song.rowId, song.id, 'heard:' + songKey(song)].filter(id => typeof id === 'string' && /^(?:heard|song):/.test(id)))];
-        let kept = false;
-        for (const id of ids) {
-            const row = await this.music.get(id).catch(() => null);
-            if (!row || row.lyric || !['heard', 'song'].includes(row.kind)) continue;
-            await this.music.change(id, r => { if (!r.lyric) r.lyric = lyric; }).catch(() => null);
-            kept = true;
-        }
-        return kept;
-    }
-    async forgetHeard(ids) { for (const id of ids) await this.music.remove(id); this.noteGone('music', ids); this.emit('music', { heard: true }); return true; }
-    async clearHeard() { await this.dropping('music', () => this.partRows('music'), () => this.music.clear('heard')); this.emit('music', { heard: true }); return true; }
     /** A playable link for a song of a source. */
     async musicLink(sourceId, songId, hint = {}) {
         this.assertOpen();
@@ -3891,665 +3872,6 @@ export class TTSBackend {
             fallback = '缺少歌名，无法换源';
         }
         throw Error(`Go Music 未能获取${platform}的播放链接（${reason}）。${fallback}`);
-    }
-    /** The 歌单 (全部): songs without their files. */
-    async listSongs() { this.assertOpen(); return (await this.music.list('song')).map(({ blob, ...row }) => row); }
-    async songBlob(id) { const row = await this.music.get(id); return row?.blob || null; }
-    /** Adds files ({title, artist, blob}) or source songs ({title, artist, source, songId}) to the 歌单. */
-    async addSongs(list) { return (await this.storeSongs(list)).added; }
-    /** Adds songs to the 歌单 and puts them into one the user made: {added: the songs new to the 歌单, kept: how many
-     *  went into that one (those in it already stay where they are)}. */
-    async addSongsTo(playlistId, list) {
-        const { added, ids } = await this.storeSongs(list);
-        const { kept } = await this.addToPlaylist(playlistId, ids);
-        return { added, kept };
-    }
-    /**
-     * Songs from files picked many at a time ({title, artist, lyric?, blob, file}): a file that cannot be kept is skipped
-     * and said why, one the 歌单 has already (the same file, core/music.js sameFile) is not kept twice — it only gets the
-     * lyrics that came with it. at: the time of the first; each after it a millisecond older, so what was picked stays in
-     * its order with the newest on top. {added, ids (each song's own, new or the one here already), same: the names
-     * here already, skipped: [{name, why}], lyrics: how many of those here already got lyrics}.
-     */
-    async addSongFiles(list, { at = Date.now() } = {}) { return this.storeSongs(list, { picked: true, at }); }
-    /** .lrc files picked without their songs ([{file, lyric}]): each given to the 本机的歌 of the same name (core/music.js
-     *  lyricOwner). {given: how many songs got lyrics, missed: the files no song is for}. */
-    async addLyrics(list) {
-        this.assertOpen();
-        const songs = (await this.listSongs()).filter(s => s.origin === 'file'), missed = [];
-        let given = 0;
-        for (const { file, lyric } of list) {
-            const song = lyric && lyricOwner(String(file), songs);
-            if (!song) { missed.push(String(file)); continue; }
-            await this.music.change(song.id, row => { row.lyric = String(lyric).slice(0, 60000); row.updatedAt = Date.now(); });
-            given++;
-        }
-        if (given) this.emit('music', { library: true });
-        return { given, missed };
-    }
-    /** Keeps songs in the 歌单: {added: the new ones, ids: each song's own (new, or the one the 歌单 had already)}.
-     *  picked: files picked many at a time (addSongFiles): one that cannot be kept is skipped, not the end of it all. */
-    async storeSongs(list, { picked = false, at = 0 } = {}) {
-        this.assertOpen();
-        const now = Date.now(), have = await this.listSongs(), ids = [], same = [], skipped = [], lyrics = [];
-        // a source's songs already here (or earlier in this list), by where they are; the files, when picked
-        const known = new Map(have.filter(h => h.origin === 'source').map(h => [h.source + '\n' + h.songId, h]));
-        const files = picked ? have.filter(h => h.origin === 'file') : [];
-        const rows = list.map((value, i) => {
-            const name = String(value?.file || value?.title || '').slice(0, 200);
-            let row;
-            const bad = why => { if (!picked) throw Error(`「${row.title}」${why}`); skipped.push({ name, why }); return null; };
-            try { row = songRow({ ...value, origin: value.blob ? 'file' : 'source' }, at ? at - i : now + i); }
-            catch (error) { if (!picked) throw error; skipped.push({ name, why: error.message }); return null; }
-            if (row.origin === 'source') {
-                const k = row.source + '\n' + row.songId, dup = known.get(k);
-                ids.push((dup || row).id);
-                if (dup) return null;
-                known.set(k, row);
-                return row;
-            }
-            let blob;
-            try { blob = ownBlob(value.blob); } catch { return bad('不是能用的音频文件'); }
-            if (!blob.size) return bad('是空文件');
-            if (blob.size > MUSIC_LIMITS.file) return bad(`太大了（一首最多 ${MUSIC_LIMITS.file / 1024 / 1024} MB）`);
-            const type = String(blob.type || '').toLowerCase();
-            if (type && !type.startsWith('audio/') && !['application/octet-stream', 'video/mp4', 'video/webm', 'video/ogg'].includes(type)) return bad('不是音频文件');
-            const file = picked && value.file ? { file: String(value.file).slice(0, 200) } : {};
-            if (picked) {
-                const dup = files.find(h => sameFile({ ...row, ...file, size: blob.size }, h));
-                if (dup) { ids.push(dup.id); same.push(name); if (row.lyric && row.lyric !== dup.lyric) lyrics.push([dup.id, row.lyric]); return null; }
-                files.push({ ...row, ...file, size: blob.size });
-            }
-            ids.push(row.id);
-            return { ...row, ...file, blob, size: blob.size, mime: type };
-        }).filter(Boolean);
-        if (have.length + rows.length > MUSIC_LIMITS.songs) throw Error(`歌单最多 ${MUSIC_LIMITS.songs} 首`);
-        if (rows.length) await this.music.put(rows);
-        for (const [id, lyric] of lyrics) await this.music.change(id, row => { row.lyric = lyric; row.updatedAt = Date.now(); }).catch(() => null);
-        if (rows.length || lyrics.length || !picked) this.emit('music', { library: true });
-        return { added: rows.map(({ blob, ...row }) => row), ids, same, skipped, lyrics: lyrics.length };
-    }
-    /** The 歌单 the user made: [{id, name, at, songs: [song ids, the newest on top]}], in the order they were made. */
-    async listPlaylists() { this.assertOpen(); return (await this.music.list('playlist')).sort((a, b) => a.at - b.at); }
-    /** Makes a 歌单 ({name}) or renames one ({id, name}). */
-    async savePlaylist({ id = '', name = '' } = {}) {
-        this.assertOpen();
-        const title = String(name || '').trim().slice(0, 40), all = await this.listPlaylists();
-        if (!title) throw Error('给歌单起个名字');
-        if (all.some(p => p.name === title && p.id !== id)) throw Error(`已经有叫「${title}」的歌单了`);
-        let row;
-        if (id) row = await this.music.change(id, p => { p.name = title; p.updatedAt = Date.now(); }).catch(listGone);
-        else {
-            if (all.length >= MUSIC_LIMITS.lists) throw Error(`最多建 ${MUSIC_LIMITS.lists} 个歌单`);
-            // (Later than the last one, also within the same millisecond: the 歌单 stay in the order they were made.)
-            [row] = await this.music.put([{ id: 'playlist:' + globalThis.crypto.randomUUID().slice(0, 8), kind: 'playlist', at: Math.max(Date.now(), (all.at(-1)?.at || 0) + 1), name: title, songs: [] }]);
-        }
-        this.emit('music', { library: true });
-        return row;
-    }
-    /** Deletes a 歌单 the user made: its songs stay in 全部, or (withSongs) go too — but for those in another 歌单. */
-    async deletePlaylist(id, { withSongs = false } = {}) {
-        this.assertOpen();
-        if (withSongs) {
-            const lists = await this.listPlaylists(), elsewhere = new Set(lists.filter(p => p.id !== id).flatMap(p => p.songs));
-            const gone = (lists.find(p => p.id === id)?.songs || []).filter(s => !elsewhere.has(s));
-            if (gone.length) await this.music.removeMany(gone);
-            this.noteGone('music', gone);
-        }
-        await this.music.remove(id);
-        this.noteGone('music', [id]);
-        this.emit('music', { library: true });
-        return true;
-    }
-    /** Puts songs of the 歌单 into one the user made, on top: {playlist, kept: how many were not in it yet}. */
-    async addToPlaylist(id, songIds) {
-        this.assertOpen();
-        const known = new Set((await this.listSongs()).map(s => s.id)), want = [...new Set(songIds.map(String))].filter(s => known.has(s));
-        let kept = 0;
-        const playlist = await this.music.change(id, p => {
-            const inside = new Set(p.songs), fresh = want.filter(s => !inside.has(s));
-            if (p.songs.length + fresh.length > MUSIC_LIMITS.songs) throw Error(`一个歌单最多 ${MUSIC_LIMITS.songs} 首`);
-            kept = fresh.length;
-            p.songs = [...fresh, ...p.songs];
-            p.updatedAt = Date.now();
-        }).catch(listGone);
-        this.emit('music', { library: true });
-        return { playlist, kept };
-    }
-    /** Takes songs out of a 歌单 the user made (they stay in 全部). */
-    async removeFromPlaylist(id, songIds) {
-        this.assertOpen();
-        const gone = new Set(songIds.map(String));
-        const playlist = await this.music.change(id, p => { p.songs = p.songs.filter(s => !gone.has(s)); p.updatedAt = Date.now(); }).catch(listGone);
-        this.emit('music', { library: true });
-        return playlist;
-    }
-    async updateSong(id, patch = {}) {
-        const saved = await this.music.change(id, row => {
-            if ('title' in patch) { const t = String(patch.title || '').trim().slice(0, 200); if (!t) throw Error('歌名不能空着'); row.title = t; }
-            if ('artist' in patch) row.artist = String(patch.artist || '').trim().slice(0, 200);
-            if ('lyric' in patch) { if (patch.lyric) row.lyric = String(patch.lyric).slice(0, 60000); else delete row.lyric; }
-            row.updatedAt = Date.now();
-        });
-        this.emit('music', { library: true });
-        const { blob, ...row } = saved; return row;
-    }
-    /** Deletes songs from the 歌单 (and so from every 歌单 the user made). */
-    async deleteSongs(ids) {
-        const gone = new Set(ids.map(String));
-        await this.music.removeMany([...gone]);
-        this.noteGone('music', [...gone]);
-        const lists = (await this.music.list('playlist')).filter(p => p.songs.some(s => gone.has(s)));
-        if (lists.length) await this.music.put(lists.map(p => ({ ...p, songs: p.songs.filter(s => !gone.has(s)), updatedAt: Date.now() })));
-        this.emit('music', { library: true });
-        return true;
-    }
-    /** A song asked for by name (<bgm>, a shared song): the 歌单 first, then the first fitting search result. */
-    async findSong(want) {
-        // The 歌单 only when the title is the same (晴天 is not 晴天（Live）); a search may be looser.
-        const mine = bestMatch((await this.listSongs()).filter(s => matchScore(s, want) >= 2), want);
-        if (mine) return mine;
-        if (!this.settings.music.sources.some(s => s.enabled)) return null;
-        const { songs } = await this.searchMusic([want.title, want.artist].filter(Boolean).join(' ')).catch(() => ({ songs: [] }));
-        // Nothing by that name: the search's first song stands in, marked so the player shows what really plays.
-        const match = bestMatch(songs, want), found = match || songs[0];
-        return found ? { origin: 'source', source: found.source, songId: found.id, title: found.title, artist: found.artist, ...(match ? {} : { standIn: true }) } : null;
-    }
-    saveSounds(patch) {
-        const next = this.getState(), allowed = ['enabled', 'tagMode', 'ambienceVolume', 'sfxVolume', 'vary', 'tapOnly', 'generate', 'versions', 'pack', 'packHidden', 'anchors', 'groups', 'groupOf', 'order', 'make'];
-        next.sounds = normalizeSounds({ ...next.sounds, ...Object.fromEntries(Object.entries(patch || {}).filter(([key]) => allowed.includes(key))) });
-        return this.save(next).sounds;
-    }
-    /** The shipped pack, read once (none when the plugin has no sounds folder or it cannot be read). */
-    packAll() {
-        if (!this.soundPack) return Promise.resolve([]);
-        this.packLoad ||= this.assetFetch(new URL('pack.json', this.soundPack).href).then(r => r.ok ? r.json() : null).then(pack => packRows(pack, this.soundPack)).catch(() => { this.packLoad = null; return []; });
-        return this.packLoad;
-    }
-    /** The shipped sounds in use: none while the pack is off, and not the ones taken out. */
-    async packSounds() {
-        const s = this.settings.sounds;
-        if (s.pack === false) return [];
-        const hidden = new Set(s.packHidden || []);
-        return (await this.packAll()).filter(r => !hidden.has(r.id));
-    }
-    /** The sound library without the audio: the user's own and ElevenLabs-made ones newest first, then the shipped pack. */
-    async listSounds() { return [...(await this.sounds.list('sound')).map(({ blob, kind, ...row }) => row.url ? { ...row, cached: !!blob } : row), ...(await this.packSounds()).map(({ url, ...row }) => row)]; }
-    async soundBlob(id) {
-        if (String(id).startsWith('pack:')) {
-            const row = (await this.packAll()).find(r => r.id === id);
-            if (!row) return null;
-            const r = await this.assetFetch(row.url);
-            if (!r.ok) throw Error('读不到自带的声音（' + r.status + '）');
-            return r.blob();
-        }
-        const row = await this.sounds.get(id);
-        if (row?.kind !== 'sound') return null;
-        if (row.blob) return row.blob;
-        if (!row.url) return null;
-        const blob = await this.linkBlob(row.url);
-        // Kept here, so the next time it plays without the network (清空链接音效缓存 in the 音效包 menu empties it).
-        this.sounds.change(id, doc => { if (doc.kind === 'sound' && doc.url === row.url && !doc.blob) { doc.blob = blob; doc.mime = blob.type || 'audio/mpeg'; doc.size = blob.size; } }).catch(() => {});
-        return blob;
-    }
-    /** 链接 sounds: fetched when they play and kept for this session (some hosts refuse other sites: then the tavern's /proxy/ is tried). */
-    linkBlob(url) {
-        this.linkCache ||= new Map();
-        if (this.linkCache.has(url)) { const hit = this.linkCache.get(url); this.linkCache.delete(url); this.linkCache.set(url, hit); return hit; }
-        const job = (async () => {
-            let r;
-            try { r = await this.assetFetch(url); }
-            catch { try { r = await this.proxyFetch('/proxy/' + url); } catch { throw Error('读不到这个链接的声音（对方网站不让别的网站读取，或链接失效）'); } }
-            if (!r.ok) throw Error('读不到这个链接的声音（' + r.status + '）');
-            const blob = await r.blob();
-            if (!blob.size) throw Error('这个链接里没有声音');
-            if (blob.size > SOUND_LIMITS.file) throw Error(`这个链接的声音太大了（最多 ${SOUND_LIMITS.file / 1024 / 1024} MB）`);
-            return blob;
-        })();
-        this.linkCache.set(url, job);
-        job.catch(() => { if (this.linkCache.get(url) === job) this.linkCache.delete(url); });
-        while (this.linkCache.size > 24) this.linkCache.delete(this.linkCache.keys().next().value);
-        return job;
-    }
-    /** How many of the shipped sounds there are, and how many were taken out. */
-    async packInfo() { const all = await this.packAll(); return { names: new Set(all.map(r => r.type + '|' + r.name)).size, count: all.length, hidden: (this.settings.sounds.packHidden || []).length }; }
-    /** Adds sounds: each {name, type, layer, strength, source, describe, seconds, blob}. The names they answer are no longer missing. */
-    async addSounds(list) {
-        this.assertOpen();
-        const at = Date.now(), rows = (Array.isArray(list) ? list : [list]).map((value, i) => {
-            const row = soundRow(value);
-            if (!row.name) throw Error('给声音起个名字');
-            // 链接: no file is kept here; it is fetched when it plays (soundBlob → linkBlob) and kept after that.
-            if (row.url && !value?.blob) return { ...row, id: crypto.randomUUID(), kind: 'sound', at: at + i, mime: '', size: 0 };
-            // Files selected in the phone iframe belong to another window: core/compat.js ownBlob.
-            let blob;
-            try { blob = ownBlob(value?.blob); }
-            catch { throw Error(`「${row.name}」不是能用的音频文件`); }
-            if (!blob.size) throw Error(`「${row.name}」不是能用的音频文件`);
-            if (blob.size > SOUND_LIMITS.file) throw Error(`「${row.name}」太大了（单个声音最多 ${SOUND_LIMITS.file / 1024 / 1024} MB）`);
-            const type = String(blob.type || '').toLowerCase();
-            if (type && !type.startsWith('audio/') && !['application/octet-stream', 'video/webm', 'video/ogg'].includes(type)) throw Error(`「${row.name}」不是音频文件`);
-            return { ...row, id: crypto.randomUUID(), kind: 'sound', at: at + i, mime: type.startsWith('audio/') ? type : 'audio/mpeg', size: blob.size, blob };
-        });
-        if (!rows.length) return [];
-        await this.sounds.put(rows);
-        for (const key of new Set(rows.map(r => missingKey(r.type, r.name)))) await this.sounds.remove(key);
-        this.emit('sounds', {});
-        return rows.map(({ blob, kind, ...row }) => row);
-    }
-    /** 导入链接: lines as 名字=链接=上传者=音量=震动 (声临其境's way) become 链接 sounds; one with the same name, kind and link is skipped. */
-    async importSoundLinks(text) {
-        const { rows, music, bad } = parseLinkLines(text);
-        const have = new Set((await this.sounds.list('sound')).filter(r => r.url).map(r => [r.type, r.name, r.url].join('|')));
-        const add = rows.filter(r => { const key = [r.type, r.name, r.url].join('|'); if (have.has(key)) return false; have.add(key); return true; });
-        if (add.length) await this.addSounds(add);
-        return { added: add.length, skipped: rows.length - add.length, music, bad };
-    }
-    /** Renames or re-sorts a sound: name, type, layer, strength, describe, volume (and the link of a 链接 sound). */
-    async updateSound(id, patch = {}) {
-        const allowed = ['name', 'type', 'layer', 'strength', 'describe', 'volume', 'url'];
-        if (String(id).startsWith('pack:')) throw Error('自带的声音不能改：可以删掉它，再自己传一个');
-        const row = await this.sounds.change(id, doc => {
-            if (doc.kind !== 'sound') throw Error('这个声音已经不在了');
-            const own = Object.entries(patch || {}).filter(([key]) => allowed.includes(key) && (key !== 'url' || doc.source === 'link'));
-            const next = soundRow({ ...doc, ...Object.fromEntries(own) });
-            if (!next.name) throw Error('给声音起个名字');
-            if (doc.source === 'link' && !next.url) throw Error('链接要以 http:// 或 https:// 开头');
-            // Another link: what was kept of the old one is not this sound.
-            if (doc.source === 'link' && next.url !== doc.url) { delete doc.blob; doc.size = 0; doc.mime = ''; }
-            Object.assign(doc, next);
-        });
-        await this.sounds.remove(missingKey(row.type, row.name));
-        this.emit('sounds', {});
-        const { blob, kind, ...rest } = row;
-        return rest;
-    }
-    /** 链接音效缓存: how many link sounds are kept here and how big they are together. */
-    async linkCacheInfo() {
-        const rows = (await this.sounds.list('sound')).filter(r => r.url && r.blob);
-        return { count: rows.length, bytes: rows.reduce((total, r) => total + (r.blob?.size || 0), 0) };
-    }
-    /** Empties it: the sounds stay (as links) and are fetched again when they play. */
-    async clearLinkCache() {
-        const rows = (await this.sounds.list('sound')).filter(r => r.url && r.blob);
-        for (const r of rows) await this.sounds.change(r.id, doc => { delete doc.blob; doc.size = 0; doc.mime = ''; }).catch(() => {});
-        this.linkCache?.clear();
-        this.emit('sounds', {});
-        return rows.length;
-    }
-    // ---------- 图片反推 (your own tagger server) ----------
-    saveTagger(patch) {
-        if (!patch || typeof patch !== 'object') throw Error('设置格式无效');
-        const next = this.getState(), merged = normalizeTagger({ ...next.tagger, ...patch });
-        if ('url' in patch && String(patch.url).trim() && !merged.url) throw Error('地址要以 https:// 开头，例如 https://tag.example.com');
-        if (!reachableFromHttps(merged.url)) throw Error('要用 https 地址：酒馆是 https 页面，浏览器不让它连 http 的服务');
-        next.tagger = merged;
-        return this.save(next);
-    }
-    async taggerCall(path, init = {}) {
-        const tagger = this.settings.tagger;
-        if (!tagger?.url) throw Error('先在设置里填 tagger 的地址');
-        let response;
-        try { response = await this.assetFetch(tagger.url + path, { ...init, signal: AbortSignal.timeout(60000) }); }
-        catch (error) { throw Error(error?.name === 'TimeoutError' ? 'tagger 太久没有回应' : '连不上 tagger：地址不对，或者 tagger 那边没有放行酒馆的跨域（nginx 里要加 Access-Control-Allow-Origin）'); }
-        if (!response.ok) {
-            let detail = '';
-            try { detail = (await response.json())?.detail || ''; } catch { /* no reason given */ }
-            throw Error(detail ? String(detail) : `tagger 返回了 ${response.status}`);
-        }
-        return response.json();
-    }
-    /** 测试连接: {model, tags}. */
-    async taggerTest() {
-        const answer = await this.requestLog.run('图片反推', { url: this.settings.tagger?.url, check: 'health' }, () => this.taggerCall('/health'));
-        return { model: String(answer?.model ?? ''), tags: Number(answer?.tags) || 0 };
-    }
-    /** A picture's tags: {tags: [{tag, category, confidence, zh}], english_tags, threshold, model}. */
-    async tagImage(blob, options = {}) {
-        // A picture chosen in the phone is the frame's own Blob (instanceof Blob says no to it): taken as one of this window first.
-        let own;
-        try { own = ownBlob(blob); } catch { throw Error('这不是一张图片'); }
-        if (own.size === 0) throw Error('这张图片是空的');
-        // The server only takes image/* (a file with no type is sent as a jpeg: the sheet already turns other formats into one).
-        blob = /^image\//.test(own.type) ? own : ownBlob(own, 'image/jpeg');
-        if (blob.size > 15 * 1024 * 1024) throw Error('图片不能超过 15 MB');
-        const threshold = normalizeTagger({ threshold: options.threshold ?? this.settings.tagger?.threshold }).threshold;
-        const form = new FormData();
-        form.append('file', blob, 'image.' + (blob.type.split('/')[1] || 'jpg').replace(/[^a-z0-9]/gi, ''));
-        return this.requestLog.run('图片反推', { url: this.settings.tagger?.url, threshold, size: blob.size }, () => this.taggerCall('/api/tag?threshold=' + threshold, { method: 'POST', body: form }));
-    }
-    async deleteSounds(ids) {
-        const list = [...new Set((Array.isArray(ids) ? ids : [ids]).map(String).filter(Boolean))];
-        // A shipped sound is only taken out of use (it can come back); the others are deleted.
-        const pack = list.filter(id => id.startsWith('pack:'));
-        if (pack.length) this.saveSounds({ packHidden: [...(this.settings.sounds.packHidden || []), ...pack] });
-        for (const id of list) if (!id.startsWith('pack:')) await this.sounds.remove(id);
-        this.noteGone('sounds', list.filter(id => !id.startsWith('pack:')));
-        if (list.length) this.emit('sounds', {});
-        return list.length;
-    }
-    /** 缺的声音: {type, name, describe, count, at}, the most recent first. */
-    async soundMissing() { return (await this.sounds.list('missing')).map(({ kind, id, ...row }) => row); }
-    async noteMissing({ type, name, describe = '' } = {}) {
-        name = soundName(name);
-        if (!name || !SOUND_KINDS.includes(type)) return;
-        const id = missingKey(type, name), old = await this.sounds.get(id);
-        await this.sounds.put([{ id, kind: 'missing', type, name, describe: String(describe || old?.describe || '').slice(0, 200), count: (old?.count || 0) + 1, at: Date.now() }], { keep: 60 });
-        this.emit('sounds', { missing: true });
-    }
-    async dismissMissing(type, name) { await this.sounds.remove(missingKey(type, name)); this.emit('sounds', { missing: true }); }
-    /** Has ElevenLabs make a sound from an English description and keeps it (an ambience loops: about 22 seconds). */
-    async generateSound({ name, type = 'sfx', describe = '' } = {}, signal) {
-        this.assertOpen();
-        if (!this.providers.currentKey('eleven')) throw Error('要先在引擎 App 里填 ElevenLabs 的密钥，才能生成音效');
-        const text = String(describe || '').trim();
-        if (!/[a-z]/i.test(text)) throw Error('写一句英文描述（比如 heavy wooden door knock），ElevenLabs 才知道做什么声音');
-        const ambience = type === 'ambience', o = normalizeSfx(this.settings.sounds.make);
-        // (A loop is never WAV: an ambience made this way is MP3 at the quality chosen, or plain MP3.)
-        const format = ambience && SFX_FORMATS[o.format].noLoop ? SFX_FORMATS.mp3.id : SFX_FORMATS[o.format].id;
-        const blob = await this.providers.soundEffect({ text, loop: ambience, seconds: ambience ? 22 : 0, model: SFX_MODELS[o.model], influence: o.influence, format }, signal);
-        this.ledger.sfx();
-        const [row] = await this.addSounds([{ name, type, layer: 'bed', source: 'eleven', describe: text, blob }]);
-        return row;
-    }
-    /**
-     * 「ElevenLabs 做一个声音」 (0.9.37): one take with the page's options, not kept until the user keeps it.
-     * text: the English prompt (the page has the text model write it when 改写 is on). Answers {blob, cost, text}.
-     */
-    async makeSoundTake({ text = '', model, loop, seconds, influence, format } = {}, signal) {
-        this.assertOpen();
-        if (!this.providers.currentKey('eleven')) throw Error('要先在引擎 App 里填 ElevenLabs 的密钥，才能生成音效');
-        const prompt = String(text || '').trim().slice(0, SFX_LIMITS.text);
-        if (!/[a-z]/i.test(prompt)) throw Error('要一句英文描述：写英文，或者打开「改写」让小手机的文字模型翻成英文');
-        const o = normalizeSfx({ model, loop, seconds, influence, format });
-        const take = await this.providers.soundEffectTake({ text: prompt, model: SFX_MODELS[o.model], loop: o.loop, seconds: o.seconds, influence: o.influence, format: SFX_FORMATS[o.format].id }, signal);
-        this.ledger.sfx();
-        return { blob: take.blob, cost: take.cost, text: prompt };
-    }
-    /** A take the user keeps: into the library as an ElevenLabs sound, under its name and kind. */
-    async keepSoundTake({ name, type = 'sfx', layer = 'bed', describe = '', blob } = {}) {
-        if (!(blob instanceof Blob) && typeof blob?.arrayBuffer !== 'function') throw Error('这个版本已经不在了');
-        const [row] = await this.addSounds([{ name, type, layer: type === 'ambience' && layer === 'dot' ? 'dot' : 'bed', source: 'eleven', describe: String(describe || '').slice(0, SFX_LIMITS.text), blob }]);
-        return row;
-    }
-    /** 导出音效包: the chosen sounds (all when none are named) in one file to share. */
-    async exportSounds(ids = null, name = '') {
-        const wanted = Array.isArray(ids) && ids.length ? new Set(ids) : null;
-        // Only the user's own and ElevenLabs-made sounds: everyone has the shipped pack.
-        const rows = (await this.sounds.list('sound')).filter(r => !wanted || wanted.has(r.id)).reverse();
-        if (!rows.length) throw Error('还没有声音可以导出');
-        const sounds = [];
-        for (const r of rows) sounds.push(r.url ? { ...soundRow(r), mime: r.mime } : { ...soundRow(r), mime: r.mime, data: await this.base64(r.blob) });
-        return new Blob([JSON.stringify({ format: PACK_FORMAT, version: 1, name: String(name || '').slice(0, 60), at: Date.now(), sounds })], { type: 'application/json' });
-    }
-    /** 导入音效包: adds the pack's sounds (one already here, same name, kind and size, is skipped). source: who made them (自带 for the shipped pack). */
-    async importSounds(file, { source = '' } = {}) {
-        const pack = readPack(typeof file === 'string' ? file : await file.text());
-        const have = new Set((await this.sounds.list('sound')).map(r => r.url ? [r.type, r.name, r.layer, 'url:' + r.url].join('|') : [r.type, r.name, r.layer, r.size].join('|')));
-        const add = [];
-        for (const s of pack.sounds) {
-            if (s.url && !s.data) {
-                const linkKey = [s.type, s.name, s.layer, 'url:' + s.url].join('|');
-                if (have.has(linkKey)) continue;
-                have.add(linkKey);
-                add.push({ ...s, source: 'link' });
-                continue;
-            }
-            let bytes;
-            try { bytes = Uint8Array.from(atob(s.data), c => c.charCodeAt(0)); } catch { continue; }
-            const key = [s.type, s.name, s.layer, bytes.length].join('|');
-            if (have.has(key)) continue;
-            have.add(key);
-            add.push({ ...s, ...(source ? { source } : {}), blob: new Blob([bytes], { type: s.mime }) });
-        }
-        await this.addSounds(add);
-        return { added: add.length, skipped: pack.sounds.length - add.length, name: pack.name };
-    }
-    // ---------- 助手 ----------
-    /** Assistant settings never contain chat history or the tavern's assembled request context. */
-    saveAssistant(patch) {
-        validateAssistantPatch(patch);
-        const next = this.getState();
-        const proposed = { ...next.assistant, ...clone(patch) };
-        if (proposed.activePreset !== 'companion' && !proposed.presets.some(p => p.id === proposed.activePreset)) throw Error('请选择存在的助手预设');
-        next.assistant = normalizeAssistant(proposed);
-        const result = this.save(next).assistant;
-        this.emit('assistant', { settings: true });
-        return result;
-    }
-    /** Assistant conversations belong to this account, independently of the open story/card. With a query: only those
-     *  whose title or words have it (any case); one found in the words has match, the words around the first place. */
-    async assistantThreads(query = '') {
-        this.assertOpen();
-        const rows = await this.apps.list('assistant'), wanted = typeof query === 'string' ? query.trim().toLowerCase() : '';
-        if (!wanted) return rows.map(assistantSummary);
-        const found = [];
-        for (const thread of rows) {
-            if (String(thread.title || '').toLowerCase().includes(wanted)) { found.push(assistantSummary(thread)); continue; }
-            for (const m of thread.messages || []) {
-                const words = (m.role === 'assistant' ? assistantThoughts(m.text, m.meta?.reasoningFormat).text : String(m.text || '')).replaceAll(ASSISTANT_IMAGE_SLOT, ' ');
-                const at = words.toLowerCase().indexOf(wanted);
-                if (at < 0) continue;
-                const from = Math.max(0, at - 16);
-                found.push({...assistantSummary(thread), match: (from ? '…' : '') + words.slice(from, at + wanted.length + 40).replace(/\s+/g, ' ').trim()});
-                break;
-            }
-        }
-        return found;
-    }
-    async assistantThread(id) {
-        this.assertOpen();
-        const thread = await this.apps.get(assistantId(id));
-        return thread?.kind === 'assistant' ? assertAssistantThread(thread) : null;
-    }
-    // Assistant books share the conversation's database so edits and summary commits can
-    // check the same revision in one transaction. Chat books keep their existing database.
-    async assistantMemoryData(id, vector = false) {
-        this.assertOpen(); assistantId(id);
-        const key = vector ? 'vec:' + id : bookId(id), rows = await this.apps.getMany([id, key]);
-        const thread = rows.get(id), doc = rows.get(key);
-        if (thread?.kind !== 'assistant' || !doc || doc.memoryRevision !== (thread.memoryRevision || 0)) return vector ? null : emptyBook(id);
-        return doc;
-    }
-    assistantMemoryBook(id) { return this.assistantMemoryData(id); }
-    assistantMemoryVectors(id) { return this.assistantMemoryData(id, true); }
-    async assistantMemoryChange(id, change, name = '', expectedRevision, expectedMemoryRevision) {
-        this.assertOpen(); assistantId(id);
-        const key = bookId(id);
-        const saved = await this.apps.changeRelated(id, [key], (thread, docs) => {
-            assertAssistantThread(thread);
-            if ((expectedRevision !== undefined && (thread.revision || 0) !== expectedRevision) || (expectedMemoryRevision !== undefined && (thread.memoryRevision || 0) !== expectedMemoryRevision)) throw Error('助手会话或记忆已变化，这次整理没有写入');
-            const old = docs.get(key), current = old?.memoryRevision === (thread.memoryRevision || 0) ? old : emptyBook(id, name);
-            const next = {...cleanBook(change(clone(current))), memoryRevision: thread.memoryRevision || 0};
-            next.threadId = id; next.id = key;
-            thread.at = thread.updatedAt = Math.max(Date.now(), (thread.updatedAt || 0) + 1);
-            docs.set(key, next); return next;
-        });
-        this.emit('memory', {threadId: id, persisted: true});
-        return saved;
-    }
-    async assistantMemorySaveVectors(id, doc, expectedRevision, expectedMemoryRevision) {
-        this.assertOpen(); assistantId(id);
-        const key = 'vec:' + id;
-        return this.apps.changeRelated(id, [key], (thread, docs) => {
-            assertAssistantThread(thread);
-            if ((expectedRevision !== undefined && (thread.revision || 0) !== expectedRevision) || (expectedMemoryRevision !== undefined && (thread.memoryRevision || 0) !== expectedMemoryRevision)) throw Error('助手会话或记忆已变化，检索缓存没有写入');
-            const next = {...clone(doc), id: key, kind: 'vectors', threadId: id, at: Date.now(), memoryRevision: thread.memoryRevision || 0};
-            docs.set(key, next); return next;
-        });
-    }
-    async assistantMemoryRevise(id, change = null) {
-        this.assertOpen(); assistantId(id);
-        const key = bookId(id), vector = 'vec:' + id;
-        const saved = await this.apps.changeRelated(id, [key, vector], (thread, docs) => {
-            assertAssistantThread(thread);
-            const old = docs.get(key), current = old?.memoryRevision === (thread.memoryRevision || 0) ? old : emptyBook(id, thread.title);
-            const next = change ? cleanBook(change(clone(current))) : null;
-            thread.memoryRevision = (thread.memoryRevision || 0) + 1;
-            thread.at = thread.updatedAt = Math.max(Date.now(), (thread.updatedAt || 0) + 1);
-            if (next) { next.threadId = id; next.id = key; next.memoryRevision = thread.memoryRevision; }
-            docs.set(key, next); docs.set(vector, null);
-            return next || emptyBook(id, thread.title);
-        });
-        this.emit('memory', {threadId: id, reset: true, persisted: true}); return saved;
-    }
-    assistantMemoryForget(id) { return this.assistantMemoryRevise(id).then(() => {}); }
-    async newAssistantThread() {
-        this.assertOpen();
-        const now = Date.now(), thread = { id: 'assistant:' + crypto.randomUUID(), kind: 'assistant', title: '新对话', createdAt: now, updatedAt: now, at: now, messages: [] };
-        const [saved] = await this.apps.put([thread]);
-        this.emit('assistant', { threadId: saved.id, persisted: true });
-        return saved;
-    }
-    async appendAssistantMessage(id, value, expectedLastId, expectedRevision) {
-        this.assertOpen();
-        if (expectedLastId != null && (typeof expectedLastId !== 'string' || !expectedLastId.trim() || expectedLastId.length > 200)) throw Error('助手消息定位无效');
-        const message = assistantMessage(value);
-        const saved = await this.apps.change(assistantId(id), thread => {
-            assertAssistantThread(thread);
-            if (expectedRevision !== undefined && (thread.revision || 0) !== expectedRevision) throw Error('助手会话已变化，这次回复没有写入');
-            // Check and append share the same IndexedDB readwrite transaction, including across tabs.
-            if (expectedLastId != null && thread.messages.at(-1)?.id !== expectedLastId) throw Error('助手会话已变化，这次回复没有写入');
-            if (thread.messages.length >= ASSISTANT_LIMITS.messages) throw Error('这条助手会话已达到 500 条消息，请新建对话后继续');
-            const now = Math.max(Date.now(), Number(thread.updatedAt || thread.at) + 1);
-            message.at = now;
-            if (message.role === 'user' && !thread.titleEdited && !thread.messages.some(item => item.role === 'user')) thread.title = assistantFirstTitle(message);
-            thread.messages.push(message);
-            thread.revision = (thread.revision || 0) + 1;
-            thread.at = thread.updatedAt = now;
-        });
-        this.emit('assistant', { threadId: saved.id, persisted: true });
-        return saved;
-    }
-    async mutateAssistantThread(id, mutate, {history = true, changedMessage = ''} = {}) {
-        this.assertOpen();
-        const saved = await this.apps.changeRelated(assistantId(id), [bookId(id), 'vec:' + id], (thread, docs) => {
-            assertAssistantThread(thread);
-            const before = history ? clone(thread.messages) : [];
-            mutate(thread);
-            if (history) {
-                thread.revision = (thread.revision || 0) + 1;
-                const old = docs.get(bookId(id)), revision = thread.memoryRevision || 0;
-                const time = m => m.variants?.[0]?.at ?? m.at;
-                const changed = before.filter(m => { const now = thread.messages.find(n => n.id === m.id); return !now || JSON.stringify([m.role, m.text, m.attachments]) !== JSON.stringify([now.role, now.text, now.attachments]); }).map(time);
-                thread.memoryRevision = revision + 1;
-                const left = thread.messages.map(m => ({id: m.id, at: time(m), from: m.role === 'user' ? 'me' : '助手', kind: 'text', text: m.text || '【附件】'}));
-                const onlyLast = changedMessage && before.at(-1)?.id === changedMessage;
-                docs.set(bookId(id), onlyLast && old?.memoryRevision === revision ? {...pruneBook(old, changed, left), memoryRevision: thread.memoryRevision} : null);
-                docs.set('vec:' + id, null);
-            }
-            thread.at = thread.updatedAt = Math.max(Date.now(), Number(thread.updatedAt || thread.at) + 1);
-            return thread;
-        });
-        this.emit('assistant', { threadId: saved.id, persisted: true, ...(history ? {memoryReset: true} : {}) }); return saved;
-    }
-    async renameAssistantThread(id, title) {
-        if (typeof title !== 'string' || !title.trim() || title.trim().length > ASSISTANT_LIMITS.title) throw Error('会话名字请填写 1–80 个字符');
-        return this.mutateAssistantThread(id, thread => { thread.title = title.trim(); thread.titleEdited = true; }, {history: false});
-    }
-    /** A message's words changed. A reply's thinking is kept apart (in meta.reasoning) and expectedText is its words as
-     *  shown; a reply with a picture keeps its words. */
-    async editAssistantMessage(id, messageId, text, expectedText) {
-        const maxLen = Math.max(ASSISTANT_LIMITS.reply, ASSISTANT_LIMITS.text);
-        if (typeof text !== 'string' || text.length > maxLen) throw Error(`消息格式无效或超过 ${maxLen} 字符`);
-        return this.mutateAssistantThread(id, thread => {
-            const message = thread.messages.find(m => m.id === messageId);
-            if (!message) throw Error('这条消息已经不在了');
-            if (message.role === 'user') {
-                if (text.length > ASSISTANT_LIMITS.text) throw Error(`消息格式无效或超过 ${ASSISTANT_LIMITS.text} 字符`);
-                if (expectedText !== undefined && message.text !== expectedText) throw Error('这条消息已经被修改，请重新打开编辑');
-                if (!text.trim() && !message.attachments?.length) throw Error('消息不能为空');
-                message.text = text.trim(); message.editedAt = Date.now();
-                return;
-            }
-            if (message.meta?.image) throw Error('带图片的回复不能编辑');
-            const parts = assistantThoughts(message.text, message.meta?.reasoningFormat);
-            if (expectedText !== undefined && parts.text.trim() !== expectedText.trim()) throw Error('这条回复已经变了，请重新打开编辑');
-            if (!text.trim()) throw Error('回复不能为空');
-            const reasoning = [message.meta?.reasoning?.trim(), parts.reasoning.trim()].filter(Boolean).filter((value, i, all) => all.indexOf(value) === i).join('\n\n');
-            const meta = assistantMeta({...message.meta, reasoning});
-            message.text = text.trim(); message.meta = meta; message.editedAt = Date.now();
-            const shown = message.selected || 0;
-            if (Array.isArray(message.variants) && message.variants[shown]) message.variants[shown] = {...message.variants[shown], text: message.text, meta};
-        });
-    }
-    /** 从这里新开: a new conversation with this one's messages up to that one (words, files and pictures as they are). */
-    async forkAssistantThread(id, messageId) {
-        const source = await this.assistantThread(id);
-        if (!source) throw Error('这条助手会话已经不在了');
-        const index = source.messages.findIndex(m => m.id === messageId);
-        if (index < 0) throw Error('这条消息已经不在了');
-        const now = Date.now(), title = assistantClip(source.title || '新对话', ASSISTANT_LIMITS.title - 4) + '（分叉）';
-        const thread = { id: 'assistant:' + crypto.randomUUID(), kind: 'assistant', title, titleEdited: true, createdAt: now, updatedAt: now, at: now, messages: clone(source.messages.slice(0, index + 1)) };
-        const [saved] = await this.apps.put([thread]);
-        this.emit('assistant', { threadId: saved.id, persisted: true });
-        return saved;
-    }
-    /** 接着写: the last reply's words and details, now that more was written after it. */
-    async continueAssistantMessage(id, messageId, value, expectedRevision) {
-        const result = assistantMessage({ ...value, role: 'assistant' });
-        return this.mutateAssistantThread(id, thread => {
-            if (expectedRevision !== undefined && (thread.revision || 0) !== expectedRevision) throw Error('助手会话已变化，这次回复没有写入');
-            const message = thread.messages.at(-1);
-            if (message?.id !== messageId || message.role !== 'assistant') throw Error('这条回复已经不是最后一条了');
-            message.text = result.text;
-            if (result.meta) message.meta = result.meta; else delete message.meta;
-            const shown = message.selected || 0;
-            if (Array.isArray(message.variants) && message.variants[shown]) message.variants[shown] = { text: result.text, at: message.at, ...(result.meta ? { meta: result.meta } : {}) };
-        }, {changedMessage: messageId});
-    }
-    /** A title the model wrote: put on only while the conversation still has the one it started with (not renamed). */
-    async autoTitleAssistantThread(id, title, expectedTitle) {
-        const next = assistantClip(String(title || '').replace(/\s+/g, ' ').trim(), ASSISTANT_LIMITS.title);
-        if (!next) return null;
-        const thread = await this.assistantThread(id);
-        if (!thread || thread.titleEdited || thread.title !== expectedTitle || thread.title === next) return thread;
-        return this.mutateAssistantThread(id, row => { if (!row.titleEdited && row.title === expectedTitle) row.title = next; }, { history: false });
-    }
-    async deleteAssistantMessage(id, messageId) {
-        return this.mutateAssistantThread(id, thread => {
-            const index = thread.messages.findIndex(m => m.id === messageId);
-            if (index < 0) throw Error('这条消息已经不在了');
-            thread.messages.splice(index, 1);
-        });
-    }
-    async selectAssistantVariant(id, messageId, selected) {
-        return this.mutateAssistantThread(id, thread => {
-            const message = thread.messages.find(m => m.id === messageId), variants = message?.variants;
-            if (message?.role !== 'assistant' || !Array.isArray(variants) || !Number.isInteger(selected) || !variants[selected]) throw Error('这个回复版本已经不在了');
-            message.selected = selected;
-            message.text = variants[selected].text; message.meta = variants[selected].meta; message.at = variants[selected].at;
-        }, {changedMessage: messageId});
-    }
-    async addAssistantVariant(id, messageId, value, expectedRevision) {
-        const result = assistantMessage({...value, role: 'assistant'});
-        return this.mutateAssistantThread(id, thread => {
-            if ((thread.revision || 0) !== expectedRevision) throw Error('助手会话已变化，这次回复没有写入');
-            const message = thread.messages.find(m => m.id === messageId);
-            if (message?.role !== 'assistant') throw Error('这条回复已经不在了');
-            const variants = message.variants || [{text: message.text, at: message.at, ...(message.meta ? {meta: message.meta} : {})}];
-            if (variants.length >= ASSISTANT_LIMITS.variants) throw Error('这条消息已有 20 个回复版本');
-            variants.push({text: result.text, at: result.at, meta: result.meta});
-            message.variants = variants; message.selected = variants.length - 1;
-            message.text = result.text; message.meta = result.meta; message.at = result.at;
-        }, {changedMessage: messageId});
-    }
-    async clearAssistantThread(id) {
-        return this.mutateAssistantThread(id, thread => {
-            thread.messages = [];
-            thread.titleEdited = false;
-            thread.title = '新对话';
-        });
-    }
-    async deleteAssistantThread(id) {
-        this.assertOpen();
-        const threadId = assistantId(id), thread = await this.apps.get(threadId);
-        if (!thread) return false;
-        assertAssistantThread(thread);
-        await this.apps.removeMany([threadId, bookId(threadId), 'vec:' + threadId]);
-        this.noteGone('assistant', [threadId], Math.max(thread.restoredAt || 0, thread.updatedAt || 0));
-        this.emit('assistant', { threadId, deleted: true, persisted: true });
-        return true;
     }
     // ---------- 朋友圈 ----------
     /** Moments options: {auto, every, dailyMax, images, replyToMe, toStory}. */
@@ -6037,3 +5359,6 @@ export class TTSBackend {
 installDrawSettings(TTSBackend);
 installSongs(TTSBackend);
 installWardrobe(TTSBackend);
+installSounds(TTSBackend);
+installMusicLibrary(TTSBackend);
+installAssistant(TTSBackend);
