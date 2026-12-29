@@ -113,7 +113,7 @@ function openCard(){const ctx=context();if(ctx?.groupId!==undefined&&ctx?.groupI
  const c=ctx?.characters?.[ctx?.characterId];return c?.avatar?{key:'card:'+c.avatar,name:c.name||'',members:[c.name].filter(Boolean)}:{key:'',name:'',members:[]};}
 /** The roles speaking in these story messages belong to the open card's contacts. */
 // Characters met in a new reply without a voice get one picked ahead of playing (自动挑音色 on, voice on).
-function voiceAhead(messages){if(!active||!voiceHost||settings.general.autoVoice!==true||!voiceOn())return Promise.resolve();const names=new Set();for(const m of messages){if(!storyReply(m))continue;for(const line of parsed(String(m.mes||''))?.lines||[])if(line.role&&!isPlaceholderRole(line.role)&&!seen().routes.find(r=>r.name===line.role)?.voice&&!seen().routes.find(r=>r.name===line.role)?.silent)names.add(line.role);}return Promise.allSettled([...names].map(name=>voiceHost.pick(name).then(r=>notice(`给「${name}」挑好了音色：${r.autoName||r.voice}（自动挑的，在角色 App 里可以换）`)).catch(e=>notice(`没能给「${name}」挑好音色：${e?.message||e}`)))); }
+function voiceAhead(messages){if(!active||!voiceHost||settings.general.autoVoice!==true||!voiceOn())return Promise.resolve();const names=new Set();for(const m of messages){if(!storyReply(m))continue;for(const line of parsed(String(m.mes||''))?.lines||[])if(line.role&&!isPlaceholderRole(line.role)&&!seen().routes.find(r=>r.name===line.role)?.voice&&!seen().routes.find(r=>r.name===line.role)?.silent)names.add(line.role);}return Promise.allSettled([...names].map(name=>pickVoice(name).catch(()=>{}))); }
 // 提前生成: a new reply's lines are made one after another in the background and kept in the cache; nothing plays
 // until a wave is tapped (then it is ready). picks: voices still being picked for its new characters, waited for.
 let preparing=null;
@@ -144,7 +144,7 @@ function refreshSpace(){if(!active||!backend)return;clearTimeout(spaceRetry);con
  const follow=(attempt=0)=>{if(!active||!backend||turn!==spaceTurn)return;try{backend.setSpace(openSpace());if(!backend.here()?.pending){for(const id of [...awaitingStoryReplies.keys()]) processReceivedStoryReply(id);memoryHost?.refreshStory();tagSpeakers((context()?.chat||[]).slice(-200));inject();return;}}catch{backend.setSpace({key:'',name:'',members:[]});}
   // Bounded retries only; later host render/receive events can also finish loading the identity. Never invent a fallback key.
   if(attempt<20)spaceRetry=setTimeout(()=>follow(attempt+1),100);};follow();}
-function spaceChanged(){clearPrompts();injectedSpaceKey='';storyGeneration.drawTurn=null;awaitingStoryReplies.clear();for(const t of settleTimers)clearTimeout(t);settleTimers.clear();settleRetries.clear();for(const t of phoneSyncTimers.values())clearTimeout(t);phoneSyncTimers.clear();for(const t of healTimers.values())clearTimeout(t);healTimers.clear();viewportDecorator?.reset?.();lastContextCapture=null;chatIdentity?.change();chatIdentityHost?.change();refreshSpace();momentsHost?.storyReady?.().then(()=>{if(active)inject();}).catch(()=>{});}
+function spaceChanged(){clearPrompts();injectedSpaceKey='';storyGeneration.drawTurn=null;awaitingStoryReplies.clear();for(const t of settleTimers)clearTimeout(t);settleTimers.clear();settleRetries.clear();for(const t of phoneSyncTimers.values())clearTimeout(t);phoneSyncTimers.clear();for(const t of healTimers.values())clearTimeout(t);healTimers.clear();viewportDecorator?.reset?.();lastContextCapture=null;chatIdentity?.change();chatIdentityHost?.change();voiceTold.clear();askedMissing.clear();refreshSpace();momentsHost?.storyReady?.().then(()=>{if(active)inject();}).catch(()=>{});}
 function pendingSpace(){if(backend?.here()?.pending)refreshSpace();}
 function tavernAvatars(){const ctx=context(),thumb=(type,file)=>typeof ctx?.getThumbnailUrl==='function'?ctx.getThumbnailUrl(type,file):`/thumbnail?type=${type}&file=${encodeURIComponent(file)}`,characters={};
  for(const c of ctx?.characters||[])if(c?.name&&c.avatar&&c.avatar!=='none'&&!characters[c.name])characters[c.name]=thumb('avatar',c.avatar);
@@ -655,10 +655,13 @@ function rerender(){const ctx=context();document.querySelectorAll('#chat .mes[me
 // under the open card and that card's existing group (never a second group), instead of being pushed into the list bare.
 function makeRole(name){const have=seen().routes.find(r=>r.name===name);if(have)return have;
  try{return backend.saveRoute({name,engine:'fish',voice:'',language:''});}catch{return seen().routes.find(r=>r.name===name)||null;}}
+// (fork) One notice per character and chat: the three places that start an automatic pick share one job; a failed pick is not retried by itself in the same chat.
+const voiceTold=new Map(),voiceKey=name=>`${backend?.cardKey?.()||''}|${name}`;
+function pickVoice(name){const key=voiceKey(name);if(voiceTold.has(key))return voiceTold.get(key);const job=voiceHost.pick(name).then(r=>{voiceTold.delete(key);notice(`给「${name}」挑好了音色：${r.autoName||r.voice}（自动挑的，在角色 App 里可以换）`);return r;},e=>{notice(`没能给「${name}」挑好音色：${e?.message||e}`);throw e;});voiceTold.set(key,job);return job;}
 function unknown(name){if(isPlaceholderRole(name)){player.stop('请在台词中填写实际角色名');return;}
  if(pictures){const make=()=>pictures.autoFillLook([name]);setTimeout(make,0);setTimeout(make,15000);}
  // 自动挑音色: the text model picks one (候选池 first), then the reading goes on; if it cannot, the 角色 App opens as before.
- if(settings.general.autoVoice===true&&voiceHost&&!seen().routes.find(r=>r.name===name)?.voice){notice(`正在给「${name}」挑音色……`);voiceHost.pick(name).then(r=>{notice(`给「${name}」挑好了音色：${r.autoName||r.voice}（自动挑的，在角色 App 里可以换）`);player.continuePending();}).catch(e=>{notice(e.message);const route=makeRole(name);if(route)openPanel(route.id);});return;}const route=makeRole(name);if(route)openPanel(route.id);}
+ if(settings.general.autoVoice===true&&voiceHost&&!seen().routes.find(r=>r.name===name)?.voice){if(!voiceTold.has(voiceKey(name)))notice(`正在给「${name}」挑音色……`);pickVoice(name).then(()=>player.continuePending()).catch(()=>{const route=makeRole(name);if(route)openPanel(route.id);});return;}const route=makeRole(name);if(route)openPanel(route.id);}
 // (fork) A speaker without a voice met while a whole reply is played, or its audio is made ahead: the line is skipped, but the role is
 // made now (and a voice picked in the background when 自动挑音色 is on), so it is in the 角色 App without anyone playing that one line.
 const askedMissing=new Set();
@@ -667,7 +670,7 @@ function missing(name){if(!name||isPlaceholderRole(name))return;const key=`${bac
  if(!had&&route){notice(`正文里有「${name}」说话，已加进角色 App${settings.general.autoVoice===true?'，正在自动挑音色':'，还没选音色，去角色 App 选一下'}`);}
  if(!route)return;
  if(pictures){const make=()=>pictures.autoFillLook([name]);setTimeout(make,0);setTimeout(make,15000);}
- if(!route.voice&&settings.general.autoVoice===true&&voiceHost)voiceHost.pick(name).then(r=>notice(`给「${name}」挑好了音色：${r.autoName||r.voice}（自动挑的，在角色 App 里可以换）`)).catch(e=>notice(`「${name}」没能自动挑音色：${e.message}`));}
+ if(!route.voice&&settings.general.autoVoice===true&&voiceHost)pickVoice(name).catch(()=>{});}
 // On a computer the phone floats beside the story: no backdrop, the story stays readable and clickable, the phone is
 // dragged by its top bar, comes in three sizes, and stays where it was left. On a phone it is full screen as before.
 // Sizes: a share of the window's height, at most this tall, so 小/中/大 differ on any screen.
