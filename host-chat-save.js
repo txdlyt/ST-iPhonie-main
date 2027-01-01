@@ -80,7 +80,7 @@ async function jsonBounded(response){
 /** The same choices in all hosts; text is assigned through textContent, never interpreted as HTML. */
 export function legacySaveChoice(doc, {chat,aliases}, signal) {
   if(signal?.aborted)return Promise.resolve(null);
-  const root=doc.createElement('div');root.className='sttts-save-choice';root.setAttribute('role','dialog');root.setAttribute('aria-modal','true');root.setAttribute('aria-labelledby','sttts-save-title');
+  const root=doc.createElement('div');root.className='sttts-save-choice';root.dataset.stttsOwned='save-choice';root.setAttribute('role','dialog');root.setAttribute('aria-modal','true');root.setAttribute('aria-labelledby','sttts-save-title');
   root.innerHTML='<style>.sttts-save-choice{position:fixed;inset:0;z-index:2147483001;display:grid;place-items:center;padding:16px;box-sizing:border-box;background:#0d103088;color:#eef0f8;font:14px/1.6 system-ui}.sttts-save-choice section{box-sizing:border-box;width:min(460px,100%);max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);overflow:auto;padding:20px;border-radius:18px;background:#1d2030;box-shadow:0 18px 50px #0007}.sttts-save-choice h2{margin:0 0 12px;font-size:18px;color:#fff}.sttts-save-choice p{white-space:pre-wrap;overflow-wrap:anywhere}.sttts-save-choice button{display:block;width:100%;min-height:44px;margin-top:10px;padding:10px;border:1px solid #ffffff40;border-radius:12px;font:inherit;color:inherit;background:#ffffff12;cursor:pointer}.sttts-save-choice button:first-of-type{background:#7cc4ff;color:#0d1b2a;border-color:transparent}.sttts-save-choice button:focus{outline:2px solid #7cc4ff;outline-offset:2px}</style><section><h2 id="sttts-save-title">这份旧聊天的手机资料</h2><p data-chat></p><p>它与其他聊天共用旧版手机资料。可以保留这份资料继续使用，也可以给当前聊天单独开一部手机。原资料都会留在原处，不会删除或搬走。</p><p data-aliases></p><button type="button" data-choice="new">为当前聊天单独开始</button><button type="button" data-choice="keep">继续使用原资料</button><button type="button" data-choice="cancel">暂不处理</button></section>';
   root.querySelector('[data-chat]').textContent=chat;
   root.querySelector('[data-aliases]').textContent='同用旧资料的聊天：'+aliases.join('、');
@@ -100,7 +100,7 @@ export function chatSaveHost({doc=document,fetcher=(...args)=>globalThis.fetch(.
   async function request(path,body,ctx,parse,signal){
     check(signal);const timeout=new AbortController(),timer=setTimeout(()=>timeout.abort(),15000);timer.unref?.();
     const abort=()=>timeout.abort();signal.addEventListener('abort',abort,{once:true});
-    try{const response=await fetcher(path,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json',...(ctx.getRequestHeaders?.()||{})},body:JSON.stringify(body),signal:timeout.signal});check(signal);if(!response.ok)throw Error('酒馆暂时无法核对聊天归属，请稍后重新打开聊天');const value=await parse(response);check(signal);return value;}
+    try{const response=await fetcher(path,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json',...(ctx.getRequestHeaders?.()||{})},body:JSON.stringify(body),signal:timeout.signal});check(signal);if(!response.ok)throw Object.assign(Error(`酒馆暂时无法核对聊天归属（${path} 返回 HTTP ${response.status}），请稍后重试`),{status:response.status,endpoint:path});const value=await parse(response);check(signal);return value;}
     finally{clearTimeout(timer);signal.removeEventListener('abort',abort);}
   }
   async function namesFor(card,ctx,signal){

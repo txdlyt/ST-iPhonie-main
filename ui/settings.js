@@ -946,7 +946,18 @@ export function settingsApp(ctx) {
         await render(); const box = v.root.querySelector('details[data-group="sync-parts"]'); if (box) box.open = true;
         break;
       }
-      case 'sync-now': { const st = await api.syncNow(); const r = st.lastResult || {}; ctx.notify(r.pulled?.length || r.merged?.length ? '已读取别的设备的新内容' + (r.pushed?.length ? '，也保存了这里的改动' : '') : r.pushed?.length ? '已保存到酒馆' : '已经是最新的了'); await render(); break; }
+      case 'sync-now': {
+        const st = await api.syncNow();
+        const r = st.lastResult || {};
+        const baseMsg = r.pulled?.length || r.merged?.length
+          ? '已读取别的设备的新内容' + (r.pushed?.length ? '，也保存了这里的改动' : '')
+          : r.pushed?.length ? '已保存到酒馆' : '已经是最新的了';
+        const vault = st.vault || api.syncStatus?.()?.vault || {};
+        const vaultHint = !st.keyVault && !vault.hasRemote ? '（API 密钥需开启下方「加密同步密钥」才会随酒馆同步）' : '';
+        ctx.notify(baseMsg + vaultHint);
+        await render();
+        break;
+      }
       case 'make-backup':
         await v.busy(el, async () => {
           if (!passwordOk()) throw Error(backup.password.length < 6 ? '密码至少 6 位' : '两次输入的密码不一样');

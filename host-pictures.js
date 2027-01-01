@@ -1,4 +1,5 @@
 import {storyDrawSource, storyRefCandidates, activeStyle, pickRandomStyle, DRAW_PROMPT_LIMITS} from './core/draw.js';
+import {FAVORITES} from './core/albums.js';
 import {findChatScroller, preserveChatScroll} from './host-scroll.js';
 import {replacePicture,storyPickerContext} from './ui/replace-picture.js';
 import {replyBody, replyRevision, hasCompletionTag} from './core/reply-revision.js';
@@ -1648,6 +1649,18 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     if (action === 'zoom' && pic) {
       let viewer; const swipe=message.swipe_id;
       const list = versionsOf(stored(message, tag.hash));
+      let customAlbums = [];
+      const reloadAlbums = async () => {
+        if (typeof backend.listAlbums !== 'function') { customAlbums = []; return customAlbums; }
+        const rows = await backend.listAlbums().catch(() => []);
+        customAlbums = (Array.isArray(rows) ? rows : []).filter(a => a && a.id && a.id !== FAVORITES);
+        return customAlbums;
+      };
+      const albumsForVersion = ver => {
+        const pid = ver?.photoId;
+        if (!pid) return [];
+        return customAlbums.filter(a => Array.isArray(a.photos) && a.photos.includes(pid));
+      };
       // Paging in the viewer also changes which version the chat shows. (fork) Only the stored index moves while paging; saving the
       // chat and redrawing the picture behind the viewer wait until the viewer closes (30 s at the latest), not once per flip.
       let paged = 0, watch = null;
@@ -1660,6 +1673,43 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         watch.observe(document.body, {childList: true});
       };
       const canSwitchStyle = () => (settings()?.draw?.styles?.length || 0) >= 2 && typeof backend.saveDraw === 'function';
+      const canPickAlbum = () => typeof backend.listAlbums === 'function' && typeof backend.addToAlbum === 'function' && typeof backend.removeFromAlbum === 'function' && typeof backend.saveAlbum === 'function';
+      const openAlbumPanel = async (i, vctx, direct = false) => {
+        await reloadAlbums();
+        const {buildAlbumPicker} = await import('./host-album-picker.js');
+        const picker = buildAlbumPicker({
+          doc: document,
+          direct,
+          backLabel: direct ? '关闭' : '返回',
+          getAlbums: () => customAlbums,
+          isInAlbum: albumId => {
+            const pid = list[i]?.photoId;
+            return !!pid && Boolean(customAlbums.find(a => a.id === albumId)?.photos?.includes(pid));
+          },
+          onToggleAlbum: async (album, put) => {
+            const pid = await albumCopy(message, tag, list, i);
+            if (put) await backend.addToAlbum(album.id, [pid]);
+            else await backend.removeFromAlbum(album.id, [pid]);
+            await reloadAlbums();
+            vctx.paintActions();
+            notice(put ? `已放入相簿「${album.name}」` : `已移出相簿「${album.name}」`);
+          },
+          onCreateAlbum: async name => {
+            const created = await backend.saveAlbum({name});
+            try {
+              const pid = await albumCopy(message, tag, list, i);
+              await backend.addToAlbum(created.id, [pid]);
+              notice(`已新建相簿「${created.name}」并放入`);
+            } finally {
+              await reloadAlbums();
+              vctx.paintActions();
+            }
+          },
+          onBack: () => direct ? vctx.closeMenu() : vctx.back(),
+          onError: error => notice(error?.message || '操作失败'),
+        });
+        vctx.showPanel(picker.el, picker.focus);
+      };
       const openStylePanel = async vctx => {
         const {buildStylePicker} = await import('./host-style-picker.js');
         const picker = buildStylePicker({
@@ -1692,10 +1742,15 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       // (fork) The versions next to the one shown are fetched once it has loaded, so ‹ › finds them already there.
       // (fork) The viewer opens as soon as its code is there; the list of 收藏 only changes the heart on its button when it arrives.
       Promise.resolve(backend.favoritePhotoIds?.()).catch(() => null).then(ids => { hearts = new Set(ids || []); viewer?.refresh?.(); });
-      Promise.all([viewerCode(), preloadLocal(list)]).then(([{openImageViewer}]) => (viewer=openImageViewer({doc: document, from: source?.querySelector?.('img') || source,
+      Promise.all([viewerCode(), preloadLocal(list), reloadAlbums()]).then(([{openImageViewer}]) => (viewer=openImageViewer({doc: document, from: source?.querySelector?.('img') || source,
         gallery: {items: list.map(v => ({src: bigSrc(v.url), alt: tag.prompt, info: pictureInfo(v, tag)})), index: pic.index, onIndex: pick},
         actions: [
-          {label: i => list[i].photoId && hearts.has(list[i].photoId) ? '♥ 已收藏' : '♡ 收藏', run: i => toggleHeart(message, tag, list, i).then(() => false, error => { notice(error.message); return false; })},
+          {
+            label: i => list[i].photoId && hearts.has(list[i].photoId) ? '♥ 已收藏' : '♡ 收藏',
+            title: canPickAlbum() ? '点击收藏到 ♥，长按放入指定相簿' : '',
+            run: i => toggleHeart(message, tag, list, i).then(() => false, error => { notice(error.message); return false; }),
+            ...(canPickAlbum() ? {longPress: (i, vctx) => openAlbumPanel(i, vctx, true).then(() => false, error => { notice(error.message); return false; })} : {}),
+          },
           downloadAction(document, downloadPick(list), notice),
           {label: '重画', run: () => act('redo', id, message, tag)}
         ],
@@ -1706,6 +1761,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
             {label: '在绘图中打开', run: () => act('open', id, message, tag)}
           ]},
           {group: '管理', items: [
+            ...(canPickAlbum() ? [{label: '放入相簿', sub: i => { const n = albumsForVersion(list[i]).length; return n ? `已在 ${n} 个相簿` : '不进 ♥ 收藏'; }, wide: true, run: (i, vctx) => openAlbumPanel(i, vctx, false).then(() => false, error => { notice(error.message); return false; })}] : []),
             {label: '替换图片', run: () => replacePicture(storyPickerContext(document, notice), backend.api(), () => viewer.close(), async photoId => {
               const photo = await backend.library.getPhoto(photoId);
               if (!photo?.blob) throw Error('图片已不存在');
@@ -1885,17 +1941,25 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   /** Deletes every picture (all versions) of the open chat from the tavern; their tags show "点击生成" again. */
   async function clearPictures() {
     const ctx = context();
-    let count = 0, failed = 0;
-    for (const m of ctx.chat || []) {
+    const startChat = ctx.getCurrentChatId?.() ?? ctx.chatId;
+    const sameChat = () => (context().getCurrentChatId?.() ?? context().chatId) === startChat;
+    const targets = [...(ctx.chat || [])];
+    let count = 0, failed = 0, changed = false;
+    for (const m of targets) {
+      if (!sameChat()) break;
       const pics = m?.extra?.sttts_pics;
       if (!pics) continue;
       for (const record of Object.values(pics)) for (const version of versionsOf(record)) {
         try { await removeFile(version.url); await removePreview(version); count++; } catch { failed++; }
       }
+      if (!sameChat()) break;
       delete m.extra.sttts_pics;
+      changed = true;
     }
-    await ctx.saveChat();
-    scheduleRender();
+    if (changed && sameChat()) {
+      await context().saveChat();
+      scheduleRender();
+    }
     return {count, failed};
   }
 
@@ -1911,18 +1975,28 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   }
   async function insertImage(id, photoId) {
     const ctx = context(), message = ctx.chat[id];
+    const startChat = ctx.getCurrentChatId?.() ?? ctx.chatId;
+    const stillSame = () => {
+      const live = context();
+      return (live.getCurrentChatId?.() ?? live.chatId) === startChat && live.chat?.[id] === message;
+    };
     if (!message) throw Error('这条消息已经不存在');
     const photo = await backend.library.getPhoto(photoId);
     if (!photo) throw Error('图片已不在相册中');
+    if (!stillSame()) throw Error('聊天已切换，已取消插入图片');
     const url = await upload(photo.blob, 'st-iphonie-' + Date.now());
+    if (!stillSame()) {
+      await removeFile(url).catch(() => {});
+      throw Error('聊天已切换，已清理并取消插入图片');
+    }
     message.extra ??= {};
     if (!Array.isArray(message.extra.media)) message.extra.media = [];
     message.extra.inline_image = !(message.extra.media.length && !message.extra.inline_image);
     message.extra.media.push({url, type: 'image', title: photo.name, source: 'generated'});
     message.extra.media_index = message.extra.media.length - 1;
     const element = globalThis.$?.(`#chat .mes[mesid="${id}"]`);
-    if (element?.length && ctx.appendMediaToMessage) ctx.appendMediaToMessage(message, element);
-    await ctx.saveChat();
+    if (element?.length && context().appendMediaToMessage) context().appendMediaToMessage(message, element);
+    await context().saveChat();
     return {id, url};
   }
   /** One selected scene, inserted only after its original paragraph and only in its original reply version. */

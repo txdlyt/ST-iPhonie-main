@@ -19,7 +19,7 @@
  * A photo's small picture for grids is kept apart (saveThumb, getThumbs; core/thumbnail.js makes them).
  * A photo's middle-sized picture for chat bubbles and posts is kept apart (savePreview), so no list reads it.
  */
-import {connectionLost, lostError, breath} from './idb.js';
+import {connectionLost, lostError, breath, IDB_OPEN_TIMEOUT_MS, IDB_TX_TIMEOUT_MS, withIdbTimeout} from './idb.js';
 import {normalizeWidgets} from './widgets.js';
 import {normalizeBook} from './book.js';
 import {cleanTheme} from './theme-colors.js';
@@ -117,10 +117,11 @@ function friendly(error){
 }
 import {whenVisible,onShown} from './storage-visible.js';
 export class LocalLibrary {
- #scope; #factory; #now; #id; #limit; #keep; #db=null; #opening=null; #closed=false; #busy=0; #unshown=null; #ops=new Map(); #seq=0; #events={blocked:0,versionchange:0,close:0,opened:0}; #openAt=0; #lastShown=0;
+ #scope; #factory; #now; #id; #limit; #keep; #openTimeoutMs; #txTimeoutMs; #db=null; #opening=null; #closed=false; #busy=0; #unshown=null; #ops=new Map(); #seq=0; #events={blocked:0,versionchange:0,close:0,opened:0}; #openAt=0; #lastShown=0;
  // limit(): the bytes it may hold (core/storage-budget.js; LIBRARY_LIMITS.total when not told); keep(): asks the browser to keep it.
- constructor(scope,{indexedDB=globalThis.indexedDB,now=Date.now,id=()=>globalThis.crypto.randomUUID(),limit=async()=>LIBRARY_LIMITS.total,keep=()=>{}}={}){
+ constructor(scope,{indexedDB=globalThis.indexedDB,now=Date.now,id=()=>globalThis.crypto.randomUUID(),limit=async()=>LIBRARY_LIMITS.total,keep=()=>{},openTimeoutMs=IDB_OPEN_TIMEOUT_MS,txTimeoutMs=IDB_TX_TIMEOUT_MS}={}){
   this.#scope=string(scope,'账户编号',512,true);this.#factory=indexedDB;this.#now=now;this.#id=id;this.#limit=limit;this.#keep=keep;
+  this.#openTimeoutMs=openTimeoutMs;this.#txTimeoutMs=txTimeoutMs;
   if(typeof now!=='function'||typeof id!=='function')throw fail('本地资料配置无效');
   // Back from the background: nothing is using the connection, so it is dropped (it may be dead), and an open() still unanswered is let go.
   this.#unshown=onShown(()=>{this.#lastShown=Date.now();if(this.#closed)return;if(!this.#busy&&this.#db){try{this.#db.close();}catch{}this.#db=null;}if(this.#opening&&!this.#db)this.#opening=null;});
@@ -175,8 +176,9 @@ export class LocalLibrary {
  // A connection that neither answers nor fails (the same WebKit trouble, the request just hangs) used to leave the 相册 and 设置
  // pages blank for good: now a read that gets no answer in 8 s is asked again on a fresh connection; a write that gets none in
  // 60 s fails with a message (it is not asked again: it may still go through, and a second copy would be a second photo).
- async #run(work,again=2,write=false){
-  const ms=write?60000:8000;
+ async #run(work,again=true,timeoutMs=this.#txTimeoutMs,write=false){
+  if(again===true)again=2;else if(again===false)again=0;
+  const ms=write?Math.max(timeoutMs,60000):Math.max(timeoutMs,8000);
   await whenVisible();
   this.#busy++;const id=++this.#seq;this.#ops.set(id,{write,at:Date.now()});
   try{return await this.#attempt(work,again,write,ms);}finally{this.#busy--;this.#ops.delete(id);}
@@ -189,7 +191,7 @@ export class LocalLibrary {
   // Every transaction of the request is kept: one that got no answer is aborted, so it stops holding up the requests queued behind it
   // (IndexedDB runs a database's transactions in order; one that hangs keeps every later read of 相册 and 设置 waiting).
   const held=new Set(),via={transaction:(...args)=>{const tx=db.transaction(...args);held.add(tx);return tx;}};
-  try{return await this.#guard(work(via),ms);}
+  try{return await this.#guard(work(via,tx=>{held.add(tx);return tx;}),ms);}
   catch(error){
    const timeout=error?.code==='STORAGE_TIMEOUT';
    if(timeout){for(const tx of held){try{tx.abort();}catch{}}if(write&&this.#db===db){try{db.close();}catch{}this.#db=null;}}
@@ -215,29 +217,29 @@ export class LocalLibrary {
    return `（诊断：页面${globalThis.document?.visibilityState||'?'}，回到前台${ago(this.#lastShown)}前；连接${this.#db?'有':'无'}，打开中${this.#opening?ago(this.#openAt):'无'}；进行中 ${ops}；blocked ${this.#events.blocked}/versionchange ${this.#events.versionchange}/close ${this.#events.close}/已打开 ${this.#events.opened}；占用 ${mb(est?.usage)}/${mb(est?.quota)}；库 ${Array.isArray(dbs)?dbs.map(d=>d.name+'@'+d.version).join(','):'?'}）`;
   }catch{return '';}
  }
- async #read(name,id,keysOnly=false){
-  return this.#run(db=>new Promise((resolve,reject)=>{
+ async #read(name,id,keysOnly=false,timeoutMs=this.#txTimeoutMs){
+  return this.#run((db,trackTx)=>new Promise((resolve,reject)=>{
    let tx,result;
    try{
-    tx=db.transaction(name,'readonly');const store=tx.objectStore(name);
+    tx=trackTx(db.transaction(name,'readonly'));const store=tx.objectStore(name);
     const req=keysOnly?store.index('scope').getAllKeys(this.#scope):id===undefined?store.index('scope').getAll(this.#scope):store.get(this.#key(id));
     req.onsuccess=()=>{result=req.result;};
    }
    catch(e){reject(friendly(e));return;}
    tx.oncomplete=()=>resolve(result);
    tx.onabort=()=>reject(friendly(tx.error));tx.onerror=()=>{};
-  }));
+  }),true,timeoutMs);
  }
  /**
   * One change, all or nothing. change({rows, put, remove}) sees rows[store]: has(id) for every row, get(id) for the rows
   * named in `need` ({store: [id, …]}; 'all' reads every row, for imports). The total size comes from 'sizes', so a
   * save reads only the rows it changes, not every picture and recording.
   */
- async #mutate(change,need='all'){
+ async #mutate(change,need='all',timeoutMs=this.#txTimeoutMs){
   const limit=await this.#room();this.#keep();
-  return this.#run(db=>new Promise((resolve,reject)=>{
+  return this.#run((db,trackTx)=>new Promise((resolve,reject)=>{
    let tx,result,ownError,pending=1;const rows={},ops=[],ledger=new Map(),key=(name,id)=>name+'\n'+id;
-   try{tx=db.transaction([...STORES,'sizes','meta','thumbs','previews'],'readwrite');}catch(e){reject(friendly(e));return;}
+   try{tx=trackTx(db.transaction([...STORES,'sizes','meta','thumbs','previews'],'readwrite'));}catch(e){reject(friendly(e));return;}
    tx.oncomplete=()=>resolve(structuredClone(result));
    tx.onabort=()=>reject(ownError||friendly(tx.error));tx.onerror=()=>{};
    for(const name of STORES)rows[name]=new RowView();
@@ -274,7 +276,7 @@ export class LocalLibrary {
     for(const id of ids){pending++;const req=tx.objectStore(name).get(this.#key(id));req.onsuccess=()=>{if(req.result)found(name,req.result);done();};}
    }
    done();
-  }),true,true);
+   }),true,timeoutMs,true);
  }
  async #list(name,metadata=false){
   const rows=metadata&&MEDIA.includes(name)?await this.#metaRows(name):(await this.#read(name)).map(row=>publicRow(row,metadata));
@@ -282,10 +284,10 @@ export class LocalLibrary {
  }
  /** The rows of a picture or recording store without their files ('meta'). */
  async #metaRows(name){
-  return this.#run(db=>new Promise((resolve,reject)=>{
+  return this.#run((db,trackTx)=>new Promise((resolve,reject)=>{
    let tx,rows=[];
    try{
-    tx=db.transaction(['meta'],'readonly');
+    tx=trackTx(db.transaction(['meta'],'readonly'));
     const req=tx.objectStore('meta').index('store').getAll([this.#scope,name]);req.onsuccess=()=>{rows=req.result.map(r=>r.data);};
    }catch(e){reject(friendly(e));return;}
    tx.oncomplete=()=>resolve(rows);
@@ -347,10 +349,10 @@ export class LocalLibrary {
  /** The small pictures of these photos, those made so far, read in one go: [{id, blob}]. */
  async getThumbs(ids){
   const list=[...ids].map(identifier);
-  return this.#run(db=>new Promise((resolve,reject)=>{
+  return this.#run((db,trackTx)=>new Promise((resolve,reject)=>{
    let tx;const out=[];
    try{
-    tx=db.transaction(['thumbs'],'readonly');const store=tx.objectStore('thumbs');
+    tx=trackTx(db.transaction(['thumbs'],'readonly'));const store=tx.objectStore('thumbs');
     for(const id of list){const req=store.get([this.#scope,id]);req.onsuccess=()=>{if(req.result)out.push({id,blob:new Blob([req.result.bytes],{type:req.result.type})});};}
    }catch(e){reject(friendly(e));return;}
    tx.oncomplete=()=>resolve(out);
@@ -377,9 +379,9 @@ export class LocalLibrary {
  }
  /** Puts a photo's smaller picture into `store` while the photo is there; resolves whether it was kept. */
  #keepFor(id,store,row){
-  return this.#run(db=>new Promise((resolve,reject)=>{
+  return this.#run((db,trackTx)=>new Promise((resolve,reject)=>{
    let tx,kept=false;
-   try{tx=db.transaction(['meta',store],'readwrite');const photo=tx.objectStore('meta').get([this.#scope,'photos',id]);photo.onsuccess=()=>{if(!photo.result)return;tx.objectStore(store).put({...row,scope:this.#scope,id});kept=true;};}
+   try{tx=trackTx(db.transaction(['meta',store],'readwrite'));const photo=tx.objectStore('meta').get([this.#scope,'photos',id]);photo.onsuccess=()=>{if(!photo.result)return;tx.objectStore(store).put({...row,scope:this.#scope,id});kept=true;};}
    catch(e){reject(friendly(e));return;}
    tx.oncomplete=()=>resolve(kept);tx.onabort=()=>reject(friendly(tx.error));tx.onerror=()=>{};
   }));
@@ -472,7 +474,7 @@ export class LocalLibrary {
  }
  async deleteVibe(id){return this.#remove('vibes',id);}
  /** Every row of the given stores with its blob, for a backup. */
- async exportRows(names=STORES){const out={};for(const name of names){if(!STORES.includes(name))throw fail('未知的资料类型：'+name);out[name]=(await this.#read(name)).map(row=>publicRow(row));}return out;}
+ async exportRows(names=STORES){const out={},bulkTimeout=Math.max(this.#txTimeoutMs,60000);for(const name of names){if(!STORES.includes(name))throw fail('未知的资料类型：'+name);out[name]=(await this.#read(name,undefined,false,bulkTimeout)).map(row=>publicRow(row));}return out;}
  /** Puts backup rows back with their ids and dates, checked like new ones, in one transaction (all or nothing).
   *  replace: the given stores are emptied first. A phone appearance pointing at a photo that is not there falls back
   *  to the default. Returns how many rows each store received. */
@@ -494,7 +496,7 @@ export class LocalLibrary {
    if(phone){const next={...publicRow(phone)};delete next.id;if(next.wallpaper.kind==='photo'&&!rows.photos.has(next.wallpaper.photoId))next.wallpaper=defaults().wallpaper;if(next.wallpaperNight?.kind==='photo'&&!rows.photos.has(next.wallpaperNight.photoId))delete next.wallpaperNight;next.icons={...next.icons};for(const [app,icon] of Object.entries(next.icons))if(icon.kind==='photo'&&!rows.photos.has(icon.photoId))delete next.icons[app];put('phone',{...next,id:'preferences'});if(clean.phone)counts.phone=1;}
    else if(clean.phone&&replace){remove('phone','preferences');counts.phone=0;}
    return counts;
-  },need);
+   },need,Math.max(this.#txTimeoutMs,60000));
  }
  #backupRow(name,row){
   if(!row||typeof row!=='object')throw fail('备份内容无效：'+name);
@@ -511,10 +513,10 @@ export class LocalLibrary {
  async #room(){try{const n=await this.#guard(this.#limit(),3000);return Number.isFinite(n)&&n>0?n:LIBRARY_LIMITS.total;}catch{return LIBRARY_LIMITS.total;}}
  async stats(){
   const limit=await this.#room();
-  return this.#run(db=>new Promise((resolve,reject)=>{
+  return this.#run((db,trackTx)=>new Promise((resolve,reject)=>{
    let tx;const result={bytes:0,limit,notes:0,photos:0,favorites:0,references:0,vibes:0,books:0,sizes:Object.fromEntries(STORES.map(name=>[name,0]))};
    // from the sizes alone: the pictures and recordings are not read
-   try{tx=db.transaction('sizes','readonly');const req=tx.objectStore('sizes').index('scope').getAll(this.#scope);req.onsuccess=()=>{for(const r of req.result){if(!STORES.includes(r.store))continue;if(r.store!=='phone')result[r.store]++;result.sizes[r.store]+=r.bytes;result.bytes+=r.bytes;}};}
+   try{tx=trackTx(db.transaction('sizes','readonly'));const req=tx.objectStore('sizes').index('scope').getAll(this.#scope);req.onsuccess=()=>{for(const r of req.result){if(!STORES.includes(r.store))continue;if(r.store!=='phone')result[r.store]++;result.sizes[r.store]+=r.bytes;result.bytes+=r.bytes;}};}
    catch(e){reject(friendly(e));return;}
    tx.oncomplete=()=>resolve(structuredClone(result));tx.onabort=()=>reject(friendly(tx.error));tx.onerror=()=>{};
   }));

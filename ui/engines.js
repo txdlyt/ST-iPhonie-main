@@ -926,6 +926,9 @@ export function enginesApp(ctx) {
     if (!saved) return '';
     const auth = checkCustomKeyAuthorization(c.params, c.params.url, true);
     if (auth.ok) return '';
+    if (auth.code === 'KEY_ORIGIN_INVALID' || !auth.current) {
+      return `<div class="custom-report bad" data-custom-key-auth role="alert"><p><strong>已拦截密钥发送：接口地址格式不安全</strong></p><p class="hint">${esc(auth.message || '请填写完整的 http:// 或 https:// 地址，不能包含 user@host 或协议相对地址。')}</p><div class="actions">${btn('clear-key', icon('trash') + '清除旧密钥', 'text-button small')}</div></div>`;
+    }
     return `<div class="custom-report bad" data-custom-key-auth role="alert"><p><strong>已拦截密钥发送：接口域名已变化</strong></p><p class="hint">当前密钥授权给 <code>${esc(auth.bound)}</code>，新地址指向 <code>${esc(auth.current)}</code>。确认前不会向新域名发送已保存密钥，也不会绕过代理检查。</p><div class="actions">${btn('custom-authorize-origin', icon('unlock') + '确认授权新域名', 'secondary small')}${btn('clear-key', icon('trash') + '清除旧密钥', 'text-button small')}</div></div>`;
   }
   /** Collapsible AI emotion prompt rule for 自己的接口: overrides {{朗读规则}} for roles using this custom set. */
@@ -1321,6 +1324,8 @@ export function enginesApp(ctx) {
     }
     draft()[el.dataset.field] = el.value; changed(); if(el.dataset.field==='model' && v.root.querySelector('[data-field=model]')?.tagName==='INPUT')return; render();
   });
+  let lastAutoSavedKey = {engine: '', at: 0};
+  const isDuplicateKeyError = error => /^这个密钥已经保存过了$|^这些密钥都已经保存过了$/.test(String(error?.message || '').trim());
   /** A key is saved when its box is left (several, one per line, on a voice engine). */
   async function saveTypedKey(el) {
     const typed = el.value.trim();
@@ -1328,13 +1333,15 @@ export function enginesApp(ctx) {
     const targetEngine = engine;
     let note = '密钥已保存';
     try {
-      if (targetEngine === 'nai' || targetEngine === 'gpt') { await saveImageField({key: typed}, '密钥已保存'); return; }
-      if (targetEngine === 'github') { api.setKey('github', typed); hostStatus = ''; later(render); ctx.notify('令牌已保存'); return; }
-      if (song(targetEngine) || targetEngine === 'pixai') { api.setKey(targetEngine, typed); if (targetEngine === 'pixai') later(loadPixaiCredits); }
-      else if (targetEngine === 'embed') api.setEmbedKey(embedDraft.active, typed);
-      else if (targetEngine === 'llm') api.setTextKey(textDraft.active, typed);
+      if (targetEngine === 'nai' || targetEngine === 'gpt') { el.value = ''; await saveImageField({key: typed}, '密钥已保存'); return; }
+      if (targetEngine === 'github') { api.setKey('github', typed); el.value = ''; hostStatus = ''; later(render); ctx.notify('令牌已保存'); return; }
+      if (song(targetEngine) || targetEngine === 'pixai') { api.setKey(targetEngine, typed); el.value = ''; if (targetEngine === 'pixai') later(loadPixaiCredits); }
+      else if (targetEngine === 'embed') { api.setEmbedKey(embedDraft.active, typed); el.value = ''; }
+      else if (targetEngine === 'llm') { api.setTextKey(textDraft.active, typed); el.value = ''; }
       else {
         const added = api.addKeys(targetEngine, typed);
+        el.value = '';
+        lastAutoSavedKey = {engine: targetEngine, at: Date.now()};
         balances.delete(balanceKey(targetEngine));
         if (targetEngine === 'custom' && drafts.has('custom')) {
           drafts.get('custom').params.keyOrigin = api.getState().connections.custom.params.keyOrigin;
@@ -1742,25 +1749,47 @@ export function enginesApp(ctx) {
       case 'save-connection': {
         // A key typed in the box is kept too: people expect the big button to save everything on the page.
         clearSaveMark();
-        const typed = v.root.querySelector('[data-field=key]')?.value || '';
+        const keyInput = v.root.querySelector('[data-field=key]');
+        const typed = keyInput?.value || '';
         const targetEngine = engine;
+        let addedKey = false, duplicateKey = false;
+        const addTypedKey = () => {
+          if (!typed.trim()) return;
+          try {
+            api.addKeys(targetEngine, typed);
+            addedKey = true;
+            if (keyInput) keyInput.value = '';
+          } catch (error) {
+            if (isDuplicateKeyError(error)) {
+              duplicateKey = true;
+              if (keyInput) keyInput.value = '';
+            } else {
+              throw error;
+            }
+          }
+        };
         if (targetEngine === 'custom') {
           api.saveConnection('custom', draft());
-          if (typed.trim()) api.addKeys('custom', typed);
+          addTypedKey();
           balances.delete(balanceKey('custom'));
           drafts.set('custom', structuredClone(api.getState().connections.custom));
         } else {
-          if (typed.trim()) { api.addKeys(targetEngine, typed); balances.delete(targetEngine); }
+          addTypedKey();
+          if (addedKey) balances.delete(targetEngine);
           api.saveConnection(targetEngine, draft());
         }
+        const justAutoSaved = !addedKey && !duplicateKey && lastAutoSavedKey.engine === targetEngine && Date.now() - lastAutoSavedKey.at < 2000;
+        if (justAutoSaved) lastAutoSavedKey = {engine: '', at: 0};
         dirty = false; render();
         // Saved: the tick in the button is drawn in, in the place the icon already held, so the words do not move.
         // A failure is left to the usual error note (act()'s catch), which is why nothing is marked before this line.
         const mark = v.root.querySelector('[data-action=save-connection] .save-mark');
         if (mark) { mark.classList.add('saved'); nudge(ctx.win, mark, [{transform: 'scale(.4)', opacity: 0}, {transform: 'scale(1.18)', opacity: 1, offset: .6}, {transform: 'none', opacity: 1}], {duration: 420, easing: 'bounce'}); }
-        if (typed.trim()) {
+        if (addedKey || justAutoSaved) {
           const ok = await confirmKeySaved(targetEngine, '密钥和引擎配置都已保存');
           if (ok && !v.disposed && engine === targetEngine) loadBalance(targetEngine, true);
+        } else if (duplicateKey) {
+          ctx.notify('引擎配置已保存（该密钥之前已保存）');
         } else {
           ctx.notify('引擎配置已保存');
         }
